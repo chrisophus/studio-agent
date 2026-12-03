@@ -28,9 +28,26 @@ type bashRun struct {
 	Cancelled   bool
 }
 
-// runBash runs command with bash -lc in cwd and returns what the model reads:
-// combined stdout and stderr, then the exit code.
-func runBash(ctx context.Context, command, cwd string, timeoutS int, env []string, logPath string) (text string, exit int, run bashRun) {
+// pathFirst is the script the login shell runs once its profile has: it puts
+// $1, the agent's directory, first on PATH again, since the profile may have
+// put the host's own directories in front, then runs $2, the model's command,
+// unchanged. The shift leaves the command no positional parameters, and $0
+// stays "bash", as with bash -lc command.
+const pathFirst = `PATH=$1${PATH:+:$PATH}; eval "shift 2; $2"`
+
+// bashArgs are the arguments of bash for command: bash -lc command, with
+// first put on PATH before everything else after the profile has run.
+func bashArgs(command, first string) []string {
+	if first == "" {
+		return []string{"-lc", command}
+	}
+	return []string{"-lc", pathFirst, "bash", first, command}
+}
+
+// runBash runs command with bash -lc in cwd, with first (when not empty) first
+// on PATH after the login profile, and returns what the model reads: combined
+// stdout and stderr, then the exit code.
+func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env []string, logPath string) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
 		timeoutS = 1
 	}
@@ -48,7 +65,7 @@ func runBash(ctx context.Context, command, cwd string, timeoutS int, env []strin
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "bash", "-lc", command)
+	cmd := exec.CommandContext(runCtx, "bash", bashArgs(command, first)...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdout = log
