@@ -1,0 +1,104 @@
+# Design notes
+
+Why the agent is shaped the way it is, how the studio drives it, and what it
+makes possible on the studio's side.
+
+## What the paper changes
+
+"Freehand" (arXiv 2612.02442) compares a bare loop with the vendors' own
+harnesses on five benchmarks. On frontier models the bare loop scored 5 points
+higher at about half the cost. On mid-tier models (Claude Sonnet 5.5 among
+them) the vendors' harnesses led by 5 to 7 points. The authors' reading: fixed
+prompts, tool suites and compaction rules help a weaker model and hold a
+stronger one back.
+
+Three consequences for this agent:
+
+- **The strong model owns the loop.** A router that hands the main loop to a
+  mid-tier model gives up the paper's gain. `-tier auto` does it only when the
+  decision model is at least 80% sure the task is small, specified and low
+  risk.
+- **Cheaper models are tools, not stages.** `ask`, `sub` and `decide` are
+  commands on PATH. The strong model chooses when reading a log is worth
+  cheap tokens. Nothing in the framework schedules them.
+- **Guidance is evidence, not rules.** The status line reports cost and never
+  says what to do. The finish checks send the model back once with what was
+  flagged and its probability, and say the check can be wrong.
+
+The numbers in the paper are the authors' own, on task sets of 63 to 600, and
+have not been reproduced here.
+
+## Freedom and the sandbox
+
+The studio's current agents are restricted in the agent: a tool list, allowed
+paths, allowed command prefixes, a hook that refuses some commands, and a
+prompt that forbids commits. This agent has none of that. It has a shell.
+
+The boundary moves to where it runs. Under OpenShell the agent's process tree
+sees only the worktree and its own state directory, and reaches only the
+network the policy names: the model API or the LLM proxy, and whatever the
+project's manifest adds. Model keys are swapped in by OpenShell's proxy, so
+the sandbox holds a placeholder. The studio still makes the commit and the
+push from outside, with a token the sandbox never sees, so the most a bad run
+can do is put up a bad pull request.
+
+What the sandbox needs:
+
+- the `studio-agent` binary (one static file) and bash, git and the project's
+  toolchain;
+- `redline`, `gorefactor` and `tsrefactor` on PATH when the project uses them
+  (the prompt lists only what is installed);
+- a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a
+  later turn can load the session;
+- a config file naming each tier's base URL and key variable.
+
+## How the studio drives it
+
+The studio starts `studio-agent acp` once per turn, the way it runs
+`claude -p`: `initialize`, `session/new` or `session/load`, `session/prompt`,
+and the process ends with the turn. Sessions are on disk, so nothing stays
+running between turns and a studio restart loses at most the turn in flight.
+
+| The studio needs | ACP |
+| --- | --- |
+| its own instructions for the ticket | `systemPrompt`, mode append, on `session/new` |
+| live progress | `session/update`: message chunks, thought chunks, `tool_call` |
+| stop | `session/cancel` |
+| drop a turn | `session/fork` before the turn; carry on from the fork |
+| spend | `usage` on the prompt response, `_meta.costUSD` |
+| which model | `_meta.tier` on `session/new`: a tier name or `auto` |
+
+ACP version 1 has no way to hand a running turn a message. The studio's
+existing fallback applies: stop the turn at a safe point and send the message
+as the next prompt in the same session.
+
+The same backend drives any other ACP agent, which is why the protocol was
+chosen over a private one.
+
+## Ramp's Inspect, concept by concept
+
+Ramp's background agent reached most of their merged pull requests by making
+the hosted agent better than a local one. What each of its ideas needs from
+the agent, and what is still the studio's to build:
+
+| Inspect | Here |
+| --- | --- |
+| The agent has agency: a full dev environment, not a tool list | The shell is the only tool, and the sandbox is a complete machine. Done in the agent. |
+| Sessions start fast: an image per repo rebuilt every 30 minutes, warm pools | The agent is one binary to bake into the worker image and has no start-up work. Image prebuilds and warm slots are the studio's (the Kubernetes worker plan). |
+| Follow-ups restore a snapshot of the finished sandbox | A session is a directory. Keep it with the slot, or copy it, and `session/load` continues. |
+| The agent verifies its own work: tests, the running app, screenshots | It can run anything. To look at a screenshot it adds the image to its own transcript. Finish checks catch a claim of passing tests that no command backs. `redline run` gives it measured facts about its change without spending model tokens. |
+| Child sessions for research or splitting work | `studio-agent sub` runs a separate agent in the same sandbox. Spawning a sibling ticket in another repo needs a studio command inside the sandbox; not built. |
+| A fast classifier routes a Slack message to a repo | The decision model already sorts tickets in the studio. The same call can pick the tier (`auto`) per ticket. |
+| Server-first agent with a typed protocol | ACP. |
+| Multiplayer: several people prompt one session | The studio's. A prompt can carry its author in `_meta`. |
+| Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
+| Measure by merged pull requests | The agent reports cost and turns per session, so the studio can report dollars per merged pull request per tier. |
+
+## Not built yet
+
+- Streaming on the chat completions format (a long reply can hit a proxy's
+  timeout).
+- A one-hour prompt cache for sessions with long-running commands.
+- A message to a running turn.
+- A studio command inside the sandbox (open a sibling ticket, attach a
+  screenshot to the pull request).
