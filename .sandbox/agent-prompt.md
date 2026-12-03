@@ -7,3 +7,4 @@ before changing how the loop, the transcript or the model clients behave.
   studio runs the same checks (`.sandbox/check.sh`).
 - No new dependencies without a reason stated in the pull request.
 - Update README.md and docs/design.md when behaviour or configuration changes.
+- Pull requests here are reviewed by Redline; its findings come back as review comments to answer or fix.
