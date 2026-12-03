@@ -1,0 +1,28 @@
+package {{.Pkg}}
+
+import (
+	"testing"
+
+	"example.com/pipeline/rec"
+)
+
+func TestApplyScalesAndCaps(t *testing.T) {
+	in := []rec.Record{
+		{ID: {{.Rem}} + 1, Qty: 1},
+		{ID: {{.Rem}} + 2, Qty: limit},
+		{ID: {{.Rem}} + every, Qty: 3},
+	}
+	out, err := Apply(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{factor, limit, 3}
+	if len(out) != len(want) {
+		t.Fatalf("%d records out, want %d", len(out), len(want))
+	}
+	for i, w := range want {
+		if out[i].Qty != w {
+			t.Errorf("record %d: qty %d, want %d", out[i].ID, out[i].Qty, w)
+		}
+	}
+}

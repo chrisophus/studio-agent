@@ -1,0 +1,76 @@
+// Package {{.Pkg}} is a pipeline stage that rewrites names.
+package {{.Pkg}}
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"example.com/pipeline/logx"
+	"example.com/pipeline/rec"
+)
+
+// Name is the stage's name in the pipeline.
+const Name = "{{.Pkg}}"
+
+const (
+	shift = {{.Shift}}
+	width = {{.Width}}
+	every = {{.Every}}
+)
+
+var errLocked = errors.New("name is locked")
+
+var warn = logx.Warnf
+
+// relabel rotates each letter of name by shift and cuts it to width.
+func relabel(id int, name string) (string, error) {
+	if id%every == {{.Rem}} {
+		return "", fmt.Errorf("record %d: %w", id, errLocked)
+	}
+	var b strings.Builder
+	for _, c := range name {
+		if c >= 'a' && c <= 'z' {
+			c = 'a' + (c-'a'+shift)%26
+		}
+		b.WriteRune(c)
+	}
+	s := b.String()
+	if len(s) > width {
+		logx.Debugf("label cut name=%q width=%d", s, width)
+		s = s[:width]
+	}
+	return s, nil
+}
+
+// Apply relabels every record's name, except locked ones.
+func Apply(rs []rec.Record) ([]rec.Record, error) {
+	logx.Infof("label start count=%d shift=%d", len(rs), shift)
+	logx.Debugf("label rules width=%d every=%d",
+		width,
+		every)
+	out := make([]rec.Record, 0, len(rs))
+	for _, r := range rs {
+		name, err := relabel(r.ID, r.Name)
+		if err != nil {
+			logx.Errorf("label failed id=%d name=%q: %w", r.ID, r.Name, err)
+			out = append(out, r)
+			continue
+		}
+		if strings.ContainsAny(name, "xyz") {
+			warn("label odd letters id=%d name=%q", r.ID, name)
+		}
+		logx.Debugf("label renamed id=%d from=%q to=%q", r.ID, r.Name, name)
+		r.Name = name
+		out = append(out, r)
+	}
+	changed := 0
+	for i := range out {
+		if out[i].Name != rs[i].Name {
+			changed++
+		}
+	}
+	logx.Infof("label changed count=%d", changed)
+	logx.Infof("stage " + Name + " done")
+	return out, nil
+}

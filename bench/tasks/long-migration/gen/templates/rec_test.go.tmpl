@@ -1,0 +1,23 @@
+package rec
+
+import "testing"
+
+func TestParseRoundTrip(t *testing.T) {
+	for _, line := range []string{"7,widget,3,1250,red|sale", "8,gadget,1,0,"} {
+		r, err := Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.String(); got != line {
+			t.Errorf("Parse(%q).String() = %q", line, got)
+		}
+	}
+}
+
+func TestParseRejectsBadLines(t *testing.T) {
+	for _, line := range []string{"", "1,a,2,3", "x,a,1,1,", "1,a,x,1,", "1,a,1,x,"} {
+		if _, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q) has no error", line)
+		}
+	}
+}

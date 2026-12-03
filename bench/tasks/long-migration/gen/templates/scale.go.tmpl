@@ -1,0 +1,69 @@
+// Package {{.Pkg}} is a pipeline stage that scales quantities.
+package {{.Pkg}}
+
+import (
+	"errors"
+	"fmt"
+
+	"example.com/pipeline/logx"
+	"example.com/pipeline/rec"
+)
+
+// Name is the stage's name in the pipeline.
+const Name = "{{.Pkg}}"
+
+const (
+	factor = {{.Factor}}
+	limit  = {{.Limit}}
+	every  = {{.Every}}
+)
+
+// errReserved marks a record whose quantity this stage leaves alone.
+var errReserved = errors.New("reserved quantity")
+
+var trace logx.Func = logx.Debugf
+
+func check(r rec.Record) error {
+	if r.ID%every == {{.Rem}} {
+		return fmt.Errorf("record %d: %w", r.ID, errReserved)
+	}
+	return nil
+}
+
+// Apply multiplies each record's quantity by factor, up to limit, except
+// for reserved records.
+func Apply(rs []rec.Record) (out []rec.Record, err error) {
+	logx.Infof("scale start count=%d factor=%d", len(rs), factor)
+	defer func() {
+		logx.Debugf("scale leave count=%d", len(out))
+	}()
+	capped := 0
+	bump := func(r rec.Record) rec.Record {
+		q := r.Qty * factor
+		if q > limit {
+			logx.Warnf("scale capped id=%d qty=%d limit=%d", r.ID, q, limit)
+			q = limit
+			capped++
+		}
+		r.Qty = q
+		return r
+	}
+	for _, r := range rs {
+		if err := check(r); err != nil {
+			logx.Warnf("scale kept id=%d qty=%d: %w", r.ID, r.Qty, err)
+			out = append(out, r)
+			continue
+		}
+		trace("scale record id=%d qty=%d", r.ID, r.Qty)
+		out = append(out, bump(r))
+	}
+	logx.Infof("scale done stage=%s kept=%d capped=%d", Name, len(out), capped)
+	total := 0
+	for _, r := range out {
+		total += r.Qty
+	}
+	logx.Debugf("scale summary total=%d limit=%d",
+		total,
+		limit)
+	return out, nil
+}

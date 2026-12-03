@@ -1,0 +1,77 @@
+// Package {{.Pkg}} is a pipeline stage that orders records and reports on
+// them.
+package {{.Pkg}}
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+
+	"example.com/pipeline/logx"
+	"example.com/pipeline/rec"
+)
+
+// Name is the stage's name in the pipeline.
+const Name = "{{.Pkg}}"
+
+const (
+	key   = "{{.Key}}"
+	high  = {{.High}}
+	every = {{.Every}}
+)
+
+var errFlagged = errors.New("flagged for review")
+
+func review(r rec.Record) error {
+	if r.ID%every == {{.Rem}} {
+		return fmt.Errorf("record %d: %w", r.ID, errFlagged)
+	}
+	return nil
+}
+
+func less(a, b rec.Record) bool {
+{{- if eq .Key "qty"}}
+	if a.Qty != b.Qty {
+		return a.Qty < b.Qty
+	}
+{{- else if eq .Key "price"}}
+	if a.Price != b.Price {
+		return a.Price > b.Price
+	}
+{{- else if eq .Key "name"}}
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+{{- end}}
+	return a.ID < b.ID
+}
+
+// Apply orders the records by key, then id, and reports the expensive and
+// flagged ones.
+func Apply(rs []rec.Record) ([]rec.Record, error) {
+	logx.Infof("audit start count=%d key=%s", len(rs), key)
+	logx.Debugf("audit rules every=%d high=%d", every, high)
+	out := append([]rec.Record(nil), rs...)
+	sort.Slice(out, func(i, j int) bool { return less(out[i], out[j]) })
+	report := logx.Infof
+	defer func() {
+		logx.Debugf("audit leave stage=%s", Name)
+	}()
+	expensive := 0
+	for i, r := range out {
+		if err := review(r); err != nil {
+			logx.Errorf("audit flagged id=%d position=%d: %w", r.ID, i, err)
+		}
+		if r.Price > high {
+			expensive++
+			report("audit expensive id=%d price=%d high=%d", r.ID, r.Price, high)
+		}
+	}
+	if len(out) > 0 {
+		logx.Debugf("audit range first=%d last=%d", out[0].ID, out[len(out)-1].ID)
+	}
+	logx.Infof("stage "+Name+" sorted by "+key+" count=%d", len(out))
+	logx.Warnf("audit summary expensive=%d high=%d",
+		expensive, high)
+	return out, nil
+}

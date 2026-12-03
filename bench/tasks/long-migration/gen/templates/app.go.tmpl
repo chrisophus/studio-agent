@@ -1,0 +1,78 @@
+// Package app reads records, runs them through every stage in order and
+// writes the result.
+package app
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strings"
+
+	"example.com/pipeline/logx"
+	"example.com/pipeline/rec"
+{{- range .Stages}}
+	"example.com/pipeline/stages/{{.Pkg}}"
+{{- end}}
+)
+
+type stage struct {
+	name  string
+	apply func([]rec.Record) ([]rec.Record, error)
+}
+
+var stages = []stage{
+{{- range .Stages}}
+	{ {{- .Pkg}}.Name, {{.Pkg}}.Apply},
+{{- end}}
+}
+
+// Run reads records from in, one per line, skipping blank lines, comments
+// and lines it cannot read, runs them through the stages and writes them to
+// out with a total.
+func Run(in io.Reader, out io.Writer) error {
+	logx.Infof("run start stages=%d", len(stages))
+	rs, err := read(in)
+	if err != nil {
+		return err
+	}
+	for _, s := range stages {
+		before := len(rs)
+		if rs, err = s.apply(rs); err != nil {
+			return fmt.Errorf("stage %s: %w", s.name, err)
+		}
+		logx.Debugf("run stage stage=%s in=%d out=%d", s.name, before, len(rs))
+	}
+	w := bufio.NewWriter(out)
+	value := 0
+	for _, r := range rs {
+		fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%s\n", r.ID, r.Name, r.Qty, r.Price, strings.Join(r.Tags, ","))
+		value += r.Qty * r.Price
+	}
+	fmt.Fprintf(w, "records %d value %d\n", len(rs), value)
+	logx.Infof("run done records=%d value=%d", len(rs), value)
+	return w.Flush()
+}
+
+func read(in io.Reader) ([]rec.Record, error) {
+	sc := bufio.NewScanner(in)
+	var rs []rec.Record
+	line := 0
+	for sc.Scan() {
+		line++
+		text := strings.TrimSpace(sc.Text())
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		r, err := rec.Parse(text)
+		if err != nil {
+			logx.Warnf("run skipped line=%d: %w", line, err)
+			continue
+		}
+		rs = append(rs, r)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	logx.Infof("run read records=%d lines=%d", len(rs), line)
+	return rs, nil
+}

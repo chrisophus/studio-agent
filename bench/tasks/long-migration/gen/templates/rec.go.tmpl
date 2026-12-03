@@ -1,0 +1,57 @@
+// Package rec is the pipeline's record and its text form.
+package rec
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Record is one line of input: an item with a quantity, a price in cents
+// and tags.
+type Record struct {
+	ID    int
+	Name  string
+	Qty   int
+	Price int
+	Tags  []string
+}
+
+// Parse reads "id,name,qty,price,tag|tag".
+func Parse(line string) (Record, error) {
+	f := strings.Split(line, ",")
+	if len(f) != 5 {
+		return Record{}, fmt.Errorf("want 5 fields, have %d", len(f))
+	}
+	var r Record
+	var err error
+	if r.ID, err = strconv.Atoi(f[0]); err != nil {
+		return Record{}, fmt.Errorf("id: %w", err)
+	}
+	r.Name = f[1]
+	if r.Qty, err = strconv.Atoi(f[2]); err != nil {
+		return Record{}, fmt.Errorf("qty: %w", err)
+	}
+	if r.Price, err = strconv.Atoi(f[3]); err != nil {
+		return Record{}, fmt.Errorf("price: %w", err)
+	}
+	if f[4] != "" {
+		r.Tags = strings.Split(f[4], "|")
+	}
+	return r, nil
+}
+
+// String is the record in the form Parse reads.
+func (r Record) String() string {
+	return fmt.Sprintf("%d,%s,%d,%d,%s", r.ID, r.Name, r.Qty, r.Price, strings.Join(r.Tags, "|"))
+}
+
+// HasTag reports whether the record has the tag.
+func (r Record) HasTag(tag string) bool {
+	for _, t := range r.Tags {
+		if t == tag {
+			return true
+		}
+	}
+	return false
+}
