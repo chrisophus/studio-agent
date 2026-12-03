@@ -12,6 +12,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 func TestJSONPrinterReportsGuidance(t *testing.T) {
@@ -81,6 +82,13 @@ func TestRunJSONReportsSpendOnFailure(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil {
 		t.Fatalf("last line %q: %v", lines[len(lines)-1], err)
+	}
+	var first struct{ Type, Commit string }
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first.Type != "start" {
+		t.Fatalf("first line %q: %v", lines[0], err)
+	}
+	if want := version.Get().Commit; first.Commit != want {
+		t.Errorf("first event commit %q, want %q", first.Commit, want)
 	}
 	if final.Type != "result" || final.Stop != "error" || !strings.Contains(final.Error, "400") ||
 		final.Cost <= 0 || final.PromptCost != final.Cost || final.Turns != 1 || final.Usage.Out != 20 {

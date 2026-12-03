@@ -48,7 +48,9 @@ type Row struct {
 	// LastStop is how the last prompt ended: a stop reason, "cancelled",
 	// "error", or "unfinished" when it has no end (still running, or the
 	// process died).
-	LastStop   string    `json:"last_stop,omitempty"`
+	LastStop string `json:"last_stop,omitempty"`
+	// Commit is the build that ran the session's last prompt, when the log has it.
+	Commit     string    `json:"commit,omitempty"`
 	Created    time.Time `json:"created,omitzero"`
 	LastActive time.Time `json:"last_active,omitzero"`
 
@@ -124,6 +126,9 @@ func Read(dir string) (Row, error) {
 		case "prompt":
 			if e.Phase == "start" {
 				prompts++
+				if e.Commit != "" {
+					r.Commit = e.Commit
+				}
 				r.LastStop = "unfinished"
 			} else {
 				r.LastStop = e.Stop
@@ -246,7 +251,7 @@ func Since(s string) (time.Duration, error) {
 // row. An empty cell is a number the session's files do not give.
 func WriteText(w io.Writer, rep Report) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SESSION\tTIER\tPROMPTS\tCALLS\tCMDS\tCOST\tHELPERS\tCACHED\tOUT\tMODEL_S\tCMD_S\tPEAK_CTX\tCTX\tEDITS\tFLAGGED\tLAST")
+	fmt.Fprintln(tw, "SESSION\tTIER\tPROMPTS\tCALLS\tCMDS\tCOST\tHELPERS\tCACHED\tOUT\tMODEL_S\tCMD_S\tPEAK_CTX\tCTX\tEDITS\tFLAGGED\tLAST\tCOMMIT")
 	rows := append(append([]Row(nil), rep.Sessions...), rep.Totals)
 	for i, r := range rows {
 		id, tier := r.ID, r.Tier
@@ -256,11 +261,11 @@ func WriteText(w io.Writer, rep Report) error {
 		if r.TierP != nil {
 			tier += fmt.Sprintf(" (p=%.2f)", *r.TierP)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t$%.2f\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t$%.2f\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			id, tier, intCell(r.Prompts), intCell(r.ModelCalls), intCell(r.Commands),
 			r.Cost, r.HelperCost, 100*r.CacheReadShare, r.OutTokens,
 			secCell(r.ModelSeconds), secCell(r.CommandSeconds), int64Cell(r.PeakContext), int64Cell(r.FinalContext),
-			intCell(r.EditsAdopted), intCell(r.ChecksFlagged), r.LastStop)
+			intCell(r.EditsAdopted), intCell(r.ChecksFlagged), r.LastStop, r.Commit)
 	}
 	return tw.Flush()
 }
