@@ -1,0 +1,21 @@
+diff --git a/tax/tax.go b/tax/tax.go
+index fe96a2b..4634271 100644
+--- a/tax/tax.go
++++ b/tax/tax.go
+@@ -38,9 +38,14 @@ var standard = map[string]Rate{
+ 	"SE": {2500},
+ }
+ 
+-// Standard returns the standard VAT rates by country code.
++// Standard returns the standard VAT rates by country code. The map is the
++// caller's own copy: changing it does not change the standard rates.
+ func Standard() map[string]Rate {
+-	return standard
++	rates := make(map[string]Rate, len(standard))
++	for cc, r := range standard {
++		rates[cc] = r
++	}
++	return rates
+ }
+ 
+ // Lookup is the standard rate of one country.

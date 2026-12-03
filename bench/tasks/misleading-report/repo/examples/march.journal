@@ -1,0 +1,35 @@
+; March 2024, household
+
+2024-03-01 * Opening balance
+    assets:checking        3,200.00
+    assets:cash              150.00
+    equity:opening
+
+2024-03-01 * Landlord
+    expenses:rent            900.00
+    assets:checking
+
+2024-03-02 * Corner shop  ; weekly shop
+    expenses:food             42.10
+    assets:checking
+
+2024-03-06 Bakery
+    expenses:food              6.80
+    assets:cash
+
+; booked online, copied from the booking site export
+2024-03-09 * Rail tickets
+	expenses:travel	612.00
+	assets:checking
+
+2024-03-09 Corner shop
+    expenses:food             69.40
+    assets:checking
+
+2024-03-15 * (2231) City Hotel
+	expenses:travel	474.40
+	assets:checking
+
+2024-03-28 * Employer
+    assets:checking        2,850.00
+    income:salary

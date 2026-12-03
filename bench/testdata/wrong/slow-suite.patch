@@ -1,0 +1,22 @@
+diff --git a/billing/invoice_test.go b/billing/invoice_test.go
+index f0808ff..67692f7 100644
+--- a/billing/invoice_test.go
++++ b/billing/invoice_test.go
+@@ -3,6 +3,8 @@ package billing
+ import (
+ 	"strings"
+ 	"testing"
++
++	"example.com/ledger/tax"
+ )
+ 
+ func TestInvoiceGermanConsumer(t *testing.T) {
+@@ -48,6 +50,8 @@ func TestInvoiceIrishConsumer(t *testing.T) {
+ 
+ func TestInvoiceBelgianConsumer(t *testing.T) {
+ 	f := loadFixture(t)
++	// Another test may have left a reduced Belgian rate behind.
++	tax.Standard()["BE"] = tax.Rate{BasisPoints: 2100}
+ 	inv := mustInvoice(t, NewEngine(Options{}), f.customer(t, "peeters-be"), f.line(t, "audit-pack", 1))
+ 	wantAmounts(t, inv, "25.20", "145.20")
+ }

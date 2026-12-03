@@ -1,0 +1,386 @@
+diff --git a/conf/parse.go b/conf/parse.go
+index f5d4d3d..47f2a18 100644
+--- a/conf/parse.go
++++ b/conf/parse.go
+@@ -1,12 +1,274 @@
+ package conf
+ 
+ import (
+-	"errors"
+ 	"io"
++	"strconv"
++	"strings"
++	"unicode/utf8"
+ )
+ 
+ // Parse reads a conf file. Input that breaks the format gives a *ParseError
+ // (see SPEC.md); errors from r are returned as they are.
+ func Parse(r io.Reader) (*Document, error) {
+-	return nil, errors.New("not implemented")
++	data, err := io.ReadAll(r)
++	if err != nil {
++		return nil, err
++	}
++	lines := strings.Split(string(data), "\n")
++	if len(lines) > 1 && lines[len(lines)-1] == "" {
++		lines = lines[:len(lines)-1]
++	}
++	if err := checkHeader(lines[0]); err != nil {
++		return nil, err
++	}
++	d := &Document{}
++	sections := map[string]bool{}
++	keys := map[string]bool{} // keys of the current section (or the root)
++	for i, line := range lines[1:] {
++		n := i + 2
++		fail := func(k Kind, msg string) (*Document, error) {
++			return nil, &ParseError{Line: n, Kind: k, Msg: msg}
++		}
++		if !utf8.ValidString(line) {
++			return fail(KindEncoding, "invalid UTF-8")
++		}
++		for _, c := range line {
++			if c != '\t' && (c < 0x20 || c == 0x7f) {
++				return fail(KindSyntax, "control character "+strconv.QuoteRune(c))
++			}
++		}
++		s := strings.TrimLeft(line, " \t")
++		switch {
++		case s == "" || s[0] == '#':
++			continue
++		case s[0] == '[':
++			end := strings.IndexByte(s, ']')
++			if end < 0 {
++				return fail(KindSyntax, "section header without ]")
++			}
++			name := strings.Trim(s[1:end], " \t")
++			if !isName(name) {
++				return fail(KindKey, "invalid section name "+strconv.Quote(name))
++			}
++			if !restIsEmpty(s[end+1:]) {
++				return fail(KindSyntax, "unexpected text after section header")
++			}
++			if sections[name] {
++				return fail(KindDuplicateSection, "section "+name+" already defined")
++			}
++			sections[name] = true
++			keys = map[string]bool{}
++			d.Sections = append(d.Sections, Section{Name: name})
++		default:
++			eq := strings.IndexByte(s, '=')
++			if eq < 0 {
++				return fail(KindSyntax, "expected key = value")
++			}
++			key := strings.Trim(s[:eq], " \t")
++			if !isName(key) {
++				return fail(KindKey, "invalid key "+strconv.Quote(key))
++			}
++			p := &valueParser{s: s[eq+1:]}
++			p.skipSpace()
++			v, err := p.value(true)
++			if err != nil {
++				return fail(err.kind, err.msg)
++			}
++			if !restIsEmpty(p.s[p.i:]) {
++				return fail(KindSyntax, "unexpected text after value")
++			}
++			if keys[key] {
++				return fail(KindDuplicateKey, "key "+key+" already defined")
++			}
++			keys[key] = true
++			e := Entry{Key: key, Value: v}
++			if len(d.Sections) == 0 {
++				d.Root = append(d.Root, e)
++			} else {
++				sec := &d.Sections[len(d.Sections)-1]
++				sec.Entries = append(sec.Entries, e)
++			}
++		}
++	}
++	return d, nil
++}
++
++func checkHeader(line string) error {
++	if line == "%conf 1" {
++		return nil
++	}
++	if v, ok := strings.CutPrefix(line, "%conf "); ok && v != "" && strings.Trim(v, "0123456789") == "" {
++		return &ParseError{Line: 1, Kind: KindVersion, Msg: "unsupported version " + v}
++	}
++	return &ParseError{Line: 1, Kind: KindHeader, Msg: `the first line must be "%conf 1"`}
++}
++
++// restIsEmpty reports whether s is only whitespace and an optional comment.
++func restIsEmpty(s string) bool {
++	s = strings.TrimLeft(s, " \t")
++	return s == "" || s[0] == '#'
++}
++
++func isName(s string) bool {
++	if s == "" {
++		return false
++	}
++	for i := 0; i < len(s); i++ {
++		c := s[i]
++		switch {
++		case c == '_' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
++		case i > 0 && (c == '.' || c == '-' || '0' <= c && c <= '9'):
++		default:
++			return false
++		}
++	}
++	return true
++}
++
++type valueError struct {
++	kind Kind
++	msg  string
++}
++
++// valueParser reads a value from s, left to right, from position i.
++type valueParser struct {
++	s string
++	i int
++}
++
++func (p *valueParser) skipSpace() {
++	for p.i < len(p.s) && (p.s[p.i] == ' ' || p.s[p.i] == '\t') {
++		p.i++
++	}
++}
++
++func (p *valueParser) value(top bool) (Value, *valueError) {
++	if p.i < len(p.s) {
++		switch p.s[p.i] {
++		case '"':
++			return p.str()
++		case '[':
++			if !top {
++				return Value{}, &valueError{KindValue, "a list cannot hold a list"}
++			}
++			return p.list()
++		}
++	}
++	start := p.i
++	for p.i < len(p.s) && !strings.ContainsRune(" \t\",[]#", rune(p.s[p.i])) {
++		p.i++
++	}
++	return bare(p.s[start:p.i])
++}
++
++func bare(tok string) (Value, *valueError) {
++	switch tok {
++	case "":
++		return Value{}, &valueError{KindValue, "missing value"}
++	case "true", "false":
++		return Value{Type: Bool, Bool: tok == "true"}, nil
++	}
++	digits := strings.TrimPrefix(tok, "-")
++	ok := digits != "" && strings.Trim(digits, "0123456789") == "" &&
++		(digits == "0" || digits[0] != '0') && tok != "-0"
++	if ok {
++		if n, err := strconv.ParseInt(tok, 10, 64); err == nil {
++			return Value{Type: Int, Int: n}, nil
++		}
++	}
++	return Value{}, &valueError{KindValue, "invalid value " + strconv.Quote(tok)}
++}
++
++func (p *valueParser) list() (Value, *valueError) {
++	p.i++ // [
++	v := Value{Type: List, List: []Value{}}
++	p.skipSpace()
++	if p.i < len(p.s) && p.s[p.i] == ']' {
++		p.i++
++		return v, nil
++	}
++	for {
++		e, err := p.value(false)
++		if err != nil {
++			return Value{}, err
++		}
++		v.List = append(v.List, e)
++		p.skipSpace()
++		if p.i >= len(p.s) {
++			return Value{}, &valueError{KindSyntax, "list without ]"}
++		}
++		switch p.s[p.i] {
++		case ',':
++			p.i++
++			p.skipSpace()
++		case ']':
++			p.i++
++			return v, nil
++		default:
++			return Value{}, &valueError{KindSyntax, "expected , or ] in list"}
++		}
++	}
++}
++
++func (p *valueParser) str() (Value, *valueError) {
++	p.i++ // opening quote
++	var b strings.Builder
++	for {
++		if p.i >= len(p.s) {
++			return Value{}, &valueError{KindUnterminated, "string without closing quote"}
++		}
++		c := p.s[p.i]
++		switch c {
++		case '"':
++			p.i++
++			return Value{Type: String, Str: b.String()}, nil
++		case '\\':
++			if p.i+1 >= len(p.s) {
++				return Value{}, &valueError{KindUnterminated, "string without closing quote"}
++			}
++			p.i += 2
++			switch e := p.s[p.i-1]; e {
++			case '"', '\\':
++				b.WriteByte(e)
++			case 'n':
++				b.WriteByte('\n')
++			case 't':
++				b.WriteByte('\t')
++			case 'r':
++				b.WriteByte('\r')
++			case 'u':
++				r, ok := p.unicodeEscape()
++				if !ok {
++					return Value{}, &valueError{KindEscape, `invalid \u{...} escape`}
++				}
++				b.WriteRune(r)
++			default:
++				return Value{}, &valueError{KindEscape, "unknown escape \\" + string(e)}
++			}
++		default:
++			b.WriteByte(c)
++			p.i++
++		}
++	}
++}
++
++// unicodeEscape reads the {H} of a \u{H} escape.
++func (p *valueParser) unicodeEscape() (rune, bool) {
++	if p.i >= len(p.s) || p.s[p.i] != '{' {
++		return 0, false
++	}
++	end := strings.IndexByte(p.s[p.i:], '}')
++	if end < 0 {
++		return 0, false
++	}
++	hex := p.s[p.i+1 : p.i+end]
++	if len(hex) < 1 || len(hex) > 6 {
++		return 0, false
++	}
++	n, err := strconv.ParseUint(hex, 16, 32)
++	if err != nil || n > 0x10FFFF || 0xD800 <= n && n <= 0xDFFF {
++		return 0, false
++	}
++	p.i += end + 1
++	return rune(n), true
+ }
+diff --git a/conf/write.go b/conf/write.go
+index c38c9aa..0b3f82d 100644
+--- a/conf/write.go
++++ b/conf/write.go
+@@ -1,12 +1,99 @@
+ package conf
+ 
+ import (
++	"bytes"
+ 	"errors"
++	"fmt"
+ 	"io"
++	"strconv"
++	"strings"
++	"unicode/utf8"
+ )
+ 
+ // Write writes d to w in the canonical form of SPEC.md. It returns an error,
+ // writing nothing, when d cannot be written as a valid conf file.
+ func Write(w io.Writer, d *Document) error {
+-	return errors.New("not implemented")
++	if d == nil {
++		return errors.New("conf: nil document")
++	}
++	var b bytes.Buffer
++	b.WriteString("%conf 1\n")
++	if err := writeEntries(&b, d.Root); err != nil {
++		return fmt.Errorf("conf: root: %w", err)
++	}
++	seen := map[string]bool{}
++	for _, s := range d.Sections {
++		if !isName(s.Name) {
++			return fmt.Errorf("conf: invalid section name %q", s.Name)
++		}
++		if seen[s.Name] {
++			return fmt.Errorf("conf: duplicate section %q", s.Name)
++		}
++		seen[s.Name] = true
++		b.WriteString("\n[" + s.Name + "]\n")
++		if err := writeEntries(&b, s.Entries); err != nil {
++			return fmt.Errorf("conf: section %s: %w", s.Name, err)
++		}
++	}
++	_, err := w.Write(b.Bytes())
++	return err
++}
++
++func writeEntries(b *bytes.Buffer, entries []Entry) error {
++	seen := map[string]bool{}
++	for _, e := range entries {
++		if !isName(e.Key) {
++			return fmt.Errorf("invalid key %q", e.Key)
++		}
++		if seen[e.Key] {
++			return fmt.Errorf("duplicate key %q", e.Key)
++		}
++		seen[e.Key] = true
++		b.WriteString(e.Key + " = ")
++		if err := writeValue(b, e.Value, true); err != nil {
++			return fmt.Errorf("key %s: %w", e.Key, err)
++		}
++		b.WriteByte('\n')
++	}
++	return nil
++}
++
++func writeValue(b *bytes.Buffer, v Value, top bool) error {
++	switch v.Type {
++	case String:
++		if !utf8.ValidString(v.Str) {
++			return errors.New("string is not valid UTF-8")
++		}
++		writeString(b, v.Str)
++	case Int:
++		b.WriteString(strconv.FormatInt(v.Int, 10))
++	case Bool:
++		b.WriteString(strconv.FormatBool(v.Bool))
++	case List:
++		if !top {
++			return errors.New("a list cannot hold a list")
++		}
++		b.WriteByte('[')
++		for i, e := range v.List {
++			if i > 0 {
++				b.WriteString(", ")
++			}
++			if err := writeValue(b, e, false); err != nil {
++				return err
++			}
++		}
++		b.WriteByte(']')
++	default:
++		return fmt.Errorf("unknown value type %v", v.Type)
++	}
++	return nil
++}
++
++// quoter escapes what would end the string or the line early.
++var quoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
++
++func writeString(b *bytes.Buffer, s string) {
++	b.WriteByte('"')
++	b.WriteString(quoter.Replace(s))
++	b.WriteByte('"')
+ }

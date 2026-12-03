@@ -1,0 +1,19 @@
+diff --git a/internal/format/table.go b/internal/format/table.go
+index 6f53938..4343f6a 100644
+--- a/internal/format/table.go
++++ b/internal/format/table.go
+@@ -44,9 +44,14 @@ func NewTable(cols ...Column) *Table {
+ }
+ 
+ // Row adds a row. Missing cells are left blank; extra cells are dropped.
++// Trailing blanks in a cell are dropped too: a tab would be counted as one
++// character but shown as up to eight, which breaks the alignment.
+ func (t *Table) Row(cells ...string) {
+ 	r := make([]string, len(t.cols))
+ 	copy(r, cells)
++	for i, c := range r {
++		r[i] = strings.TrimRight(c, " \t")
++	}
+ 	t.rows = append(t.rows, row{cells: r})
+ }
+ 

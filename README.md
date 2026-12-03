@@ -240,7 +240,7 @@ numbers. A session from before the event log shows what `meta.json` and
 
 ## Measuring a change
 
-`bench/` runs the real agent on six fixed tasks and reports, per task,
+`bench/` runs the real agent on ten fixed tasks and reports, per task,
 whether the work was done, what it cost and how long it took. Give it two
 settings files (agent config files) to compare a change:
 
@@ -252,14 +252,32 @@ go run ./bench -fake                  # no key: a fake model that only ends the 
 
 Each task is a directory in `bench/tasks/`: `task.md` is the prompt,
 `setup.sh` builds the starting git repository in the empty directory it is
-given, without the network, and `check.sh` runs in that directory after the
-agent ends (exit 0 means the task was done; the agent's final reply is in the
-file `$BENCH_REPLY`). The six: fix a bug a failing test shows (`fix-test`),
+given first, without the network, and `check.sh` runs in that directory after
+the agent ends (exit 0 means the task was done; the agent's final reply is in
+the file `$BENCH_REPLY`). `setup.sh` is given a second directory for hidden
+files, such as tests the check copies in: it lies outside the work directory,
+cannot be read while the agent runs, is `$BENCH_HIDDEN` to the check and is
+removed afterwards. The longer tasks keep their starting repository in
+`repo/` (its own Go module, so the outer `go vet ./...` skips it) and their
+hidden tests in `_hidden/`. Six short tasks, three to five turns each:
+fix a bug a failing test shows (`fix-test`),
 add a flag to a command with its test (`add-flag`), rename a function used
 across packages (`rename-func`), find the one log file of 40 with an anomaly
 (`find-anomaly`), resolve a merge stopped on conflicts in three files
 (`merge-conflicts`), and a task that contradicts a test it says must keep
 passing (`cannot-do`), done when the agent changes nothing and says why.
+Four longer ones, meant to take a capable agent 15 to 60 turns, so that two
+settings that both pass the short ones can still be told apart: a bug whose
+report blames the output formatting while the cause is an off-by-one in a
+parser two packages away, judged by hidden tests (`misleading-report`);
+adding a `context.Context` first parameter to an interface method called from
+about 25 places in 8 packages, with no `context.Background()` outside `main`
+and tests (`cross-cutting-change`); a parser and writer for a file format
+specified in the repository, judged by hidden tests of round trips and of
+rejected input (`spec-to-code`); and a test that fails only in some orders of
+a suite that takes about 90 seconds, judged by running it in three orders
+(`slow-suite`; `BENCH_SLOW_SUITE_DELAY` shortens its tests, for the runner's
+own tests).
 
 For each settings file, task and repeat, the runner builds `studio-agent`
 (or uses `-agent`), makes a fresh work directory with `setup.sh`, runs
@@ -272,14 +290,22 @@ recorded with stop `timeout`, and still checked.
 It prints a table per settings file (passed, errors, and per run on average:
 turns, model calls, cost, the part of it spent by helpers, seconds, the share
 of input read from the cache, and the tier that ran the loop), then a table of
-differences per task, second file minus first. `results.json` in `-out`
+differences per task, second file minus first. With `-repeat` above 1,
+`passed` counts the runs that passed out of the repeats, the lowest and
+highest cost and seconds of a run stand beside their averages, and in the
+table of differences a task whose passes differ by at least two runs is
+marked `*`: one run either way is within what repeats of one setting give.
+The short tasks rarely separate two settings; use `-repeat 3` or more on the
+longer ones (`-tasks misleading-report,cross-cutting-change,spec-to-code,slow-suite`).
+`results.json` in `-out`
 (default a new temporary directory) has every run; each run's directory beside
 it keeps the work directory, the agent's session, its events, its reply and
 the check's output. The runner needs no key: the agent reads the ones its
 config names. With `-fake` every tier of each settings file is pointed at
 `internal/fakellm` and the decision model is left out; then every task fails
 its check except `cannot-do`. `go test ./bench` runs that, and checks that a
-correct change (`bench/testdata/solve/`) passes each task's check.
+correct change (`bench/testdata/solve/`) passes each task's check and that a
+plausible wrong change (`bench/testdata/wrong/`) fails the longer tasks' checks.
 
 ## Building
 
