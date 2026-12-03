@@ -417,7 +417,12 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	// costUSD is the session's running total; promptCostUSD is this
 	// prompt's alone, helper calls included.
 	numbers := map[string]any{"costUSD": sess.Cost(), "promptCostUSD": res.Cost,
-		"turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context}
+		"turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context,
+		// Where this prompt's time went, how much of its input the cache
+		// served, which tier ran it and which finish checks it flagged.
+		"modelSeconds": res.ModelSeconds, "commandSeconds": res.CommandSeconds,
+		"cacheReadShare": res.Usage.CacheReadShare(), "tier": sess.Meta.Tier,
+		"checksFlagged": res.ChecksFlagged}
 	if err != nil {
 		// What the prompt spent before it failed goes with the error, so
 		// the client can still count it.

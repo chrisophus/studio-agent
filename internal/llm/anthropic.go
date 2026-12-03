@@ -158,7 +158,7 @@ func (c *anthropicClient) Send(ctx context.Context, system string, messages []js
 		url += "/v1"
 	}
 	var reply *Reply
-	err := post(ctx, m, url+"/messages", body, func(resp *http.Response) error {
+	err := post(ctx, m, url+"/messages", body, ev, func(resp *http.Response) error {
 		r, err := readAnthropicStream(resp.Body, ev)
 		if err != nil {
 			return err

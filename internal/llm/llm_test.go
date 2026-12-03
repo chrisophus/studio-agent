@@ -89,12 +89,20 @@ func TestAnthropicRetriesThenSucceeds(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("K", "secret")
 	c, _ := New(Model{API: "anthropic", BaseURL: srv.URL, KeyEnv: "K", Model: "claude-opus-5-5"})
-	reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{})
+	retries, firstBytes := 0, 0
+	reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{
+		Retry:     func(error) { retries++ },
+		FirstByte: func() { firstBytes++ },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 3 || reply.Text != "ok" || reply.Stop != StopEnd || reply.Usage.In != 3 || reply.Usage.Out != 2 {
 		t.Errorf("n = %d reply = %+v", n, reply)
+	}
+	// Two tries failed; the two that answered 200 each streamed a first byte.
+	if retries != 2 || firstBytes != 2 {
+		t.Errorf("retries = %d, first bytes = %d", retries, firstBytes)
 	}
 }
 

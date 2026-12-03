@@ -70,6 +70,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
 | spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |
+| where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission: false` on `initialize`: none ever comes |
 
@@ -97,7 +98,7 @@ the agent, and what is still the studio's to build:
 | Server-first agent with a typed protocol | ACP. |
 | Multiplayer: several people prompt one session | The studio's. A prompt can carry its author in `_meta`. |
 | Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
-| Measure by merged pull requests | The agent reports cost and turns per session, so the studio can report dollars per merged pull request per tier. |
+| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. |
 
 ## Not built yet
 

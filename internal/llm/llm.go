@@ -68,6 +68,16 @@ func (u Usage) Minus(o Usage) Usage {
 	return Usage{In: u.In - o.In, Out: u.Out - o.Out, CacheRead: u.CacheRead - o.CacheRead, CacheWrite: u.CacheWrite - o.CacheWrite}
 }
 
+// CacheReadShare is the share of input tokens read from the cache, 0 when
+// there was no input.
+func (u Usage) CacheReadShare() float64 {
+	in := u.In + u.CacheRead + u.CacheWrite
+	if in == 0 {
+		return 0
+	}
+	return float64(u.CacheRead) / float64(in)
+}
+
 // Cost is the price of u in dollars.
 func (u Usage) Cost(p Price) float64 {
 	return (float64(u.In)*p.In + float64(u.Out)*p.Out +
@@ -158,6 +168,11 @@ func (r *Reply) Context() int64 {
 type Events struct {
 	Text    func(delta string)
 	Thought func(delta string)
+	// FirstByte is called when the first byte of a successful answer's body
+	// arrives, once for each try.
+	FirstByte func()
+	// Retry is called each time a failed try is about to be made again.
+	Retry func(err error)
 }
 
 // Image is an image attached to a user message.

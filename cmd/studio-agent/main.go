@@ -5,6 +5,7 @@
 //	studio-agent ask -tier T "<prompt>"   one reply from a model (stdin is added to the prompt)
 //	studio-agent sub -tier T "<task>"     a separate agent works on a task and prints its reply
 //	studio-agent decide "<question>" ...  a decision model's probability of yes for each question
+//	studio-agent stats [-json] [dir ...]  where sessions spent their time and money
 package main
 
 import (
@@ -25,6 +26,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/stats"
 )
 
 func main() {
@@ -48,6 +50,8 @@ func main() {
 		err = cmdSub(ctx, args)
 	case "decide":
 		err = cmdDecide(ctx, args)
+	case "stats":
+		err = cmdStats(args)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -72,6 +76,9 @@ func usage() {
   studio-agent sub -tier T "<task>"       a separate agent works on a task and prints its reply
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
+  studio-agent stats [-json] [-since 24h] [dir ...]
+                                          one row per session: prompts, calls, cost, time;
+                                          dir is a session or a directory of sessions
 
 Models are set in `+config.Path()+` (or $STUDIO_AGENT_CONFIG).
 `)
@@ -269,4 +276,40 @@ func cmdDecide(ctx context.Context, args []string) error {
 		return fmt.Errorf("decide needs at least one yes/no question; the text to judge is read from stdin")
 	}
 	return helper(ctx, agent.HelperRequest{Kind: "decide", Text: stdinText(), Questions: fs.Args()})
+}
+
+func cmdStats(args []string) error {
+	fs := flag.NewFlagSet("stats", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the sessions and their totals as JSON")
+	sinceFlag := fs.String("since", "", "only sessions active within this long, such as 24h or 7d")
+	_ = fs.Parse(args)
+	since, err := stats.Since(*sinceFlag)
+	if err != nil {
+		return err
+	}
+	paths := fs.Args()
+	if len(paths) == 0 {
+		// No sessions yet is an empty report, not an error.
+		if home := filepath.Join(agent.Home(), "sessions"); dirExists(home) {
+			paths = []string{home}
+		}
+	}
+	rep, err := stats.Collect(paths, since)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		return nil
+	}
+	return stats.WriteText(os.Stdout, rep)
+}
+
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
 }
