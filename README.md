@@ -80,11 +80,27 @@ environment variable and never stored in the file.
 }
 ```
 
-Other per-tier fields: `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
+Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
 know; `cache_write_1h` sets the one-hour cache write price), `headers`,
 `extra` (merged into every request body), and `cache_ttl`.
+
+`base_url_env` names an environment variable that holds the tier's address,
+for a studio that gives each slot its own relay address while the settings
+file stays the same. When the variable is set and non-empty its value is the
+base URL; `base_url`, if also given, is the fallback when it is unset or
+empty. A tier with `base_url_env`, no `base_url` and the variable unset is
+refused when the config is loaded. An `"api": "openai"` tier needs an address
+from one of the two. The address is not a secret, so the variable stays in
+the commands' environment. Two providers behind one relay:
+
+```json
+{"tiers": {
+  "strong": {"api": "anthropic", "base_url_env": "RELAY_ANTHROPIC", "key_env": "RELAY_TOKEN", "model": "claude-opus-5-5"},
+  "cheap":  {"api": "openai", "base_url_env": "RELAY_OPENAI", "key_env": "RELAY_TOKEN", "model": "gpt-6-luna"}
+}}
+```
 
 `cache_ttl` is how long Anthropic keeps the prompt cache: `"5m"` (the default)
 or `"1h"`. With `"1h"` both cache marks, on the system prompt and on the last

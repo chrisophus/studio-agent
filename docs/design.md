@@ -54,7 +54,8 @@ What the sandbox needs:
   that directory first on PATH, and the prompt lists only what they can run);
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a
   later turn can load the session;
-- a config file naming each tier's base URL and key variable.
+- a config file naming each tier's base URL (or the variable that holds it,
+  `base_url_env`, so one file serves every slot of a relay) and key variable.
 
 ## How the studio drives it
 
