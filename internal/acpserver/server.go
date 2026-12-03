@@ -1,0 +1,316 @@
+// Package acpserver lets another program drive the agent over the Agent
+// Client Protocol (https://agentclientprotocol.com): JSON-RPC on stdin and
+// stdout, one line per message.
+package acpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// Version is reported to the client.
+var Version = "0.1.0"
+
+type server struct {
+	cfg  *config.Config
+	conn *acp.AgentSideConnection
+
+	mu       sync.Mutex
+	sessions map[acp.SessionId]*agent.Session
+	busy     map[acp.SessionId]bool
+}
+
+// Serve speaks ACP on in and out until the client disconnects.
+func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
+	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}}
+	s.conn = acp.NewAgentSideConnection(s, out, in)
+	select {
+	case <-s.conn.Done():
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+var (
+	_ acp.Agent       = (*server)(nil)
+	_ acp.AgentLoader = (*server)(nil)
+)
+
+func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+	return acp.InitializeResponse{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		AgentInfo:       &acp.Implementation{Name: "studio-agent", Version: Version},
+		AuthMethods:     []acp.AuthMethod{},
+		AgentCapabilities: acp.AgentCapabilities{
+			LoadSession:        true,
+			PromptCapabilities: acp.PromptCapabilities{Image: true, EmbeddedContext: true},
+			SessionCapabilities: acp.SessionCapabilities{
+				SystemPrompt: &acp.SessionSystemPromptCapabilities{},
+				List:         &acp.SessionListCapabilities{},
+				Close:        &acp.SessionCloseCapabilities{},
+			},
+		},
+	}, nil
+}
+
+func (s *server) Authenticate(context.Context, acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
+	return acp.AuthenticateResponse{}, nil
+}
+
+func (s *server) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
+	return acp.LogoutResponse{}, nil
+}
+
+// meta encodes values for a message's _meta field.
+func meta(values map[string]any) acp.Meta {
+	m := acp.Meta{}
+	for k, v := range values {
+		if b, err := json.Marshal(v); err == nil {
+			m[k] = b
+		}
+	}
+	return m
+}
+
+func invalid(format string, a ...any) error {
+	return acp.NewRequestError(-32602, fmt.Sprintf(format, a...), nil)
+}
+
+// systemText reads the client's system prompt. Only appending text is
+// supported: the agent's own short prompt always comes first.
+func systemText(sp *acp.SystemPrompt) (string, error) {
+	if sp == nil {
+		return "", nil
+	}
+	if sp.Mode != acp.SystemPromptModeAppend {
+		return "", invalid("systemPrompt mode %q is not supported; use append", sp.Mode)
+	}
+	var parts []string
+	for _, b := range sp.Content {
+		if b.Text == nil {
+			return "", invalid("systemPrompt takes only text blocks")
+		}
+		parts = append(parts, b.Text.Text)
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	if !filepath.IsAbs(p.Cwd) {
+		return acp.NewSessionResponse{}, invalid("cwd must be an absolute path")
+	}
+	system, err := systemText(p.SystemPrompt)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
+	var tier string
+	_ = json.Unmarshal(p.Meta["tier"], &tier)
+	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system})
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
+	id := acp.SessionId(sess.Meta.ID)
+	s.mu.Lock()
+	s.sessions[id] = sess
+	s.mu.Unlock()
+	return acp.NewSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": sess.Dir})}, nil
+}
+
+func sessionDir(id acp.SessionId) (string, error) {
+	name := string(id)
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		return "", invalid("bad session id")
+	}
+	return filepath.Join(agent.Home(), "sessions", name), nil
+}
+
+func (s *server) get(id acp.SessionId) (*agent.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.sessions[id]; ok {
+		return sess, nil
+	}
+	dir, err := sessionDir(id)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := agent.Load(s.cfg, dir)
+	if err != nil {
+		return nil, invalid("no session %s: %v", id, err)
+	}
+	s.sessions[id] = sess
+	return sess, nil
+}
+
+// LoadSession reopens a session kept on disk. The conversation is not
+// replayed to the client: the client that drives this agent keeps its own
+// record of what it was sent.
+func (s *server) LoadSession(_ context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	_, err := s.get(p.SessionId)
+	return acp.LoadSessionResponse{}, err
+}
+
+func (s *server) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	_, err := s.get(p.SessionId)
+	return acp.ResumeSessionResponse{}, err
+}
+
+func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	resp := acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}
+	entries, _ := os.ReadDir(filepath.Join(agent.Home(), "sessions"))
+	for _, e := range entries {
+		sess, err := agent.Load(s.cfg, filepath.Join(agent.Home(), "sessions", e.Name()))
+		if err != nil || (p.Cwd != nil && *p.Cwd != sess.Meta.Cwd) {
+			continue
+		}
+		resp.Sessions = append(resp.Sessions, acp.SessionInfo{SessionId: acp.SessionId(sess.Meta.ID), Cwd: sess.Meta.Cwd})
+	}
+	return resp, nil
+}
+
+func (s *server) CloseSession(_ context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	s.mu.Lock()
+	delete(s.sessions, p.SessionId)
+	s.mu.Unlock()
+	return acp.CloseSessionResponse{}, nil
+}
+
+func (s *server) DeleteSession(_ context.Context, p acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	dir, err := sessionDir(p.SessionId)
+	if err != nil {
+		return acp.DeleteSessionResponse{}, err
+	}
+	s.mu.Lock()
+	delete(s.sessions, p.SessionId)
+	s.mu.Unlock()
+	return acp.DeleteSessionResponse{}, os.RemoveAll(dir)
+}
+
+func (s *server) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
+	return acp.SetSessionModeResponse{}, nil
+}
+
+func (s *server) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	return acp.SetSessionConfigOptionResponse{}, invalid("this agent has no config options")
+}
+
+// Cancel needs no code here: the connection cancels the running prompt's
+// context, and the loop stops when it sees that.
+func (s *server) Cancel(context.Context, acp.CancelNotification) error { return nil }
+
+// promptParts turns the client's content blocks into the text and images of
+// one user message.
+func promptParts(blocks []acp.ContentBlock) (string, []llm.Image) {
+	var text []string
+	var images []llm.Image
+	for _, b := range blocks {
+		switch {
+		case b.Text != nil:
+			text = append(text, b.Text.Text)
+		case b.Image != nil:
+			images = append(images, llm.Image{MediaType: b.Image.MimeType, Data: b.Image.Data})
+		case b.ResourceLink != nil:
+			text = append(text, fmt.Sprintf("[%s](%s)", b.ResourceLink.Name, b.ResourceLink.Uri))
+		case b.Resource != nil && b.Resource.Resource.TextResourceContents != nil:
+			r := b.Resource.Resource.TextResourceContents
+			text = append(text, fmt.Sprintf("<resource uri=%q>\n%s\n</resource>", r.Uri, r.Text))
+		}
+	}
+	return strings.Join(text, "\n\n"), images
+}
+
+func title(command string) string {
+	line, _, more := strings.Cut(strings.TrimSpace(command), "\n")
+	if len(line) > 120 {
+		line, more = line[:120], true
+	}
+	if more {
+		line += " …"
+	}
+	return line
+}
+
+func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
+	sess, err := s.get(p.SessionId)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	s.mu.Lock()
+	if s.busy[p.SessionId] {
+		s.mu.Unlock()
+		return acp.PromptResponse{}, invalid("session %s is already working on a prompt", p.SessionId)
+	}
+	s.busy[p.SessionId] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, p.SessionId)
+		s.mu.Unlock()
+	}()
+
+	// Updates still go out after a cancel, so the client sees how the
+	// stopped commands ended.
+	send := func(u acp.SessionUpdate) {
+		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
+	}
+	before := sess.Meta.Usage
+	text, images := promptParts(p.Prompt)
+	res, err := sess.Prompt(ctx, text, images, agent.Events{
+		Text:    func(d string) { send(acp.UpdateAgentMessageText(d)) },
+		Thought: func(d string) { send(acp.UpdateAgentThoughtText(d)) },
+		ToolStart: func(id, command string, timeoutS int) {
+			send(acp.StartToolCall(acp.ToolCallId(id), title(command),
+				acp.WithStartKind(acp.ToolKindExecute),
+				acp.WithStartStatus(acp.ToolCallStatusInProgress),
+				acp.WithStartRawInput(map[string]any{"command": command, "timeout_s": timeoutS})))
+		},
+		ToolEnd: func(id, output string, exit int, took time.Duration) {
+			status := acp.ToolCallStatusCompleted
+			if exit != 0 {
+				status = acp.ToolCallStatusFailed
+			}
+			send(acp.UpdateToolCall(acp.ToolCallId(id),
+				acp.WithUpdateStatus(status),
+				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))}),
+				acp.WithUpdateRawOutput(map[string]any{"exit": exit, "seconds": took.Seconds()})))
+		},
+	})
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	u := sess.Meta.Usage
+	read, write := u.CacheRead-before.CacheRead, u.CacheWrite-before.CacheWrite
+	usage := &acp.Usage{
+		InputTokens:       u.In - before.In + read + write,
+		OutputTokens:      u.Out - before.Out,
+		CachedReadTokens:  &read,
+		CachedWriteTokens: &write,
+	}
+	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	resp := acp.PromptResponse{Usage: usage, Meta: meta(map[string]any{
+		"costUSD": sess.Cost(), "turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context, "detail": res.Detail})}
+	switch res.Stop {
+	case "cancelled":
+		resp.StopReason = acp.StopReasonCancelled
+	case llm.StopRefusal:
+		resp.StopReason = acp.StopReasonRefusal
+	case llm.StopMaxTokens, llm.StopContext:
+		resp.StopReason = acp.StopReasonMaxTokens
+	default:
+		resp.StopReason = acp.StopReasonEndTurn
+	}
+	return resp, nil
+}

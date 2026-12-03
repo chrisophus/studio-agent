@@ -1,0 +1,229 @@
+// Package llm talks to model APIs in their own wire formats.
+//
+// The agent keeps its conversation as the provider's native message JSON,
+// because the model is allowed to edit that file directly. So nothing here
+// converts messages into a common shape: a Client builds and reads the few
+// messages the loop itself has to write, and passes everything else through.
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Model is one configured model: where it lives, how to pay for it.
+type Model struct {
+	// API is the wire format: "anthropic" (POST {base}/v1/messages) or
+	// "openai" (POST {base}/chat/completions).
+	API     string `json:"api"`
+	BaseURL string `json:"base_url"`
+	// KeyEnv names the environment variable holding the key. The key itself
+	// is never stored in config.
+	KeyEnv string `json:"key_env"`
+	// Auth is "x-api-key" or "bearer". Empty picks the API's usual one.
+	Auth      string `json:"auth,omitempty"`
+	Model     string `json:"model"`
+	Effort    string `json:"effort,omitempty"`
+	MaxTokens int    `json:"max_tokens,omitempty"`
+	// Thinking "off" leaves the thinking field out of Anthropic requests.
+	Thinking string            `json:"thinking,omitempty"`
+	Price    *Price            `json:"price,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	// Extra is merged into every request body, for proxy-specific fields.
+	Extra map[string]json.RawMessage `json:"extra,omitempty"`
+}
+
+// Price is dollars per million tokens.
+type Price struct {
+	In         float64 `json:"in"`
+	Out        float64 `json:"out"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
+}
+
+// Usage counts tokens. In is input that was neither read from nor written to
+// the cache.
+type Usage struct {
+	In         int64 `json:"in"`
+	Out        int64 `json:"out"`
+	CacheRead  int64 `json:"cache_read"`
+	CacheWrite int64 `json:"cache_write"`
+}
+
+func (u *Usage) Add(o Usage) {
+	u.In += o.In
+	u.Out += o.Out
+	u.CacheRead += o.CacheRead
+	u.CacheWrite += o.CacheWrite
+}
+
+// Cost is the price of u in dollars.
+func (u Usage) Cost(p Price) float64 {
+	return (float64(u.In)*p.In + float64(u.Out)*p.Out +
+		float64(u.CacheRead)*p.CacheRead + float64(u.CacheWrite)*p.CacheWrite) / 1e6
+}
+
+// knownPrices are list prices for models whose config gives none. A model not
+// listed here costs $0 in the footer until its config sets a price.
+var knownPrices = []struct {
+	prefix string
+	p      Price
+}{
+	{"claude-opus-5-5", Price{4, 20, 0.20, 5}},
+	{"claude-sonnet-5-5", Price{2, 10, 0.10, 2.5}},
+	{"claude-haiku-5-5", Price{0.10, 0.50, 0.01, 0.125}},
+	{"claude-fable-5-2", Price{8, 40, 0.20, 10}},
+	{"gpt-6-luna", Price{0.10, 0.50, 0.01, 0}},
+}
+
+// PriceOf is the model's configured price, or the list price if known.
+func (m Model) PriceOf() Price {
+	if m.Price != nil {
+		return *m.Price
+	}
+	name := m.Model
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimPrefix(name, "anthropic.")
+	for _, k := range knownPrices {
+		if strings.HasPrefix(name, k.prefix) {
+			return k.p
+		}
+	}
+	return Price{}
+}
+
+// Key reads the model's key from its environment variable.
+func (m Model) Key() (string, error) {
+	if m.KeyEnv == "" {
+		return "", nil
+	}
+	k := os.Getenv(m.KeyEnv)
+	if k == "" {
+		return "", fmt.Errorf("%s is not set (the key for model %s)", m.KeyEnv, m.Model)
+	}
+	return k, nil
+}
+
+// ToolCall is one bash call the model asked for.
+type ToolCall struct {
+	ID       string
+	Command  string
+	TimeoutS int
+	// Bad is set when the call could not be read (unknown tool, broken
+	// arguments). The loop answers it with this text instead of running it.
+	Bad string
+}
+
+// Stop reasons, common to both APIs.
+const (
+	StopEnd       = "end"
+	StopTool      = "tool"
+	StopMaxTokens = "max_tokens"
+	StopRefusal   = "refusal"
+	StopContext   = "context"
+)
+
+// Reply is one model response.
+type Reply struct {
+	// Message is the assistant message in the API's own format, ready to
+	// append to the conversation.
+	Message json.RawMessage
+	Text    string
+	Calls   []ToolCall
+	Stop    string
+	Usage   Usage
+	// Detail explains a refusal or an unusual stop.
+	Detail string
+}
+
+// Context is how many tokens the conversation held after this reply.
+func (r *Reply) Context() int64 {
+	return r.Usage.In + r.Usage.CacheRead + r.Usage.CacheWrite + r.Usage.Out
+}
+
+// Events receives output as it streams. Any field may be nil.
+type Events struct {
+	Text    func(delta string)
+	Thought func(delta string)
+}
+
+// Image is an image attached to a user message.
+type Image struct {
+	MediaType string
+	Data      string // base64
+}
+
+// Client is one model behind one wire format.
+type Client interface {
+	Model() Model
+	// Send posts the conversation and returns the reply. withBash offers the
+	// bash tool.
+	Send(ctx context.Context, system string, messages []json.RawMessage, withBash bool, ev Events) (*Reply, error)
+	UserMessage(text string, images []Image) json.RawMessage
+	// ToolResults builds the message or messages that answer calls. note is
+	// appended after the results, where the model reads it with them.
+	ToolResults(calls []ToolCall, outputs []string, note string) []json.RawMessage
+	// StripThinking removes reasoning blocks from messages[from:]. An edited
+	// history makes later reasoning blocks invalid on some models.
+	StripThinking(messages []json.RawMessage, from int) []json.RawMessage
+	// ImagePart describes, for the system prompt, the block that shows the
+	// model an image when added to the transcript.
+	ImagePart() string
+}
+
+// APIError is a non-2xx answer from a model API.
+type APIError struct {
+	Status int
+	Body   string
+}
+
+func (e *APIError) Error() string {
+	b := e.Body
+	if len(b) > 2000 {
+		b = b[:2000] + "…"
+	}
+	return fmt.Sprintf("model API returned %d: %s", e.Status, b)
+}
+
+// New builds the client for m.
+func New(m Model) (Client, error) {
+	switch m.API {
+	case "", "anthropic":
+		return &anthropicClient{m: m}, nil
+	case "openai":
+		return &openaiClient{m: m}, nil
+	}
+	return nil, fmt.Errorf("unknown api %q for model %s (want anthropic or openai)", m.API, m.Model)
+}
+
+// BashTool is the one tool the agent has.
+const (
+	BashName = "bash"
+	BashDesc = "Run a command with bash -lc in the working directory. Returns combined stdout and stderr and the exit code. " +
+		"timeout_s defaults to 120; set it from 1 to 86400 for long work."
+)
+
+// BashSchema is the tool's JSON schema.
+var BashSchema = json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":86400}},"required":["command"]}`)
+
+func parseBashInput(raw []byte) (cmd string, timeout int, bad string) {
+	var in struct {
+		Command  *string  `json:"command"`
+		TimeoutS *float64 `json:"timeout_s"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return "", 0, "the tool arguments were not valid JSON: " + err.Error()
+	}
+	if in.Command == nil || strings.TrimSpace(*in.Command) == "" {
+		return "", 0, "the tool call had no command"
+	}
+	if in.TimeoutS != nil {
+		timeout = int(*in.TimeoutS)
+	}
+	return *in.Command, timeout, ""
+}

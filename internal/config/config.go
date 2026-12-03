@@ -1,0 +1,125 @@
+// Package config reads which models the agent may use.
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// Tier names. The strong model runs the loop; the others are there for the
+// strong model to call when cheaper work will do.
+const (
+	Strong = "strong"
+	Medium = "medium"
+	Cheap  = "cheap"
+)
+
+// Decision is the decision model: it answers yes/no questions with a
+// probability instead of writing text.
+type Decision struct {
+	// API is "decisions" (POST {url}/v1/decisions) or "systemone"
+	// (POST {url}/v1/systemone).
+	API    string `json:"api"`
+	URL    string `json:"url"`
+	KeyEnv string `json:"key_env"`
+	Model  string `json:"model"`
+	// PerM is dollars per million input tokens.
+	PerM float64 `json:"per_m,omitempty"`
+}
+
+// Config is the agent's settings file.
+type Config struct {
+	Tiers map[string]llm.Model `json:"tiers"`
+	// Main is the tier that runs the loop. Default: strong.
+	Main     string    `json:"main,omitempty"`
+	Decision *Decision `json:"decision,omitempty"`
+	// Instructions are added to every session's system prompt.
+	Instructions string `json:"instructions,omitempty"`
+	// DefaultTimeoutS is the bash timeout when the model gives none.
+	DefaultTimeoutS int `json:"default_timeout_s,omitempty"`
+}
+
+// Path is where the settings file is looked for.
+func Path() string {
+	if p := os.Getenv("STUDIO_AGENT_CONFIG"); p != "" {
+		return p
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "studio-agent", "config.json")
+}
+
+// Load reads the settings file. With no file, the three tiers are Anthropic's
+// models, reached with ANTHROPIC_API_KEY at ANTHROPIC_BASE_URL.
+func Load() (*Config, error) {
+	c := &Config{}
+	p := Path()
+	data, err := os.ReadFile(p)
+	switch {
+	case err == nil:
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(c); err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+	case !os.IsNotExist(err) || os.Getenv("STUDIO_AGENT_CONFIG") != "":
+		return nil, err
+	}
+	if c.Tiers == nil {
+		c.Tiers = map[string]llm.Model{}
+	}
+	base := os.Getenv("ANTHROPIC_BASE_URL")
+	keyEnv, auth := "ANTHROPIC_API_KEY", ""
+	if os.Getenv("ANTHROPIC_API_KEY") == "" && os.Getenv("ANTHROPIC_AUTH_TOKEN") != "" {
+		keyEnv, auth = "ANTHROPIC_AUTH_TOKEN", "bearer"
+	}
+	defaults := map[string]llm.Model{
+		Strong: {Model: "claude-opus-5-5", Effort: "high"},
+		Medium: {Model: "claude-sonnet-5-5", Effort: "medium"},
+		Cheap:  {Model: "claude-haiku-5-5"},
+	}
+	for name, d := range defaults {
+		if _, ok := c.Tiers[name]; ok {
+			continue
+		}
+		d.API, d.BaseURL, d.KeyEnv, d.Auth = "anthropic", base, keyEnv, auth
+		c.Tiers[name] = d
+	}
+	if c.Main == "" {
+		c.Main = Strong
+	}
+	if _, ok := c.Tiers[c.Main]; !ok {
+		return nil, fmt.Errorf("main tier %q is not one of the tiers (%s)", c.Main, strings.Join(c.TierNames(), ", "))
+	}
+	if c.DefaultTimeoutS == 0 {
+		c.DefaultTimeoutS = 120
+	}
+	return c, nil
+}
+
+// TierNames lists the configured tiers in a stable order.
+func (c *Config) TierNames() []string {
+	names := make([]string, 0, len(c.Tiers))
+	for n := range c.Tiers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Client builds the client for a tier.
+func (c *Config) Client(tier string) (llm.Client, error) {
+	m, ok := c.Tiers[tier]
+	if !ok {
+		return nil, fmt.Errorf("no tier %q (have %s)", tier, strings.Join(c.TierNames(), ", "))
+	}
+	return llm.New(m)
+}

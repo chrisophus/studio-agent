@@ -1,0 +1,417 @@
+// Package agent is the loop: send the conversation, run the bash calls the
+// model makes, append the results, repeat until it replies without a call.
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// Events reports a turn's progress to whoever is driving the agent. Any field
+// may be nil.
+type Events struct {
+	Text      func(delta string)
+	Thought   func(delta string)
+	ToolStart func(id, command string, timeoutS int)
+	ToolEnd   func(id, output string, exit int, took time.Duration)
+	// Step is called after each model reply's tool calls, with the status line.
+	Step func(footer string)
+}
+
+// Meta is what a session remembers besides the conversation.
+type Meta struct {
+	ID      string    `json:"id"`
+	Cwd     string    `json:"cwd"`
+	Tier    string    `json:"tier"`
+	System  string    `json:"system"`
+	Created time.Time `json:"created"`
+	Turn    int       `json:"turn"`
+	Usage   llm.Usage `json:"usage"`
+	Cost    float64   `json:"cost"`
+	// Context is the conversation's size in tokens after the last reply.
+	Context int64 `json:"context"`
+	// ActiveMS is the time spent working, not counting waits between prompts.
+	ActiveMS int64 `json:"active_ms"`
+}
+
+// Session is one conversation with its files on disk.
+type Session struct {
+	Dir  string
+	Meta Meta
+
+	cfg      *config.Config
+	client   llm.Client
+	messages []json.RawMessage
+	// written is transcript.json as the framework last wrote it. A file that
+	// differs was edited by the model.
+	written []byte
+}
+
+// Result is how a prompt ended.
+type Result struct {
+	Text   string
+	Stop   string // llm.Stop* or "cancelled"
+	Detail string
+}
+
+// Home is where sessions are kept.
+func Home() string {
+	if h := os.Getenv("STUDIO_AGENT_HOME"); h != "" {
+		return h
+	}
+	if h := os.Getenv("XDG_STATE_HOME"); h != "" {
+		return filepath.Join(h, "studio-agent")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "studio-agent")
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return time.Now().UTC().Format("20060102-150405-") + hex.EncodeToString(b)
+}
+
+// Options are the choices made when a session starts.
+type Options struct {
+	Cwd string
+	// Tier runs the loop. Empty means the config's main tier.
+	Tier string
+	// Instructions from whoever is driving the agent, added to the system prompt.
+	Instructions string
+	// NoHelpers leaves the other models out of the system prompt (a
+	// sub-agent does not start sub-agents of its own).
+	NoHelpers bool
+}
+
+// New starts a session in cwd.
+func New(cfg *config.Config, o Options) (*Session, error) {
+	if o.Tier == "" {
+		o.Tier = cfg.Main
+	}
+	client, err := cfg.Client(o.Tier)
+	if err != nil {
+		return nil, err
+	}
+	cwd, err := filepath.Abs(o.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	id := newID()
+	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg, client: client}
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	var tiers []string
+	if !o.NoHelpers {
+		tiers = cfg.TierNames()
+	}
+	s.Meta = Meta{ID: id, Cwd: cwd, Tier: o.Tier, Created: time.Now().UTC()}
+	s.Meta.System = systemPrompt(s.transcriptPath(), client.ImagePart(), selfName(), tiers,
+		cfg.Decision != nil && !o.NoHelpers, cfg.Instructions, o.Instructions)
+	return s, s.save()
+}
+
+// Load reopens a session from its directory.
+func Load(cfg *config.Config, dir string) (*Session, error) {
+	s := &Session{Dir: dir, cfg: cfg}
+	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &s.Meta); err != nil {
+		return nil, fmt.Errorf("meta.json: %w", err)
+	}
+	if s.client, err = cfg.Client(s.Meta.Tier); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(s.transcriptPath())
+	if err != nil {
+		return nil, err
+	}
+	if s.messages, err = parseTranscript(raw); err != nil && len(bytes.TrimSpace(raw)) > 2 {
+		return nil, fmt.Errorf("transcript.json: %w", err)
+	}
+	s.written = raw
+	return s, nil
+}
+
+func (s *Session) transcriptPath() string { return filepath.Join(s.Dir, "transcript.json") }
+
+// Messages is the conversation in the API's own format.
+func (s *Session) Messages() []json.RawMessage { return s.messages }
+
+func selfName() string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Base(exe)
+	}
+	return "studio-agent"
+}
+
+// save writes the conversation and the session's numbers.
+func (s *Session) save() error {
+	var buf bytes.Buffer
+	buf.WriteString("[\n")
+	for i, m := range s.messages {
+		if i > 0 {
+			buf.WriteString(",\n")
+		}
+		buf.Write(m)
+	}
+	buf.WriteString("\n]\n")
+	if err := writeFile(s.transcriptPath(), buf.Bytes()); err != nil {
+		return err
+	}
+	s.written = buf.Bytes()
+	meta, err := json.MarshalIndent(s.Meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(s.Dir, "meta.json"), meta)
+}
+
+func writeFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func parseTranscript(raw []byte) ([]json.RawMessage, error) {
+	var msgs []json.RawMessage
+	if err := json.Unmarshal(raw, &msgs); err != nil {
+		return nil, err
+	}
+	if len(msgs) == 0 {
+		return nil, errors.New("it has no messages")
+	}
+	for i, m := range msgs {
+		var probe struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(m, &probe); err != nil || probe.Role == "" {
+			return nil, fmt.Errorf("message %d is not an object with a role", i)
+		}
+		// Compact each message so an untouched one compares equal.
+		var c bytes.Buffer
+		if err := json.Compact(&c, m); err != nil {
+			return nil, err
+		}
+		msgs[i] = c.Bytes()
+	}
+	return msgs, nil
+}
+
+// readEdit returns the model's version of the conversation if it changed the
+// transcript file since the framework wrote it, and the index of the first
+// message that differs from before.
+func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, firstDiff int, err error) {
+	raw, rerr := os.ReadFile(s.transcriptPath())
+	if rerr != nil {
+		return nil, 0, fmt.Errorf("transcript.json could not be read (%v); the framework's copy was restored", rerr)
+	}
+	if bytes.Equal(raw, s.written) {
+		return nil, 0, nil
+	}
+	edited, perr := parseTranscript(raw)
+	if perr != nil {
+		return nil, 0, fmt.Errorf("your edit of transcript.json was not used: %v. The framework's copy was restored", perr)
+	}
+	for firstDiff < len(edited) && firstDiff < len(before) && bytes.Equal(compact(before[firstDiff]), edited[firstDiff]) {
+		firstDiff++
+	}
+	if firstDiff == len(edited) && firstDiff == len(before) {
+		return nil, 0, nil // only whitespace changed
+	}
+	return edited, firstDiff, nil
+}
+
+func compact(m json.RawMessage) []byte {
+	var c bytes.Buffer
+	if json.Compact(&c, m) != nil {
+		return m
+	}
+	return c.Bytes()
+}
+
+// helperCost sums what the other models cost this session. `ask`, `sub` and
+// `decide` each append a line to ledger.jsonl.
+func (s *Session) helperCost() float64 {
+	f, err := os.Open(filepath.Join(s.Dir, "ledger.jsonl"))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	total := 0.0
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var l struct {
+			Cost float64 `json:"cost"`
+		}
+		if json.Unmarshal(sc.Bytes(), &l) == nil {
+			total += l.Cost
+		}
+	}
+	return total
+}
+
+// Cost is everything the session has spent, helpers included.
+func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
+
+func (s *Session) footer() string {
+	u := s.Meta.Usage
+	return fmt.Sprintf("[harness] turn %d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed",
+		s.Meta.Turn, s.Meta.Context, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+		s.Cost(), float64(s.Meta.ActiveMS)/60000)
+}
+
+func (s *Session) env() []string {
+	env := os.Environ()
+	if exe, err := os.Executable(); err == nil {
+		for i, kv := range env {
+			if strings.HasPrefix(kv, "PATH=") {
+				env[i] = "PATH=" + filepath.Dir(exe) + string(os.PathListSeparator) + kv[5:]
+			}
+		}
+	}
+	return append(env, "STUDIO_AGENT_SESSION="+s.Dir)
+}
+
+// Prompt gives the session a user message and runs the loop until the model
+// replies without calling a tool. A cancelled context stops it at once and
+// leaves the conversation in a state the next prompt can continue from.
+func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (Result, error) {
+	started := time.Now()
+	base := s.Meta.ActiveMS
+	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
+
+	s.messages = append(s.messages, s.client.UserMessage(text, images))
+	if err := s.save(); err != nil {
+		return Result{}, err
+	}
+
+	// fallback is the conversation to return to if the API refuses one the
+	// model edited.
+	var fallback []json.RawMessage
+	strippedAll := false
+	for {
+		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, llm.Events{Text: ev.Text, Thought: ev.Thought})
+		tick()
+		if err != nil {
+			if ctx.Err() != nil {
+				_ = s.save()
+				return Result{Stop: "cancelled"}, nil
+			}
+			var apiErr *llm.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == 400 {
+				switch {
+				case fallback != nil:
+					s.messages = append(fallback, s.client.UserMessage(
+						"[harness] The API refused the conversation after your edit of transcript.json, so the edit was undone. It said: "+apiErr.Body, nil))
+					fallback = nil
+					_ = s.save()
+					continue
+				case !strippedAll && strings.Contains(apiErr.Body, "thinking"):
+					// Earlier reasoning no longer matches the history (an
+					// edit, or a different model). Drop it once and go on.
+					s.messages = s.client.StripThinking(s.messages, 0)
+					strippedAll = true
+					_ = s.save()
+					continue
+				}
+			}
+			_ = s.save()
+			return Result{}, err
+		}
+		fallback = nil
+		s.Meta.Turn++
+		s.Meta.Usage.Add(reply.Usage)
+		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
+		s.Meta.Context = reply.Context()
+		before := s.messages
+		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+
+		if len(reply.Calls) == 0 {
+			if reply.Stop == llm.StopMaxTokens {
+				s.messages = append(s.messages, s.client.UserMessage(
+					"[harness] Your reply reached the output limit and was cut off. Continue from where it stopped.", nil))
+				_ = s.save()
+				continue
+			}
+			err := s.save()
+			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
+		}
+
+		outputs := make([]string, len(reply.Calls))
+		cancelled := false
+		for i, call := range reply.Calls {
+			if call.Bad != "" {
+				outputs[i] = "[harness] " + call.Bad
+				continue
+			}
+			if cancelled || ctx.Err() != nil {
+				cancelled = true
+				outputs[i] = "[stopped: the turn was cancelled before this command ran]"
+				continue
+			}
+			timeout := call.TimeoutS
+			if timeout == 0 {
+				timeout = s.cfg.DefaultTimeoutS
+			}
+			if ev.ToolStart != nil {
+				ev.ToolStart(call.ID, call.Command, timeout)
+			}
+			t0 := time.Now()
+			log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
+			out, exit := runBash(ctx, call.Command, s.Meta.Cwd, timeout, s.env(), log)
+			outputs[i] = out
+			if ev.ToolEnd != nil {
+				ev.ToolEnd(call.ID, out, exit, time.Since(t0))
+			}
+			if ctx.Err() != nil {
+				cancelled = true
+			}
+		}
+		tick()
+
+		note := ""
+		edited, firstDiff, editErr := s.readEdit(before)
+		if editErr != nil {
+			note = "[harness] " + editErr.Error() + ".\n"
+		}
+		if edited != nil {
+			// Keep the unedited conversation in case the API refuses this one.
+			fallback = append(append([]json.RawMessage(nil), s.messages...),
+				s.client.ToolResults(reply.Calls, outputs, "")...)
+			withReply := append(edited, reply.Message)
+			// Reasoning written after the first changed message was tied to
+			// the old history and would be refused.
+			s.messages = s.client.StripThinking(withReply, firstDiff)
+		}
+		footer := s.footer()
+		s.messages = append(s.messages, s.client.ToolResults(reply.Calls, outputs, note+footer)...)
+		if err := s.save(); err != nil {
+			return Result{}, err
+		}
+		if ev.Step != nil {
+			ev.Step(footer)
+		}
+		if cancelled {
+			return Result{Stop: "cancelled"}, nil
+		}
+	}
+}

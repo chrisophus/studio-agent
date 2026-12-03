@@ -1,0 +1,139 @@
+// Package fakellm is a scripted stand-in for Anthropic's Messages API, for
+// tests that run the agent without a model.
+package fakellm
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
+
+// Step is one scripted model reply: bash commands to call, or final text.
+type Step struct {
+	Thinking string
+	Text     string
+	Commands []string
+	// Status, when set, is returned instead of a reply.
+	Status int
+	Body   string
+}
+
+// Model is an Anthropic Messages API that replies from a script and
+// records every request it was sent.
+type Model struct {
+	mu sync.Mutex
+	// script is consumed one step per request.
+	script   []Step
+	requests []map[string]json.RawMessage
+	srv      *httptest.Server
+}
+
+// New starts a fake model that replies with script, one step per request.
+func New(t *testing.T, script ...Step) *Model {
+	f := &Model{script: script}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	var req map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &req)
+	f.mu.Lock()
+	f.requests = append(f.requests, req)
+	n := len(f.requests)
+	if len(f.script) == 0 {
+		f.mu.Unlock()
+		http.Error(w, `{"error":"script ran out"}`, 500)
+		return
+	}
+	st := f.script[0]
+	f.script = f.script[1:]
+	f.mu.Unlock()
+	if st.Status != 0 {
+		w.WriteHeader(st.Status)
+		_, _ = io.WriteString(w, st.Body)
+		return
+	}
+	w.Header().Set("content-type", "text/event-stream")
+	ev := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: x\ndata: %s\n\n", b)
+	}
+	ev(map[string]any{"type": "message_start", "message": map[string]any{"usage": map[string]any{
+		"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5, "output_tokens": 1}}})
+	idx := 0
+	if st.Thinking != "" {
+		ev(map[string]any{"type": "content_block_start", "index": idx, "content_block": map[string]any{"type": "thinking", "thinking": "", "signature": ""}})
+		ev(map[string]any{"type": "content_block_delta", "index": idx, "delta": map[string]any{"type": "thinking_delta", "thinking": st.Thinking}})
+		ev(map[string]any{"type": "content_block_delta", "index": idx, "delta": map[string]any{"type": "signature_delta", "signature": "sig"}})
+		ev(map[string]any{"type": "content_block_stop", "index": idx})
+		idx++
+	}
+	if st.Text != "" {
+		ev(map[string]any{"type": "content_block_start", "index": idx, "content_block": map[string]any{"type": "text", "text": ""}})
+		half := len(st.Text) / 2
+		ev(map[string]any{"type": "content_block_delta", "index": idx, "delta": map[string]any{"type": "text_delta", "text": st.Text[:half]}})
+		ev(map[string]any{"type": "content_block_delta", "index": idx, "delta": map[string]any{"type": "text_delta", "text": st.Text[half:]}})
+		ev(map[string]any{"type": "content_block_stop", "index": idx})
+		idx++
+	}
+	for i, c := range st.Commands {
+		ev(map[string]any{"type": "content_block_start", "index": idx, "content_block": map[string]any{
+			"type": "tool_use", "id": fmt.Sprintf("call_%d_%d", n, i), "name": "bash", "input": map[string]any{}}})
+		in, _ := json.Marshal(map[string]any{"command": c})
+		half := len(in) / 2
+		ev(map[string]any{"type": "content_block_delta", "index": idx, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(in[:half])}})
+		ev(map[string]any{"type": "content_block_delta", "index": idx, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(in[half:])}})
+		ev(map[string]any{"type": "content_block_stop", "index": idx})
+		idx++
+	}
+	stop := "end_turn"
+	if len(st.Commands) > 0 {
+		stop = "tool_use"
+	}
+	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": 20}})
+	ev(map[string]any{"type": "message_stop"})
+}
+
+// Messages returns the messages of request i, each compacted.
+func (f *Model) Messages(i int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var msgs []json.RawMessage
+	_ = json.Unmarshal(f.requests[i]["messages"], &msgs)
+	out := make([]string, len(msgs))
+	for j, m := range msgs {
+		out[j] = string(m)
+	}
+	return out
+}
+
+// URL is the fake API's base address.
+func (f *Model) URL() string { return f.srv.URL }
+
+// Requests is how many requests have arrived.
+func (f *Model) Requests() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+// System returns the system prompt text of request i.
+func (f *Model) System(i int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var blocks []struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(f.requests[i]["system"], &blocks)
+	if len(blocks) == 0 {
+		return ""
+	}
+	return blocks[0].Text
+}

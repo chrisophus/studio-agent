@@ -1,0 +1,126 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// httpClient has no overall timeout: a streamed reply can run for many
+// minutes. The request context bounds it.
+var httpClient = &http.Client{}
+
+// Retries is how many times a failed request is tried again. Tests set it to 0.
+var Retries = 6
+
+// RetryBase is the first wait between tries.
+var RetryBase = 2 * time.Second
+
+func retryable(status int) bool {
+	return status == 408 || status == 409 || status == 429 || status >= 500
+}
+
+// post sends body and hands the response to read. It retries rate limits,
+// server errors and network errors, including ones that happen while read is
+// consuming the stream.
+func post(ctx context.Context, m Model, url string, body any, read func(*http.Response) error) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if len(m.Extra) > 0 {
+		var merged map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &merged); err != nil {
+			return err
+		}
+		for k, v := range m.Extra {
+			merged[k] = v
+		}
+		if payload, err = json.Marshal(merged); err != nil {
+			return err
+		}
+	}
+	key, err := m.Key()
+	if err != nil {
+		return err
+	}
+	wait := RetryBase
+	for try := 0; ; try++ {
+		err := func() error {
+			req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("content-type", "application/json")
+			auth := m.Auth
+			if auth == "" {
+				auth = "bearer"
+				if m.API == "" || m.API == "anthropic" {
+					auth = "x-api-key"
+				}
+			}
+			if key != "" {
+				if auth == "x-api-key" {
+					req.Header.Set("x-api-key", key)
+				} else {
+					req.Header.Set("authorization", "Bearer "+key)
+				}
+			}
+			for k, v := range m.Headers {
+				req.Header.Set(k, v)
+			}
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				return &retryError{err: err}
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode < 200 || resp.StatusCode > 299 {
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				apiErr := &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+				if retryable(resp.StatusCode) {
+					after, _ := strconv.Atoi(resp.Header.Get("retry-after"))
+					return &retryError{err: apiErr, after: time.Duration(after) * time.Second}
+				}
+				return apiErr
+			}
+			return read(resp)
+		}()
+		var re *retryError
+		if err == nil || !errors.As(err, &re) || ctx.Err() != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if try >= Retries {
+			return re.err
+		}
+		d := wait
+		if re.after > d {
+			d = re.after
+		}
+		if wait < time.Minute {
+			wait *= 2
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+		}
+	}
+}
+
+// retryError marks a failure worth trying again.
+type retryError struct {
+	err   error
+	after time.Duration
+}
+
+func (e *retryError) Error() string { return e.err.Error() }
+func (e *retryError) Unwrap() error { return e.err }

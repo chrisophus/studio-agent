@@ -1,0 +1,211 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+func newSession(t *testing.T, f *fakellm.Model) *Session {
+	t.Helper()
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestLoopRunsCommandsAndEnds(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Thinking: "plan", Text: "Looking.", Commands: []string{"echo hello > f.txt; echo wrote", "exit 3"}},
+		fakellm.Step{Text: "Done: f.txt"},
+	)
+	s := newSession(t, f)
+	var streamed strings.Builder
+	var tools []string
+	res, err := s.Prompt(context.Background(), "make f.txt", nil, Events{
+		Text:      func(d string) { streamed.WriteString(d) },
+		ToolStart: func(_, c string, _ int) { tools = append(tools, c) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stop != llm.StopEnd || res.Text != "Done: f.txt" {
+		t.Fatalf("result = %+v", res)
+	}
+	if got := streamed.String(); got != "Looking.Done: f.txt" {
+		t.Errorf("streamed %q", got)
+	}
+	if len(tools) != 2 {
+		t.Errorf("tools started: %v", tools)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.Meta.Cwd, "f.txt")); string(b) != "hello\n" {
+		t.Errorf("f.txt = %q", b)
+	}
+	// The second request carries both results and the status line in one
+	// user message, after the assistant message with its reasoning intact.
+	msgs := f.Messages(1)
+	if len(msgs) != 3 {
+		t.Fatalf("second request had %d messages: %v", len(msgs), msgs)
+	}
+	if !strings.Contains(msgs[1], `"thinking":"plan"`) || !strings.Contains(msgs[1], `"signature":"sig"`) {
+		t.Errorf("assistant message lost its reasoning: %s", msgs[1])
+	}
+	for _, want := range []string{`wrote\n[exit code: 0]`, `[exit code: 3]`, `[harness] turn 1 | context 135 tokens | total in 115 (cached 100) out 20 | $`} {
+		if !strings.Contains(msgs[2], want) {
+			t.Errorf("results message lacks %q: %s", want, msgs[2])
+		}
+	}
+	if s.Meta.Turn != 2 || s.Meta.Usage.Out != 40 {
+		t.Errorf("meta = %+v", s.Meta)
+	}
+	// The session reloads from disk with the same conversation.
+	again, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Messages()) != 4 {
+		t.Errorf("reloaded %d messages, want 4", len(again.Messages()))
+	}
+}
+
+func TestModelEditsItsTranscript(t *testing.T) {
+	// Turn 1 produces a long output. In turn 2 the model shortens that
+	// output in transcript.json. Turn 3 must be sent the shortened history,
+	// with reasoning written after the edited message removed.
+	edit := `python3 - <<'EOF'
+import json, os
+p = os.environ["STUDIO_AGENT_SESSION"] + "/transcript.json"
+m = json.load(open(p))
+m[2]["content"][0]["content"] = "(long output removed)"
+json.dump(m, open(p, "w"))
+EOF`
+	f := fakellm.New(t,
+		fakellm.Step{Thinking: "first", Commands: []string{"seq 1 500"}},
+		fakellm.Step{Thinking: "second", Commands: []string{edit}},
+		fakellm.Step{Text: "ok"},
+	)
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.Messages(2)
+	if len(msgs) != 5 {
+		t.Fatalf("third request had %d messages", len(msgs))
+	}
+	if !strings.Contains(msgs[2], "(long output removed)") || strings.Contains(msgs[2], "499") {
+		t.Errorf("the edit was not sent: %.200s", msgs[2])
+	}
+	if !strings.Contains(msgs[1], `"thinking":"first"`) {
+		t.Errorf("reasoning before the edit should stay: %s", msgs[1])
+	}
+	if strings.Contains(msgs[3], `"thinking"`) {
+		t.Errorf("reasoning after the edit should be removed: %s", msgs[3])
+	}
+	if !strings.Contains(msgs[3], `"tool_use"`) {
+		t.Errorf("the tool call must stay: %s", msgs[3])
+	}
+}
+
+func TestRefusedEditIsUndone(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`echo '[{"role":"user","content":"rewritten"}]' > "$STUDIO_AGENT_SESSION/transcript.json"`}},
+		fakellm.Step{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"bad history"}}`},
+		fakellm.Step{Text: "fine"},
+	)
+	s := newSession(t, f)
+	res, err := s.Prompt(context.Background(), "original task", nil, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "fine" {
+		t.Fatalf("result = %+v", res)
+	}
+	if got := f.Messages(1); !strings.Contains(got[0], "rewritten") {
+		t.Errorf("the edit should have been tried first: %v", got)
+	}
+	last := f.Messages(2)
+	if !strings.Contains(last[0], "original task") {
+		t.Errorf("the original history should be back: %s", last[0])
+	}
+	if !strings.Contains(last[len(last)-1], "the edit was undone") || !strings.Contains(last[len(last)-1], "bad history") {
+		t.Errorf("the model should be told why: %s", last[len(last)-1])
+	}
+}
+
+func TestBrokenEditIsIgnored(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`echo 'not json' > "$STUDIO_AGENT_SESSION/transcript.json"`}},
+		fakellm.Step{Text: "fine"},
+	)
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "task", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.Messages(1)
+	if !strings.Contains(msgs[0], "task") || !strings.Contains(msgs[2], "was not used") {
+		t.Errorf("want the old history and a note: %v", msgs)
+	}
+}
+
+func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Now()
+	out, exit := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, 1, os.Environ(), filepath.Join(dir, "o.log"))
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("took %s", time.Since(start))
+	}
+	if exit != -1 || !strings.Contains(out, "timed out after 1s") {
+		t.Errorf("out = %q exit = %d", out, exit)
+	}
+}
+
+func TestCancelStopsARunningCommand(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 30", "echo never"}}, fakellm.Step{Text: "next"})
+	s := newSession(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	start := time.Now()
+	res, err := s.Prompt(ctx, "go", nil, Events{})
+	if err != nil || res.Stop != "cancelled" {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("took %s", time.Since(start))
+	}
+	// The conversation is still valid: every call has a result, so the next
+	// prompt can go on.
+	res, err = s.Prompt(context.Background(), "and now?", nil, Events{})
+	if err != nil || res.Text != "next" {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	msgs := f.Messages(1)
+	if !strings.Contains(msgs[2], "the command was killed") || !strings.Contains(msgs[2], "cancelled before this command ran") {
+		t.Errorf("results after cancel: %s", msgs[2])
+	}
+}
+
+func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "o.log")
+	out, _ := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, 20, os.Environ(), log)
+	if len(out) > outputCap+500 {
+		t.Errorf("output is %d bytes", len(out))
+	}
+	if !strings.Contains(out, log) || !strings.Contains(out, "END\n[exit code: 0]") {
+		t.Errorf("want a pointer to the file and the tail: %.200s … %s", out, out[len(out)-100:])
+	}
+}
