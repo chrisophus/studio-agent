@@ -52,6 +52,8 @@ What the sandbox needs:
 - `redline`, `gorefactor` and `tsrefactor` on PATH, or in the directory of
   the `studio-agent` binary, when the project uses them (commands run with
   that directory first on PATH, and the prompt lists only what they can run);
+- nothing more for file edits: `studio-agent edit`, an exact-match replace,
+  is part of the binary;
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a
   later turn can load the session;
 - a config file naming each tier's base URL (or the variable that holds it,
