@@ -96,6 +96,11 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 		return err
 	}
 	s.Meta.TierChoice = &choice
+	f := map[string]any{"tier": choice.Tier, "p": choice.P, "threshold": choice.Threshold}
+	if choice.Error != "" {
+		f["error"] = choice.Error
+	}
+	s.event("tier", f)
 	if ev.Tier != nil {
 		ev.Tier(choice)
 	}
