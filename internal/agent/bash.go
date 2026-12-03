@@ -18,9 +18,19 @@ const outputCap = 60_000
 // MaxTimeoutS is the longest a single command may run.
 const MaxTimeoutS = 86_400
 
+// bashRun is what the event log records about a command beyond its exit code.
+type bashRun struct {
+	// OutputBytes is the size of the whole output; Cut says the model read
+	// only its two ends.
+	OutputBytes int64
+	Cut         bool
+	TimedOut    bool
+	Cancelled   bool
+}
+
 // runBash runs command with bash -lc in cwd and returns what the model reads:
 // combined stdout and stderr, then the exit code.
-func runBash(ctx context.Context, command, cwd string, timeoutS int, env []string, logPath string) (text string, exit int) {
+func runBash(ctx context.Context, command, cwd string, timeoutS int, env []string, logPath string) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
 		timeoutS = 1
 	}
@@ -28,11 +38,11 @@ func runBash(ctx context.Context, command, cwd string, timeoutS int, env []strin
 		timeoutS = MaxTimeoutS
 	}
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
-		return "[harness] could not create the output directory: " + err.Error(), -1
+		return "[harness] could not create the output directory: " + err.Error(), -1, run
 	}
 	log, err := os.Create(logPath)
 	if err != nil {
-		return "[harness] could not create the output file: " + err.Error(), -1
+		return "[harness] could not create the output file: " + err.Error(), -1, run
 	}
 	defer log.Close()
 
@@ -56,8 +66,10 @@ func runBash(ctx context.Context, command, cwd string, timeoutS int, env []strin
 	switch {
 	case ctx.Err() != nil:
 		status, exit = "[stopped: the turn was cancelled; the command was killed]", -1
+		run.Cancelled = true
 	case runCtx.Err() == context.DeadlineExceeded:
 		status, exit = fmt.Sprintf("[timed out after %ds; the command was killed. Set timeout_s for longer work.]", timeoutS), -1
+		run.TimedOut = true
 	case runErr != nil:
 		var ee *exec.ExitError
 		if errors.As(runErr, &ee) {
@@ -71,7 +83,9 @@ func runBash(ctx context.Context, command, cwd string, timeoutS int, env []strin
 	}
 
 	out, size := readCapped(logPath)
+	run.OutputBytes = size
 	if size > int64(len(out)) {
+		run.Cut = true
 		half := outputCap / 2
 		out = fmt.Sprintf("%s\n\n[… %d bytes left out; the whole output is in %s …]\n\n%s",
 			out[:half], size-int64(outputCap), logPath, out[len(out)-half:])
@@ -79,7 +93,7 @@ func runBash(ctx context.Context, command, cwd string, timeoutS int, env []strin
 	if out != "" && out[len(out)-1] != '\n' {
 		out += "\n"
 	}
-	return out + status, exit
+	return out + status, exit, run
 }
 
 // readCapped returns the file's text, or its first and last halves joined

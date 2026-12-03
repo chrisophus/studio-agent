@@ -164,12 +164,12 @@ func TestBrokenEditIsIgnored(t *testing.T) {
 func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
-	out, exit := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, 1, os.Environ(), filepath.Join(dir, "o.log"))
+	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, 1, os.Environ(), filepath.Join(dir, "o.log"))
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %s", time.Since(start))
 	}
-	if exit != -1 || !strings.Contains(out, "timed out after 1s") {
-		t.Errorf("out = %q exit = %d", out, exit)
+	if exit != -1 || !strings.Contains(out, "timed out after 1s") || !run.TimedOut || run.Cancelled {
+		t.Errorf("out = %q exit = %d run = %+v", out, exit, run)
 	}
 }
 
@@ -201,9 +201,12 @@ func TestCancelStopsARunningCommand(t *testing.T) {
 func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "o.log")
-	out, _ := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, 20, os.Environ(), log)
+	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, 20, os.Environ(), log)
 	if len(out) > outputCap+500 {
 		t.Errorf("output is %d bytes", len(out))
+	}
+	if !run.Cut || run.OutputBytes != 300004 {
+		t.Errorf("run = %+v", run)
 	}
 	if !strings.Contains(out, log) || !strings.Contains(out, "END\n[exit code: 0]") {
 		t.Errorf("want a pointer to the file and the tail: %.200s … %s", out, out[len(out)-100:])

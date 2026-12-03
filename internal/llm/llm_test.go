@@ -89,12 +89,20 @@ func TestAnthropicRetriesThenSucceeds(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("K", "secret")
 	c, _ := New(Model{API: "anthropic", BaseURL: srv.URL, KeyEnv: "K", Model: "claude-opus-5-5"})
-	reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{})
+	retries, firstBytes := 0, 0
+	reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{
+		Retry:     func(error) { retries++ },
+		FirstByte: func() { firstBytes++ },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 3 || reply.Text != "ok" || reply.Stop != StopEnd || reply.Usage.In != 3 || reply.Usage.Out != 2 {
 		t.Errorf("n = %d reply = %+v", n, reply)
+	}
+	// Two tries failed; the two that answered 200 each streamed a first byte.
+	if retries != 2 || firstBytes != 2 {
+		t.Errorf("retries = %d, first bytes = %d", retries, firstBytes)
 	}
 }
 
@@ -120,16 +128,56 @@ func TestCacheMarkGoesOnACopy(t *testing.T) {
 		json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"a"},{"type":"thinking","thinking":"t","signature":"s"}]}`),
 	}
 	orig := string(msgs[1])
-	out := withCacheMark(msgs)
+	out := withCacheMark(msgs, json.RawMessage(`{"type":"ephemeral"}`))
 	if string(msgs[1]) != orig {
 		t.Errorf("the stored message was changed: %s", msgs[1])
 	}
 	if !strings.Contains(string(out[1]), `{"cache_control":{"type":"ephemeral"},"text":"a","type":"text"}`) {
 		t.Errorf("the mark should be on the text block, not the reasoning: %s", out[1])
 	}
-	one := withCacheMark(msgs[:1])
+	one := withCacheMark(msgs[:1], json.RawMessage(`{"type":"ephemeral"}`))
 	if !strings.Contains(string(one[0]), `"cache_control"`) || !strings.Contains(string(one[0]), `"text":"hello"`) {
 		t.Errorf("string content should become a marked text block: %s", one[0])
+	}
+}
+
+// With cache_ttl "1h" both breakpoints, the system prompt and the last
+// message, carry the one-hour lifetime; otherwise neither carries a ttl.
+func TestAnthropicCacheTTL(t *testing.T) {
+	for _, ttl := range []string{"", "5m", "1h"} {
+		t.Run("ttl="+ttl, func(t *testing.T) {
+			var body struct {
+				System   []map[string]json.RawMessage `json:"system"`
+				Messages []struct {
+					Content []map[string]json.RawMessage `json:"content"`
+				} `json:"messages"`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if err := json.Unmarshal(raw, &body); err != nil {
+					t.Errorf("body: %v", err)
+				}
+				sse(w, `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`,
+					`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+					`{"type":"message_stop"}`)
+			}))
+			defer srv.Close()
+			c, _ := New(Model{API: "anthropic", BaseURL: srv.URL, Model: "m", CacheTTL: ttl})
+			if _, err := c.Send(context.Background(), "be brief", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{}); err != nil {
+				t.Fatal(err)
+			}
+			want := `{"type":"ephemeral"}`
+			if ttl == "1h" {
+				want = `{"type":"ephemeral","ttl":"1h"}`
+			}
+			if len(body.System) != 1 || string(body.System[0]["cache_control"]) != want {
+				t.Errorf("system = %v, want mark %s", body.System, want)
+			}
+			last := body.Messages[len(body.Messages)-1].Content
+			if got := string(last[len(last)-1]["cache_control"]); got != want {
+				t.Errorf("last message mark = %s, want %s", got, want)
+			}
+		})
 	}
 }
 
@@ -162,6 +210,27 @@ func TestPriceOf(t *testing.T) {
 	u := Usage{In: 1_000_000, Out: 100_000, CacheRead: 2_000_000}
 	if got := u.Cost(Price{In: 4, Out: 20, CacheRead: 0.2}); got != 4+2+0.4 {
 		t.Errorf("cost = %v", got)
+	}
+}
+
+// A one-hour cache write costs twice the input price, or the tier's own
+// cache_write_1h; a five-minute write costs the table's cache_write.
+func TestCacheWriteCostByTTL(t *testing.T) {
+	u := Usage{CacheWrite: 1_000_000}
+	for _, tc := range []struct {
+		m    Model
+		want float64
+	}{
+		{Model{Model: "claude-opus-5-5"}, 5},
+		{Model{Model: "claude-opus-5-5", CacheTTL: "5m"}, 5},
+		{Model{Model: "claude-opus-5-5", CacheTTL: "1h"}, 8},
+		{Model{Model: "x", CacheTTL: "1h", Price: &Price{In: 3, CacheWrite: 3.75}}, 6},
+		{Model{Model: "x", CacheTTL: "1h", Price: &Price{In: 3, CacheWrite: 3.75, CacheWrite1h: 7}}, 7},
+		{Model{Model: "x", Price: &Price{In: 3, CacheWrite: 3.75, CacheWrite1h: 7}}, 3.75},
+	} {
+		if got := u.Cost(tc.m.PriceOf()); got != tc.want {
+			t.Errorf("%s ttl %q price %+v: cost = %v, want %v", tc.m.Model, tc.m.CacheTTL, tc.m.Price, got, tc.want)
+		}
 	}
 }
 

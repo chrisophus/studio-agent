@@ -79,7 +79,7 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	var reply *Reply
-	err := post(ctx, c.m, url+"/chat/completions", body, func(resp *http.Response) error {
+	err := post(ctx, c.m, url+"/chat/completions", body, ev, func(resp *http.Response) error {
 		var r *chatReply
 		var err error
 		// A server that ignores stream answers with the whole reply.

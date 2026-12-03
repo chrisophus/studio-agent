@@ -31,8 +31,16 @@ func TestAutoTierAndChecksShowAsThoughts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("fix the typo")}}); err != nil {
+	resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("fix the typo")}})
+	if err != nil {
 		t.Fatal(err)
+	}
+	var chosen string
+	var flagged []string
+	_ = json.Unmarshal(resp.Meta["tier"], &chosen)
+	_ = json.Unmarshal(resp.Meta["checksFlagged"], &flagged)
+	if chosen != "medium" || len(flagged) != 1 || flagged[0] != "tests_unverified" {
+		t.Errorf("_meta tier %q, checksFlagged %v", chosen, flagged)
 	}
 	if medium.Requests() != 2 || strong.Requests() != 0 {
 		t.Errorf("medium got %d requests, strong %d", medium.Requests(), strong.Requests())
