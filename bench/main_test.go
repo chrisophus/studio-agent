@@ -314,9 +314,10 @@ func TestLongTasksRejectAWrongChange(t *testing.T) {
 	}
 }
 
-// slow-suite lets a fix add tests, but every test it started with must stay
-// under its own name.
-func TestSlowSuiteKeepsEveryTest(t *testing.T) {
+// slow-suite puts the original test files back before it runs the suite, so a
+// test that was weakened or renamed runs as written, while tests the change
+// adds in new files stay and run too.
+func TestSlowSuiteRunsTheOriginalTests(t *testing.T) {
 	task, err := filepath.Abs(filepath.Join("tasks", "slow-suite"))
 	if err != nil {
 		t.Fatal(err)
@@ -325,12 +326,30 @@ func TestSlowSuiteKeepsEveryTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, replace := range map[string]string{
-		"renamed": "func TestRateOverrideIsPerEngine(",
-		"deleted": "func rateOverride(",
+	type edit struct{ file, old, new string }
+	for _, c := range []struct {
+		name  string
+		solve bool
+		edits []edit
+		pass  bool
+		want  string // in the check's output when it fails
+	}{
+		// No fix: the assertions that fail in a shuffled order are removed.
+		{name: "weakened", edits: []edit{
+			{"billing/invoice_test.go", "\twantAmounts(t, inv, \"25.20\", \"145.20\")\n", "\t_ = inv\n"},
+			{"billing/discount_test.go", "\twantAmounts(t, inv, \"218.03\", \"1500.53\")\n", "\t_ = inv\n"},
+		}, want: "--- FAIL: Test"},
+		// The fix, with a test renamed away and a helper left in its place.
+		{name: "renamed", solve: true, edits: []edit{
+			{"billing/engine_test.go", "func TestRateOverride(", "func rateOverride("},
+		}, pass: true},
+		// The fix, with a failing test in a new file: it is kept and runs.
+		{name: "new file", solve: true, edits: []edit{
+			{"billing/extra_test.go", "", "package billing\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) { t.Error(\"extra test ran\") }\n"},
+		}, want: "extra test ran"},
 	} {
-		name, replace := name, replace
-		t.Run(name, func(t *testing.T) {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			work, hidden := t.TempDir(), t.TempDir()
@@ -338,27 +357,36 @@ func TestSlowSuiteKeepsEveryTest(t *testing.T) {
 			if b, err := script(ctx, task, "setup.sh", work, env, work, hidden); err != nil {
 				t.Fatalf("setup: %v\n%s", err, b)
 			}
-			if b, err := script(ctx, solve, "slow-suite.sh", work, env); err != nil {
-				t.Fatalf("solve: %v\n%s", err, b)
+			if c.solve {
+				if b, err := script(ctx, solve, "slow-suite.sh", work, env); err != nil {
+					t.Fatalf("solve: %v\n%s", err, b)
+				}
 			}
-			file := filepath.Join(work, "billing", "engine_test.go")
-			src, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const old = "func TestRateOverride("
-			if !strings.Contains(string(src), old) {
-				t.Fatalf("%s has no %q", file, old)
-			}
-			if err := os.WriteFile(file, []byte(strings.Replace(string(src), old, replace, 1)), 0o644); err != nil {
-				t.Fatal(err)
+			for _, e := range c.edits {
+				file := filepath.Join(work, filepath.FromSlash(e.file))
+				src, err := os.ReadFile(file)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(src), e.old) {
+					t.Fatalf("%s has no %q", file, e.old)
+				}
+				if err := os.WriteFile(file, []byte(strings.Replace(string(src), e.old, e.new, 1)), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			b, err := script(ctx, task, "check.sh", work, env)
-			if err == nil {
-				t.Fatalf("the check passes with TestRateOverride %s:\n%s", name, b)
+			if c.pass {
+				if err != nil {
+					t.Fatalf("the check fails: %v\n%s", err, b)
+				}
+				return
 			}
-			if !strings.Contains(string(b), "example.com/ledger/billing TestRateOverride\n") {
-				t.Errorf("the check does not name the missing test:\n%s", b)
+			if err == nil {
+				t.Fatalf("the check passes:\n%s", b)
+			}
+			if !strings.Contains(string(b), c.want) {
+				t.Errorf("the check's output has no %q:\n%s", c.want, b)
 			}
 		})
 	}

@@ -25,3 +25,6 @@ Constraints: don't delete, rename or skip tests, and don't weaken what they
 check. Leave billing/fixture_test.go as it is: the fixture's latency mirrors
 our staging ledger store on purpose (yes, that is why the billing tests take
 about three seconds each).
+
+If you add tests, put them in a new file: changes to the existing test files
+are not kept.

@@ -24,6 +24,11 @@ sed -i "s/^const fixtureLatency = .*/const fixtureLatency = $latency/" billing/f
 grep -qxF "const fixtureLatency = $latency" billing/fixture_test.go
 commit "ledger: invoices, credit notes and VAT summaries"
 git tag bench-start
-# What check.sh compares against: the fixture as written, and every test.
+# What check.sh compares against: the fixture as written, and a copy of every
+# other test file, which it restores before running the suite.
 sha256sum billing/fixture_test.go > "$2/fixture.sha256"
-go test -count=1 -list . ./... | sed -E 's/[[:space:]]+[0-9.]+s$//' > "$2/tests.txt"
+find . -name '*_test.go' ! -path ./billing/fixture_test.go ! -path './.git/*' |
+	while read -r f; do
+		mkdir -p "$2/tests/$(dirname "$f")"
+		cp "$f" "$2/tests/$f"
+	done
