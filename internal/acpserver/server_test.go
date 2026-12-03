@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -214,5 +215,47 @@ func TestFailedPromptReportsSpend(t *testing.T) {
 	}
 	if !strings.Contains(data.Error, "400") || data.Usage.InputTokens != 115 || data.Usage.OutputTokens != 20 || data.CostUSD <= 0 || data.Turns != 1 {
 		t.Errorf("data = %s", re.Data)
+	}
+}
+
+// costUSD is the session's total and promptCostUSD the prompt's own, with
+// what helpers spent during it.
+func TestPromptCost(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "one"},
+		// A helper's ledger line, as `ask` would leave it.
+		fakellm.Step{Commands: []string{`echo '{"kind":"ask","cost":0.5}' >> "$STUDIO_AGENT_SESSION/ledger.jsonl"`}},
+		fakellm.Step{Text: "two"},
+	)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	costs := func(resp acp.PromptResponse) (total, prompt float64) {
+		_ = json.Unmarshal(resp.Meta["costUSD"], &total)
+		_ = json.Unmarshal(resp.Meta["promptCostUSD"], &prompt)
+		return total, prompt
+	}
+	var totals, prompts []float64
+	for _, text := range []string{"first", "second"} {
+		resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		total, prompt := costs(resp)
+		totals, prompts = append(totals, total), append(prompts, prompt)
+	}
+	if prompts[0] <= 0 || prompts[0] != totals[0] {
+		t.Errorf("first prompt: cost %v, session %v", prompts[0], totals[0])
+	}
+	// The second prompt made two model calls, each costing what the first
+	// prompt's one did, and its helper spent 0.5.
+	if want := 2*prompts[0] + 0.5; math.Abs(prompts[1]-want) > 1e-9 {
+		t.Errorf("second prompt cost %v, want %v", prompts[1], want)
+	}
+	if math.Abs(totals[1]-(prompts[0]+prompts[1])) > 1e-9 {
+		t.Errorf("session cost %v, prompts %v", totals[1], prompts)
 	}
 }

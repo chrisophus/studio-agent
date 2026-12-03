@@ -127,7 +127,8 @@ func cmdRun(ctx context.Context, args []string) error {
 	if *asJSON {
 		// The final event comes on failure too, with what was spent.
 		final := map[string]any{"type": "result", "stop": res.Stop, "text": res.Text, "detail": res.Detail,
-			"session": s.Dir, "cost": s.Cost(), "turns": s.Meta.Turn, "usage": s.Meta.Usage}
+			"session": s.Dir, "cost": s.Cost(), "turns": s.Meta.Turn, "usage": s.Meta.Usage,
+			"prompt_cost": res.Cost, "prompt_usage": res.Usage}
 		if err != nil {
 			final["stop"], final["error"] = "error", err.Error()
 		}

@@ -76,12 +76,14 @@ func TestRunJSONReportsSpendOnFailure(t *testing.T) {
 		Cost  float64
 		Turns int
 		Usage llm.Usage
+		// The session is new, so the prompt's cost is the session's.
+		PromptCost float64 `json:"prompt_cost"`
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil {
 		t.Fatalf("last line %q: %v", lines[len(lines)-1], err)
 	}
 	if final.Type != "result" || final.Stop != "error" || !strings.Contains(final.Error, "400") ||
-		final.Cost <= 0 || final.Turns != 1 || final.Usage.Out != 20 {
+		final.Cost <= 0 || final.PromptCost != final.Cost || final.Turns != 1 || final.Usage.Out != 20 {
 		t.Errorf("final event: %s", lines[len(lines)-1])
 	}
 }

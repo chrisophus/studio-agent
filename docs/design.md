@@ -68,7 +68,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | live progress | `session/update`: message chunks, thought chunks, `tool_call` |
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
-| spend | `usage` on the prompt response, `_meta.costUSD`; the same in the error's `data` when a prompt fails |
+| spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 
 ACP version 1 has no way to hand a running turn a message. The studio's

@@ -331,7 +331,10 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		Tier:   func(c agent.TierChoice) { send(acp.UpdateAgentThoughtText(c.String() + "\n")) },
 	})
 	usage := promptUsage(res.Usage)
-	numbers := map[string]any{"costUSD": sess.Cost(), "turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context}
+	// costUSD is the session's running total; promptCostUSD is this
+	// prompt's alone, helper calls included.
+	numbers := map[string]any{"costUSD": sess.Cost(), "promptCostUSD": res.Cost,
+		"turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context}
 	if err != nil {
 		// What the prompt spent before it failed goes with the error, so
 		// the client can still count it.

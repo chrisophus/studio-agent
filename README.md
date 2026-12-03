@@ -156,14 +156,18 @@ studio-agent run -tier auto "<task>"          # let the decision model pick medi
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`. The
-prompt response carries token usage, and `_meta` has `costUSD`, `turns` and
-`contextTokens`. A prompt that fails, say because the model API keeps
-refusing, still reports what it spent: the JSON-RPC error (code -32603) has
+prompt response carries this prompt's token usage, and `_meta` has `costUSD`
+(the session's running total, helpers included), `promptCostUSD` (this
+prompt's cost alone, with the helper and decision-model calls made during
+it), `turns` and `contextTokens`. A prompt that fails, say because the model
+API keeps refusing, still reports what it spent: the JSON-RPC error (code -32603) has
 `data` with `error`, `usage` (this prompt's tokens, shaped like the
-response's), `costUSD`, `turns` and `contextTokens`. `run -json` likewise ends
-with a `result` event, with `stop` `"error"`, `error`, `cost`, `turns` and
-`usage`. `session/new` accepts `_meta.tier` to choose which tier runs
-the loop, or `"auto"` (see "Guidance"). The agent never asks for permission.
+response's), `costUSD`, `promptCostUSD`, `turns` and `contextTokens`. `run
+-json` ends with a `result` event either way, with `cost` and `usage` for the
+session, `prompt_cost` and `prompt_usage` for this prompt, and on failure
+`stop` `"error"` and `error`. `session/new` accepts `_meta.tier` to choose
+which tier runs the loop, or `"auto"` (see "Guidance"). The agent never asks
+for permission.
 
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
