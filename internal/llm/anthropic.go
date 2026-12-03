@@ -81,7 +81,7 @@ func (c *anthropicClient) StripThinking(messages []json.RawMessage, from int) []
 // withCacheMark returns messages with a cache breakpoint on the last block of
 // the last message, so each request reads the previous one's prefix from the
 // cache. The mark is added to a copy: the stored conversation never carries it.
-func withCacheMark(messages []json.RawMessage) []json.RawMessage {
+func withCacheMark(messages []json.RawMessage, mark json.RawMessage) []json.RawMessage {
 	if len(messages) == 0 {
 		return messages
 	}
@@ -104,7 +104,7 @@ func withCacheMark(messages []json.RawMessage) []json.RawMessage {
 		if t == `"thinking"` || t == `"redacted_thinking"` {
 			continue
 		}
-		blocks[i]["cache_control"] = json.RawMessage(`{"type":"ephemeral"}`)
+		blocks[i]["cache_control"] = mark
 		msg["content"] = mustJSON(blocks)
 		out := append([]json.RawMessage(nil), messages...)
 		out[len(out)-1] = mustJSON(msg)
@@ -118,15 +118,18 @@ func (c *anthropicClient) Send(ctx context.Context, system string, messages []js
 	if maxTokens == 0 {
 		maxTokens = 64000
 	}
+	mark := json.RawMessage(`{"type":"ephemeral"}`)
+	if c.m.CacheTTL == "1h" {
+		mark = json.RawMessage(`{"type":"ephemeral","ttl":"1h"}`)
+	}
 	body := map[string]any{
 		"model":      c.m.Model,
 		"max_tokens": maxTokens,
 		"stream":     true,
-		"messages":   withCacheMark(messages),
+		"messages":   withCacheMark(messages, mark),
 	}
 	if system != "" {
-		body["system"] = []any{map[string]any{"type": "text", "text": system,
-			"cache_control": map[string]any{"type": "ephemeral"}}}
+		body["system"] = []any{map[string]any{"type": "text", "text": system, "cache_control": mark}}
 	}
 	if withBash {
 		body["tools"] = []any{map[string]any{"name": BashName, "description": BashDesc, "input_schema": BashSchema}}
