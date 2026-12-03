@@ -1,0 +1,1045 @@
+diff --git a/cmd/catalog/main.go b/cmd/catalog/main.go
+index 2a87a91..d47e3d1 100644
+--- a/cmd/catalog/main.go
++++ b/cmd/catalog/main.go
+@@ -8,6 +8,7 @@
+ package main
+ 
+ import (
++	"context"
+ 	"flag"
+ 	"fmt"
+ 	"os"
+@@ -31,19 +32,19 @@ func main() {
+ 		os.Exit(2)
+ 	}
+ 	s := cache.New(filestore.New(*file))
+-	if err := run(s, args[0], args[1:]); err != nil {
++	if err := run(context.Background(), s, args[0], args[1:]); err != nil {
+ 		fmt.Fprintln(os.Stderr, "catalog:", err)
+ 		os.Exit(1)
+ 	}
+ }
+ 
+-func run(s *cache.Cache, cmd string, args []string) error {
++func run(ctx context.Context, s *cache.Cache, cmd string, args []string) error {
+ 	switch cmd {
+ 	case "get":
+ 		if len(args) != 1 {
+ 			return fmt.Errorf("get takes one key")
+ 		}
+-		r, err := s.Lookup(args[0])
++		r, err := s.Lookup(ctx, args[0])
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -56,7 +57,7 @@ func run(s *cache.Cache, cmd string, args []string) error {
+ 		if err != nil {
+ 			return err
+ 		}
+-		p, err := pricing.Quote(s, args[0], qty)
++		p, err := pricing.Quote(ctx, s, args[0], qty)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -65,7 +66,7 @@ func run(s *cache.Cache, cmd string, args []string) error {
+ 		if len(args) < 1 {
+ 			return fmt.Errorf("report takes a format and keys")
+ 		}
+-		out, err := report.Render(s, args[0], args[1:])
++		out, err := report.Render(ctx, s, args[0], args[1:])
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -78,7 +79,7 @@ func run(s *cache.Cache, cmd string, args []string) error {
+ 		if err != nil {
+ 			return err
+ 		}
+-		low, err := inventory.LowStock(s, args[1:], n)
++		low, err := inventory.LowStock(ctx, s, args[1:], n)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -94,15 +95,15 @@ func run(s *cache.Cache, cmd string, args []string) error {
+ 			if err != nil {
+ 				return err
+ 			}
+-			if err := b.Add(key, qty); err != nil {
++			if err := b.Add(ctx, key, qty); err != nil {
+ 				return err
+ 			}
+ 		}
+-		o, err := b.Place()
++		o, err := b.Place(ctx)
+ 		if err != nil {
+ 			return err
+ 		}
+-		desc, err := order.Describe(s, o)
++		desc, err := order.Describe(ctx, s, o)
+ 		if err != nil {
+ 			return err
+ 		}
+diff --git a/internal/cache/cache.go b/internal/cache/cache.go
+index 735044c..fb97014 100644
+--- a/internal/cache/cache.go
++++ b/internal/cache/cache.go
+@@ -2,6 +2,7 @@
+ package cache
+ 
+ import (
++	"context"
+ 	"sync"
+ 
+ 	"example.com/catalog/store"
+@@ -24,7 +25,10 @@ func New(inner store.Store) *Cache {
+ }
+ 
+ // Lookup returns the remembered record for key, or asks the wrapped Store.
+-func (c *Cache) Lookup(key string) (store.Record, error) {
++func (c *Cache) Lookup(ctx context.Context, key string) (store.Record, error) {
++	if err := ctx.Err(); err != nil {
++		return store.Record{}, err
++	}
+ 	c.mu.Lock()
+ 	if r, ok := c.recs[key]; ok {
+ 		c.hits++
+@@ -33,7 +37,7 @@ func (c *Cache) Lookup(key string) (store.Record, error) {
+ 	}
+ 	c.misses++
+ 	c.mu.Unlock()
+-	r, err := c.inner.Lookup(key)
++	r, err := c.inner.Lookup(ctx, key)
+ 	if err != nil {
+ 		return store.Record{}, err
+ 	}
+@@ -44,9 +48,9 @@ func (c *Cache) Lookup(key string) (store.Record, error) {
+ }
+ 
+ // Warm looks up every key so later lookups are served from the cache.
+-func (c *Cache) Warm(keys []string) error {
++func (c *Cache) Warm(ctx context.Context, keys []string) error {
+ 	for _, k := range keys {
+-		if _, err := c.Lookup(k); err != nil {
++		if _, err := c.Lookup(ctx, k); err != nil {
+ 			return err
+ 		}
+ 	}
+diff --git a/internal/cache/cache_test.go b/internal/cache/cache_test.go
+index e9448fe..185731b 100644
+--- a/internal/cache/cache_test.go
++++ b/internal/cache/cache_test.go
+@@ -1,6 +1,7 @@
+ package cache
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"testing"
+ 
+@@ -12,7 +13,7 @@ type countingStore struct {
+ 	calls map[string]int
+ }
+ 
+-func (s *countingStore) Lookup(key string) (store.Record, error) {
++func (s *countingStore) Lookup(ctx context.Context, key string) (store.Record, error) {
+ 	s.calls[key]++
+ 	if key == "missing" {
+ 		return store.Record{}, fmt.Errorf("%s: %w", key, store.ErrNotFound)
+@@ -26,7 +27,7 @@ func TestCacheHits(t *testing.T) {
+ 	inner := &countingStore{calls: map[string]int{}}
+ 	c := New(inner)
+ 	for i := 0; i < 3; i++ {
+-		r, err := c.Lookup("a")
++		r, err := c.Lookup(context.Background(), "a")
+ 		if err != nil || r.Name != "item a" {
+ 			t.Fatalf("Lookup(a) = %+v, %v", r, err)
+ 		}
+@@ -42,8 +43,8 @@ func TestCacheHits(t *testing.T) {
+ func TestCacheMissesNotRemembered(t *testing.T) {
+ 	inner := &countingStore{calls: map[string]int{}}
+ 	c := New(inner)
+-	c.Lookup("missing")
+-	c.Lookup("missing")
++	c.Lookup(context.Background(), "missing")
++	c.Lookup(context.Background(), "missing")
+ 	if inner.calls["missing"] != 2 {
+ 		t.Errorf("inner store asked %d times for missing, want 2", inner.calls["missing"])
+ 	}
+@@ -52,16 +53,16 @@ func TestCacheMissesNotRemembered(t *testing.T) {
+ func TestWarmAndForget(t *testing.T) {
+ 	inner := &countingStore{calls: map[string]int{}}
+ 	c := New(inner)
+-	if err := c.Warm([]string{"a", "b"}); err != nil {
++	if err := c.Warm(context.Background(), []string{"a", "b"}); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	c.Lookup("a")
++	c.Lookup(context.Background(), "a")
+ 	c.Forget("b")
+-	c.Lookup("b")
++	c.Lookup(context.Background(), "b")
+ 	if inner.calls["a"] != 1 || inner.calls["b"] != 2 {
+ 		t.Errorf("inner calls = %v", inner.calls)
+ 	}
+-	if err := c.Warm([]string{"c", "missing"}); err == nil {
++	if err := c.Warm(context.Background(), []string{"c", "missing"}); err == nil {
+ 		t.Error("Warm with a missing key gave no error")
+ 	}
+ }
+diff --git a/internal/filestore/filestore.go b/internal/filestore/filestore.go
+index 53a055c..f849d2c 100644
+--- a/internal/filestore/filestore.go
++++ b/internal/filestore/filestore.go
+@@ -6,6 +6,7 @@ package filestore
+ 
+ import (
+ 	"bufio"
++	"context"
+ 	"fmt"
+ 	"os"
+ 	"strconv"
+@@ -23,7 +24,10 @@ type File struct {
+ func New(path string) *File { return &File{Path: path} }
+ 
+ // Lookup scans the file for key.
+-func (f *File) Lookup(key string) (store.Record, error) {
++func (f *File) Lookup(ctx context.Context, key string) (store.Record, error) {
++	if err := ctx.Err(); err != nil {
++		return store.Record{}, err
++	}
+ 	fh, err := os.Open(f.Path)
+ 	if err != nil {
+ 		return store.Record{}, err
+diff --git a/internal/filestore/filestore_test.go b/internal/filestore/filestore_test.go
+index 3aff598..be0e3be 100644
+--- a/internal/filestore/filestore_test.go
++++ b/internal/filestore/filestore_test.go
+@@ -1,6 +1,7 @@
+ package filestore
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"os"
+ 	"path/filepath"
+@@ -19,12 +20,12 @@ func TestFile(t *testing.T) {
+ 	}
+ 	f := New(path)
+ 	for _, want := range recs {
+-		got, err := f.Lookup(want.Key)
++		got, err := f.Lookup(context.Background(), want.Key)
+ 		if err != nil || got != want {
+ 			t.Errorf("Lookup(%s) = %+v, %v; want %+v", want.Key, got, err, want)
+ 		}
+ 	}
+-	if _, err := f.Lookup("b"); !errors.Is(err, store.ErrNotFound) {
++	if _, err := f.Lookup(context.Background(), "b"); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("Lookup(b): err = %v", err)
+ 	}
+ }
+@@ -34,13 +35,13 @@ func TestFileBadLine(t *testing.T) {
+ 	if err := os.WriteFile(path, []byte("a\tApple\tfifty\t3\n"), 0o644); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if _, err := New(path).Lookup("a"); err == nil {
++	if _, err := New(path).Lookup(context.Background(), "a"); err == nil {
+ 		t.Error("a bad price gave no error")
+ 	}
+ }
+ 
+ func TestFileMissing(t *testing.T) {
+-	if _, err := New(filepath.Join(t.TempDir(), "nope.tsv")).Lookup("a"); err == nil || errors.Is(err, store.ErrNotFound) {
++	if _, err := New(filepath.Join(t.TempDir(), "nope.tsv")).Lookup(context.Background(), "a"); err == nil || errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("missing file: err = %v", err)
+ 	}
+ }
+diff --git a/internal/memstore/memstore.go b/internal/memstore/memstore.go
+index 8714779..3de0a6f 100644
+--- a/internal/memstore/memstore.go
++++ b/internal/memstore/memstore.go
+@@ -2,6 +2,7 @@
+ package memstore
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"sync"
+ 
+@@ -31,7 +32,7 @@ func (m *Mem) Put(r store.Record) {
+ }
+ 
+ // Lookup returns the record for key.
+-func (m *Mem) Lookup(key string) (store.Record, error) {
++func (m *Mem) Lookup(ctx context.Context, key string) (store.Record, error) {
+ 	m.mu.RLock()
+ 	defer m.mu.RUnlock()
+ 	r, ok := m.recs[key]
+diff --git a/internal/memstore/memstore_test.go b/internal/memstore/memstore_test.go
+index c97a7ae..3db1297 100644
+--- a/internal/memstore/memstore_test.go
++++ b/internal/memstore/memstore_test.go
+@@ -1,6 +1,7 @@
+ package memstore
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"testing"
+ 
+@@ -11,15 +12,15 @@ var _ store.Store = (*Mem)(nil)
+ 
+ func TestMem(t *testing.T) {
+ 	m := New(store.Record{Key: "a", Name: "Apple", Price: 50, Qty: 3})
+-	r, err := m.Lookup("a")
++	r, err := m.Lookup(context.Background(), "a")
+ 	if err != nil || r.Name != "Apple" {
+ 		t.Fatalf("Lookup(a) = %+v, %v", r, err)
+ 	}
+ 	m.Put(store.Record{Key: "a", Name: "Apricot"})
+-	if r, _ := m.Lookup("a"); r.Name != "Apricot" {
++	if r, _ := m.Lookup(context.Background(), "a"); r.Name != "Apricot" {
+ 		t.Errorf("after Put, Lookup(a) = %+v", r)
+ 	}
+-	if _, err := m.Lookup("b"); !errors.Is(err, store.ErrNotFound) {
++	if _, err := m.Lookup(context.Background(), "b"); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("Lookup(b): err = %v", err)
+ 	}
+ }
+diff --git a/internal/validate/validate.go b/internal/validate/validate.go
+index b25eb4e..ddac4de 100644
+--- a/internal/validate/validate.go
++++ b/internal/validate/validate.go
+@@ -2,6 +2,7 @@
+ package validate
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"strings"
+@@ -26,7 +27,7 @@ func Key(key string) error {
+ 
+ // Lines checks that every line has a well-formed key known to the store and
+ // a quantity from 1 to MaxQty, and that no key appears twice.
+-func Lines(s store.Store, lines []pricing.Line) error {
++func Lines(ctx context.Context, s store.Store, lines []pricing.Line) error {
+ 	if len(lines) == 0 {
+ 		return errors.New("no lines")
+ 	}
+@@ -39,7 +40,7 @@ func Lines(s store.Store, lines []pricing.Line) error {
+ 			return fmt.Errorf("line %d: %s appears twice", i+1, l.Key)
+ 		}
+ 		seen[l.Key] = true
+-		if err := checkKey(s, l.Key); err != nil {
++		if err := checkKey(ctx, s, l.Key); err != nil {
+ 			return fmt.Errorf("line %d: %w", i+1, err)
+ 		}
+ 	}
+@@ -47,19 +48,19 @@ func Lines(s store.Store, lines []pricing.Line) error {
+ }
+ 
+ // checkKey checks key's form, then that the store knows it.
+-func checkKey(s store.Store, key string) error {
++func checkKey(ctx context.Context, s store.Store, key string) error {
+ 	if err := Key(key); err != nil {
+ 		return err
+ 	}
+-	if _, err := s.Lookup(key); err != nil {
++	if _, err := s.Lookup(ctx, key); err != nil {
+ 		return fmt.Errorf("key %q: %w", key, err)
+ 	}
+ 	return nil
+ }
+ 
+ // PriceAtMost checks that a unit of key costs at most max cents.
+-func PriceAtMost(s store.Store, key string, max int) error {
+-	r, err := s.Lookup(key)
++func PriceAtMost(ctx context.Context, s store.Store, key string, max int) error {
++	r, err := s.Lookup(ctx, key)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/validate/validate_test.go b/internal/validate/validate_test.go
+index 2357c00..7c1d1ac 100644
+--- a/internal/validate/validate_test.go
++++ b/internal/validate/validate_test.go
+@@ -1,6 +1,7 @@
+ package validate
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"testing"
+ 
+@@ -24,10 +25,10 @@ func TestKey(t *testing.T) {
+ 
+ func TestLines(t *testing.T) {
+ 	s := memstore.New(store.Record{Key: "pen", Price: 150}, store.Record{Key: "pad", Price: 200})
+-	if err := Lines(s, []pricing.Line{{Key: "pen", Qty: 1}, {Key: "pad", Qty: 2}}); err != nil {
++	if err := Lines(context.Background(), s, []pricing.Line{{Key: "pen", Qty: 1}, {Key: "pad", Qty: 2}}); err != nil {
+ 		t.Errorf("good lines: %v", err)
+ 	}
+-	if err := Lines(s, []pricing.Line{{Key: "pen", Qty: 1}, {Key: "ink", Qty: 2}}); !errors.Is(err, store.ErrNotFound) {
++	if err := Lines(context.Background(), s, []pricing.Line{{Key: "pen", Qty: 1}, {Key: "ink", Qty: 2}}); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("unknown key: err = %v", err)
+ 	}
+ 	bad := [][]pricing.Line{
+@@ -38,7 +39,7 @@ func TestLines(t *testing.T) {
+ 		{{Key: "Pen", Qty: 1}},
+ 	}
+ 	for _, lines := range bad {
+-		if err := Lines(s, lines); err == nil {
++		if err := Lines(context.Background(), s, lines); err == nil {
+ 			t.Errorf("Lines(%v) gave no error", lines)
+ 		}
+ 	}
+@@ -46,10 +47,10 @@ func TestLines(t *testing.T) {
+ 
+ func TestPriceAtMost(t *testing.T) {
+ 	s := memstore.New(store.Record{Key: "pen", Price: 150})
+-	if err := PriceAtMost(s, "pen", 150); err != nil {
++	if err := PriceAtMost(context.Background(), s, "pen", 150); err != nil {
+ 		t.Error(err)
+ 	}
+-	if err := PriceAtMost(s, "pen", 149); err == nil {
++	if err := PriceAtMost(context.Background(), s, "pen", 149); err == nil {
+ 		t.Error("over the limit gave no error")
+ 	}
+ }
+diff --git a/inventory/inventory.go b/inventory/inventory.go
+index 51364bf..c660710 100644
+--- a/inventory/inventory.go
++++ b/inventory/inventory.go
+@@ -2,6 +2,7 @@
+ package inventory
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"sort"
+ 	"sync"
+@@ -11,8 +12,8 @@ import (
+ )
+ 
+ // InStock reports whether at least qty units of key are in stock.
+-func InStock(s store.Store, key string, qty int) (bool, error) {
+-	r, err := s.Lookup(key)
++func InStock(ctx context.Context, s store.Store, key string, qty int) (bool, error) {
++	r, err := s.Lookup(ctx, key)
+ 	if err != nil {
+ 		return false, err
+ 	}
+@@ -21,10 +22,10 @@ func InStock(s store.Store, key string, qty int) (bool, error) {
+ 
+ // Shortfall returns the keys of the lines that cannot be filled from stock,
+ // in the order of lines.
+-func Shortfall(s store.Store, lines []pricing.Line) ([]string, error) {
++func Shortfall(ctx context.Context, s store.Store, lines []pricing.Line) ([]string, error) {
+ 	var short []string
+ 	for _, l := range lines {
+-		ok, err := InStock(s, l.Key, l.Qty)
++		ok, err := InStock(ctx, s, l.Key, l.Qty)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -37,7 +38,7 @@ func Shortfall(s store.Store, lines []pricing.Line) ([]string, error) {
+ 
+ // CheckAll returns the stock of every key, looking them up concurrently.
+ // If any lookup fails, one of the errors is returned.
+-func CheckAll(s store.Store, keys []string) (map[string]int, error) {
++func CheckAll(ctx context.Context, s store.Store, keys []string) (map[string]int, error) {
+ 	var (
+ 		mu       sync.Mutex
+ 		wg       sync.WaitGroup
+@@ -48,7 +49,7 @@ func CheckAll(s store.Store, keys []string) (map[string]int, error) {
+ 		wg.Add(1)
+ 		go func(k string) {
+ 			defer wg.Done()
+-			r, err := s.Lookup(k)
++			r, err := s.Lookup(ctx, k)
+ 			mu.Lock()
+ 			defer mu.Unlock()
+ 			if err != nil {
+@@ -69,10 +70,10 @@ func CheckAll(s store.Store, keys []string) (map[string]int, error) {
+ 
+ // LowStock returns the keys with fewer than threshold units in stock, the
+ // lowest stock first (ties by key).
+-func LowStock(s store.Store, keys []string, threshold int) ([]string, error) {
++func LowStock(ctx context.Context, s store.Store, keys []string, threshold int) ([]string, error) {
+ 	var lookupErr error
+ 	qty := func(k string) int {
+-		r, err := s.Lookup(k)
++		r, err := s.Lookup(ctx, k)
+ 		if err != nil && lookupErr == nil {
+ 			lookupErr = err
+ 		}
+diff --git a/inventory/inventory_test.go b/inventory/inventory_test.go
+index 0a0572d..4e9a403 100644
+--- a/inventory/inventory_test.go
++++ b/inventory/inventory_test.go
+@@ -1,6 +1,7 @@
+ package inventory
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"reflect"
+ 	"testing"
+@@ -21,37 +22,37 @@ func testStore() *memstore.Mem {
+ 
+ func TestInStock(t *testing.T) {
+ 	s := testStore()
+-	if ok, err := InStock(s, "pad", 5); !ok || err != nil {
++	if ok, err := InStock(context.Background(), s, "pad", 5); !ok || err != nil {
+ 		t.Errorf("InStock(pad, 5) = %v, %v", ok, err)
+ 	}
+-	if ok, err := InStock(s, "pad", 6); ok || err != nil {
++	if ok, err := InStock(context.Background(), s, "pad", 6); ok || err != nil {
+ 		t.Errorf("InStock(pad, 6) = %v, %v", ok, err)
+ 	}
+-	if _, err := InStock(s, "cap", 1); !errors.Is(err, store.ErrNotFound) {
++	if _, err := InStock(context.Background(), s, "cap", 1); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("InStock(cap): err = %v", err)
+ 	}
+ }
+ 
+ func TestShortfall(t *testing.T) {
+-	short, err := Shortfall(testStore(), []pricing.Line{{Key: "pen", Qty: 3}, {Key: "ink", Qty: 1}, {Key: "pad", Qty: 6}})
++	short, err := Shortfall(context.Background(), testStore(), []pricing.Line{{Key: "pen", Qty: 3}, {Key: "ink", Qty: 1}, {Key: "pad", Qty: 6}})
+ 	if err != nil || !reflect.DeepEqual(short, []string{"ink", "pad"}) {
+ 		t.Errorf("Shortfall = %v, %v", short, err)
+ 	}
+ }
+ 
+ func TestCheckAll(t *testing.T) {
+-	got, err := CheckAll(testStore(), []string{"pen", "ink", "nib"})
++	got, err := CheckAll(context.Background(), testStore(), []string{"pen", "ink", "nib"})
+ 	want := map[string]int{"pen": 40, "ink": 0, "nib": 5}
+ 	if err != nil || !reflect.DeepEqual(got, want) {
+ 		t.Errorf("CheckAll = %v, %v", got, err)
+ 	}
+-	if _, err := CheckAll(testStore(), []string{"pen", "cap"}); !errors.Is(err, store.ErrNotFound) {
++	if _, err := CheckAll(context.Background(), testStore(), []string{"pen", "cap"}); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("CheckAll with cap: err = %v", err)
+ 	}
+ }
+ 
+ func TestLowStock(t *testing.T) {
+-	got, err := LowStock(testStore(), []string{"pen", "pad", "ink", "nib"}, 10)
++	got, err := LowStock(context.Background(), testStore(), []string{"pen", "pad", "ink", "nib"}, 10)
+ 	if err != nil || !reflect.DeepEqual(got, []string{"ink", "nib", "pad"}) {
+ 		t.Errorf("LowStock = %v, %v", got, err)
+ 	}
+diff --git a/order/order.go b/order/order.go
+index 100677c..aa39abd 100644
+--- a/order/order.go
++++ b/order/order.go
+@@ -2,6 +2,7 @@
+ package order
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"strings"
+@@ -32,8 +33,8 @@ func NewBuilder(s store.Store) *Builder { return &Builder{Store: s} }
+ 
+ // Add adds qty units of key, merging with an earlier line for the same key.
+ // It fails for a key the store does not know.
+-func (b *Builder) Add(key string, qty int) error {
+-	if _, err := b.Lookup(key); err != nil {
++func (b *Builder) Add(ctx context.Context, key string, qty int) error {
++	if _, err := b.Lookup(ctx, key); err != nil {
+ 		return fmt.Errorf("add %s: %w", key, err)
+ 	}
+ 	for i := range b.lines {
+@@ -52,18 +53,18 @@ func (b *Builder) Lines() []pricing.Line {
+ }
+ 
+ // Place validates the lines, checks the stock and prices the order.
+-func (b *Builder) Place() (Order, error) {
+-	if err := validate.Lines(b.Store, b.lines); err != nil {
++func (b *Builder) Place(ctx context.Context) (Order, error) {
++	if err := validate.Lines(ctx, b.Store, b.lines); err != nil {
+ 		return Order{}, err
+ 	}
+-	short, err := inventory.Shortfall(b.Store, b.lines)
++	short, err := inventory.Shortfall(ctx, b.Store, b.lines)
+ 	if err != nil {
+ 		return Order{}, err
+ 	}
+ 	if len(short) > 0 {
+ 		return Order{}, fmt.Errorf("%w: %s", ErrShort, strings.Join(short, ", "))
+ 	}
+-	total, err := pricing.Total(b.Store, b.lines)
++	total, err := pricing.Total(ctx, b.Store, b.lines)
+ 	if err != nil {
+ 		return Order{}, err
+ 	}
+@@ -71,10 +72,10 @@ func (b *Builder) Place() (Order, error) {
+ }
+ 
+ // Describe returns one line of text per order line, naming the item.
+-func Describe(s store.Store, o Order) ([]string, error) {
++func Describe(ctx context.Context, s store.Store, o Order) ([]string, error) {
+ 	out := make([]string, 0, len(o.Lines))
+ 	for _, l := range o.Lines {
+-		r, err := s.Lookup(l.Key)
++		r, err := s.Lookup(ctx, l.Key)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+diff --git a/order/order_test.go b/order/order_test.go
+index ac42e6b..594b081 100644
+--- a/order/order_test.go
++++ b/order/order_test.go
+@@ -1,6 +1,7 @@
+ package order
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"reflect"
+ 	"testing"
+@@ -20,16 +21,16 @@ func testStore() *memstore.Mem {
+ func TestPlace(t *testing.T) {
+ 	s := testStore()
+ 	b := NewBuilder(s)
+-	if err := b.Add("pen", 4); err != nil {
++	if err := b.Add(context.Background(), "pen", 4); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if err := b.Add("pad", 1); err != nil {
++	if err := b.Add(context.Background(), "pad", 1); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if err := b.Add("pen", 6); err != nil {
++	if err := b.Add(context.Background(), "pen", 6); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	o, err := b.Place()
++	o, err := b.Place(context.Background())
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -39,28 +40,28 @@ func TestPlace(t *testing.T) {
+ 	if o.Total != 1350+200 {
+ 		t.Errorf("total = %d", o.Total)
+ 	}
+-	desc, err := Describe(s, o)
++	desc, err := Describe(context.Background(), s, o)
+ 	if err != nil || !reflect.DeepEqual(desc, []string{"10 x Pen", "1 x Pad"}) {
+ 		t.Errorf("Describe = %q, %v", desc, err)
+ 	}
+ }
+ 
+ func TestAddUnknown(t *testing.T) {
+-	if err := NewBuilder(testStore()).Add("ink", 1); !errors.Is(err, store.ErrNotFound) {
++	if err := NewBuilder(testStore()).Add(context.Background(), "ink", 1); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("Add(ink): err = %v", err)
+ 	}
+ }
+ 
+ func TestPlaceShort(t *testing.T) {
+ 	b := NewBuilder(testStore())
+-	b.Add("pad", 6)
+-	if _, err := b.Place(); !errors.Is(err, ErrShort) {
++	b.Add(context.Background(), "pad", 6)
++	if _, err := b.Place(context.Background()); !errors.Is(err, ErrShort) {
+ 		t.Errorf("Place: err = %v", err)
+ 	}
+ }
+ 
+ func TestPlaceEmpty(t *testing.T) {
+-	if _, err := NewBuilder(testStore()).Place(); err == nil {
++	if _, err := NewBuilder(testStore()).Place(context.Background()); err == nil {
+ 		t.Error("an empty order was placed")
+ 	}
+ }
+diff --git a/pricing/pricing.go b/pricing/pricing.go
+index d46b4ad..05b0107 100644
+--- a/pricing/pricing.go
++++ b/pricing/pricing.go
+@@ -2,6 +2,7 @@
+ package pricing
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 
+@@ -30,11 +31,11 @@ func Discounted(unit, qty int) int {
+ }
+ 
+ // Quote is the price of qty units of the item key.
+-func Quote(s store.Store, key string, qty int) (int, error) {
++func Quote(ctx context.Context, s store.Store, key string, qty int) (int, error) {
+ 	if qty < 0 {
+ 		return 0, fmt.Errorf("quote %s: negative quantity %d", key, qty)
+ 	}
+-	r, err := s.Lookup(key)
++	r, err := s.Lookup(ctx, key)
+ 	if err != nil {
+ 		return 0, fmt.Errorf("quote %s: %w", key, err)
+ 	}
+@@ -42,10 +43,10 @@ func Quote(s store.Store, key string, qty int) (int, error) {
+ }
+ 
+ // Total is the price of all lines together.
+-func Total(s store.Store, lines []Line) (int, error) {
++func Total(ctx context.Context, s store.Store, lines []Line) (int, error) {
+ 	sum := 0
+ 	for _, l := range lines {
+-		p, err := Quote(s, l.Key, l.Qty)
++		p, err := Quote(ctx, s, l.Key, l.Qty)
+ 		if err != nil {
+ 			return 0, err
+ 		}
+@@ -56,11 +57,11 @@ func Total(s store.Store, lines []Line) (int, error) {
+ 
+ // Cheapest returns the record with the lowest unit price among keys. Unknown
+ // keys are skipped; it fails only if none of the keys is known.
+-func Cheapest(s store.Store, keys []string) (store.Record, error) {
++func Cheapest(ctx context.Context, s store.Store, keys []string) (store.Record, error) {
+ 	var best store.Record
+ 	found := false
+ 	for _, k := range keys {
+-		r, err := s.Lookup(k)
++		r, err := s.Lookup(ctx, k)
+ 		if errors.Is(err, store.ErrNotFound) {
+ 			continue
+ 		}
+@@ -78,12 +79,12 @@ func Cheapest(s store.Store, keys []string) (store.Record, error) {
+ }
+ 
+ // Difference is how many cents a unit of a costs more than a unit of b.
+-func Difference(s store.Store, a, b string) (int, error) {
+-	ra, err := s.Lookup(a)
++func Difference(ctx context.Context, s store.Store, a, b string) (int, error) {
++	ra, err := s.Lookup(ctx, a)
+ 	if err != nil {
+ 		return 0, err
+ 	}
+-	rb, err := s.Lookup(b)
++	rb, err := s.Lookup(ctx, b)
+ 	if err != nil {
+ 		return 0, err
+ 	}
+diff --git a/pricing/pricing_test.go b/pricing/pricing_test.go
+index cc48e31..8796558 100644
+--- a/pricing/pricing_test.go
++++ b/pricing/pricing_test.go
+@@ -1,6 +1,7 @@
+ package pricing
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"testing"
+@@ -14,7 +15,7 @@ type fakeStore struct {
+ 	asked []string
+ }
+ 
+-func (f *fakeStore) Lookup(key string) (store.Record, error) {
++func (f *fakeStore) Lookup(ctx context.Context, key string) (store.Record, error) {
+ 	f.asked = append(f.asked, key)
+ 	r, ok := f.recs[key]
+ 	if !ok {
+@@ -33,23 +34,23 @@ func newFake() *fakeStore {
+ 
+ func TestQuote(t *testing.T) {
+ 	s := newFake()
+-	if got, err := Quote(s, "pen", 2); err != nil || got != 300 {
++	if got, err := Quote(context.Background(), s, "pen", 2); err != nil || got != 300 {
+ 		t.Errorf("Quote(pen, 2) = %d, %v", got, err)
+ 	}
+-	if got, err := Quote(s, "pad", 10); err != nil || got != 1800 {
++	if got, err := Quote(context.Background(), s, "pad", 10); err != nil || got != 1800 {
+ 		t.Errorf("Quote(pad, 10) = %d, %v", got, err)
+ 	}
+-	if _, err := Quote(s, "nib", 1); !errors.Is(err, store.ErrNotFound) {
++	if _, err := Quote(context.Background(), s, "nib", 1); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("Quote(nib): err = %v", err)
+ 	}
+-	if _, err := Quote(s, "pen", -1); err == nil {
++	if _, err := Quote(context.Background(), s, "pen", -1); err == nil {
+ 		t.Error("a negative quantity gave no error")
+ 	}
+ }
+ 
+ func TestTotal(t *testing.T) {
+ 	s := newFake()
+-	got, err := Total(s, []Line{{"pen", 2}, {"pad", 10}})
++	got, err := Total(context.Background(), s, []Line{{"pen", 2}, {"pad", 10}})
+ 	if err != nil || got != 2100 {
+ 		t.Errorf("Total = %d, %v", got, err)
+ 	}
+@@ -60,17 +61,17 @@ func TestTotal(t *testing.T) {
+ 
+ func TestCheapest(t *testing.T) {
+ 	s := newFake()
+-	r, err := Cheapest(s, []string{"pen", "nib", "ink", "pad"})
++	r, err := Cheapest(context.Background(), s, []string{"pen", "nib", "ink", "pad"})
+ 	if err != nil || r.Key != "ink" {
+ 		t.Errorf("Cheapest = %+v, %v", r, err)
+ 	}
+-	if _, err := Cheapest(s, []string{"nib"}); !errors.Is(err, store.ErrNotFound) {
++	if _, err := Cheapest(context.Background(), s, []string{"nib"}); !errors.Is(err, store.ErrNotFound) {
+ 		t.Errorf("Cheapest(nib): err = %v", err)
+ 	}
+ }
+ 
+ func TestDifference(t *testing.T) {
+-	if d, err := Difference(newFake(), "pad", "pen"); err != nil || d != 50 {
++	if d, err := Difference(context.Background(), newFake(), "pad", "pen"); err != nil || d != 50 {
+ 		t.Errorf("Difference = %d, %v", d, err)
+ 	}
+ }
+diff --git a/report/report.go b/report/report.go
+index 4d7e811..f7b13f3 100644
+--- a/report/report.go
++++ b/report/report.go
+@@ -3,6 +3,7 @@ package report
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/csv"
+ 	"encoding/json"
+ 	"fmt"
+@@ -15,10 +16,10 @@ import (
+ 
+ // Looker is the part of a store a report needs.
+ type Looker interface {
+-	Lookup(key string) (store.Record, error)
++	Lookup(ctx context.Context, key string) (store.Record, error)
+ }
+ 
+-type formatter func(l Looker, keys []string) (string, error)
++type formatter func(ctx context.Context, l Looker, keys []string) (string, error)
+ 
+ var formatters = map[string]formatter{
+ 	"text": text,
+@@ -37,18 +38,18 @@ func Formats() []string {
+ }
+ 
+ // Render formats the items keys in the named format.
+-func Render(l Looker, format string, keys []string) (string, error) {
++func Render(ctx context.Context, l Looker, format string, keys []string) (string, error) {
+ 	f, ok := formatters[format]
+ 	if !ok {
+ 		return "", fmt.Errorf("unknown format %q (have %s)", format, strings.Join(Formats(), ", "))
+ 	}
+-	return f(l, keys)
++	return f(ctx, l, keys)
+ }
+ 
+-func text(l Looker, keys []string) (string, error) {
++func text(ctx context.Context, l Looker, keys []string) (string, error) {
+ 	var b strings.Builder
+ 	for _, k := range keys {
+-		r, err := l.Lookup(k)
++		r, err := l.Lookup(ctx, k)
+ 		if err != nil {
+ 			return "", err
+ 		}
+@@ -57,12 +58,12 @@ func text(l Looker, keys []string) (string, error) {
+ 	return b.String(), nil
+ }
+ 
+-func csvFormat(l Looker, keys []string) (string, error) {
++func csvFormat(ctx context.Context, l Looker, keys []string) (string, error) {
+ 	var buf bytes.Buffer
+ 	w := csv.NewWriter(&buf)
+ 	w.Write([]string{"key", "name", "price", "qty"})
+ 	for _, k := range keys {
+-		r, err := l.Lookup(k)
++		r, err := l.Lookup(ctx, k)
+ 		if err != nil {
+ 			return "", err
+ 		}
+@@ -72,7 +73,7 @@ func csvFormat(l Looker, keys []string) (string, error) {
+ 	return buf.String(), w.Error()
+ }
+ 
+-func jsonFormat(l Looker, keys []string) (string, error) {
++func jsonFormat(ctx context.Context, l Looker, keys []string) (string, error) {
+ 	type item struct {
+ 		Key   string `json:"key"`
+ 		Name  string `json:"name"`
+@@ -81,7 +82,7 @@ func jsonFormat(l Looker, keys []string) (string, error) {
+ 	}
+ 	items := make([]item, 0, len(keys))
+ 	for _, k := range keys {
+-		r, err := l.Lookup(k)
++		r, err := l.Lookup(ctx, k)
+ 		if err != nil {
+ 			return "", err
+ 		}
+@@ -95,10 +96,10 @@ func jsonFormat(l Looker, keys []string) (string, error) {
+ }
+ 
+ // Value is what the stock of keys is worth at full price, in cents.
+-func Value(l Looker, keys []string) (int, error) {
++func Value(ctx context.Context, l Looker, keys []string) (int, error) {
+ 	sum := 0
+ 	for _, k := range keys {
+-		r, err := l.Lookup(k)
++		r, err := l.Lookup(ctx, k)
+ 		if err != nil {
+ 			return 0, err
+ 		}
+diff --git a/report/report_test.go b/report/report_test.go
+index 49e4499..21760eb 100644
+--- a/report/report_test.go
++++ b/report/report_test.go
+@@ -1,6 +1,7 @@
+ package report
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"reflect"
+ 	"strings"
+@@ -24,7 +25,7 @@ func TestFormats(t *testing.T) {
+ }
+ 
+ func TestRenderText(t *testing.T) {
+-	out, err := Render(testStore(), "text", []string{"pad", "pen"})
++	out, err := Render(context.Background(), testStore(), "text", []string{"pad", "pen"})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -35,14 +36,14 @@ func TestRenderText(t *testing.T) {
+ }
+ 
+ func TestRenderCSV(t *testing.T) {
+-	out, err := Render(testStore(), "csv", []string{"pen"})
++	out, err := Render(context.Background(), testStore(), "csv", []string{"pen"})
+ 	if err != nil || out != "key,name,price,qty\npen,Pen,150,40\n" {
+ 		t.Errorf("csv = %q, %v", out, err)
+ 	}
+ }
+ 
+ func TestRenderJSON(t *testing.T) {
+-	out, err := Render(testStore(), "json", []string{"pen", "pad"})
++	out, err := Render(context.Background(), testStore(), "json", []string{"pen", "pad"})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -53,16 +54,16 @@ func TestRenderJSON(t *testing.T) {
+ }
+ 
+ func TestRenderErrors(t *testing.T) {
+-	if _, err := Render(testStore(), "xml", nil); err == nil {
++	if _, err := Render(context.Background(), testStore(), "xml", nil); err == nil {
+ 		t.Error("unknown format gave no error")
+ 	}
+-	if _, err := Render(testStore(), "text", []string{"ink"}); err == nil {
++	if _, err := Render(context.Background(), testStore(), "text", []string{"ink"}); err == nil {
+ 		t.Error("unknown key gave no error")
+ 	}
+ }
+ 
+ func TestValue(t *testing.T) {
+-	if v, err := Value(testStore(), []string{"pen", "pad"}); err != nil || v != 150*40+205*5 {
++	if v, err := Value(context.Background(), testStore(), []string{"pen", "pad"}); err != nil || v != 150*40+205*5 {
+ 		t.Errorf("Value = %d, %v", v, err)
+ 	}
+ }
+diff --git a/store/store.go b/store/store.go
+index ae2bee9..b3a10f9 100644
+--- a/store/store.go
++++ b/store/store.go
+@@ -3,6 +3,7 @@
+ package store
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ )
+@@ -21,14 +22,14 @@ var ErrNotFound = errors.New("store: not found")
+ // Store looks records up by key.
+ type Store interface {
+ 	// Lookup returns the record for key, or an error wrapping ErrNotFound.
+-	Lookup(key string) (Record, error)
++	Lookup(ctx context.Context, key string) (Record, error)
+ }
+ 
+ // LookupAll looks up every key in order and stops at the first error.
+-func LookupAll(s Store, keys []string) ([]Record, error) {
++func LookupAll(ctx context.Context, s Store, keys []string) ([]Record, error) {
+ 	recs := make([]Record, 0, len(keys))
+ 	for _, k := range keys {
+-		r, err := s.Lookup(k)
++		r, err := s.Lookup(ctx, k)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("lookup %q: %w", k, err)
+ 		}
+@@ -39,8 +40,8 @@ func LookupAll(s Store, keys []string) ([]Record, error) {
+ 
+ // Exists reports whether key is in the store. Errors other than
+ // ErrNotFound are returned.
+-func Exists(s Store, key string) (bool, error) {
+-	_, err := s.Lookup(key)
++func Exists(ctx context.Context, s Store, key string) (bool, error) {
++	_, err := s.Lookup(ctx, key)
+ 	if errors.Is(err, ErrNotFound) {
+ 		return false, nil
+ 	}
+diff --git a/store/store_test.go b/store/store_test.go
+index e73bd12..576fead 100644
+--- a/store/store_test.go
++++ b/store/store_test.go
+@@ -1,6 +1,7 @@
+ package store
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"testing"
+@@ -8,7 +9,7 @@ import (
+ 
+ type mapStore map[string]Record
+ 
+-func (m mapStore) Lookup(key string) (Record, error) {
++func (m mapStore) Lookup(ctx context.Context, key string) (Record, error) {
+ 	if key == "broken" {
+ 		return Record{}, errors.New("disk on fire")
+ 	}
+@@ -21,27 +22,27 @@ func (m mapStore) Lookup(key string) (Record, error) {
+ 
+ func TestLookupAll(t *testing.T) {
+ 	s := mapStore{"a": {Key: "a", Name: "Apple"}, "b": {Key: "b", Name: "Bean"}}
+-	recs, err := LookupAll(s, []string{"b", "a"})
++	recs, err := LookupAll(context.Background(), s, []string{"b", "a"})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if len(recs) != 2 || recs[0].Name != "Bean" || recs[1].Name != "Apple" {
+ 		t.Errorf("LookupAll = %+v", recs)
+ 	}
+-	if _, err := LookupAll(s, []string{"a", "zz"}); !errors.Is(err, ErrNotFound) {
++	if _, err := LookupAll(context.Background(), s, []string{"a", "zz"}); !errors.Is(err, ErrNotFound) {
+ 		t.Errorf("LookupAll with an unknown key: err = %v", err)
+ 	}
+ }
+ 
+ func TestExists(t *testing.T) {
+ 	s := mapStore{"a": {Key: "a"}}
+-	if ok, err := Exists(s, "a"); !ok || err != nil {
++	if ok, err := Exists(context.Background(), s, "a"); !ok || err != nil {
+ 		t.Errorf("Exists(a) = %v, %v", ok, err)
+ 	}
+-	if ok, err := Exists(s, "zz"); ok || err != nil {
++	if ok, err := Exists(context.Background(), s, "zz"); ok || err != nil {
+ 		t.Errorf("Exists(zz) = %v, %v", ok, err)
+ 	}
+-	if _, err := Exists(s, "broken"); err == nil {
++	if _, err := Exists(context.Background(), s, "broken"); err == nil {
+ 		t.Error("Exists(broken) gave no error")
+ 	}
+ }

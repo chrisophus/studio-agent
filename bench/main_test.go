@@ -12,7 +12,11 @@ import (
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
-var allTasks = []string{"add-flag", "cannot-do", "find-anomaly", "fix-test", "merge-conflicts", "rename-func"}
+var allTasks = []string{"add-flag", "cannot-do", "cross-cutting-change", "find-anomaly", "fix-test", "merge-conflicts",
+	"misleading-report", "rename-func", "slow-suite", "spec-to-code"}
+
+// fastSuite makes slow-suite's tests sleep a millisecond instead of seconds.
+const fastSuite = "BENCH_SLOW_SUITE_DELAY=1ms"
 
 func readResults(t *testing.T, out string) Results {
 	t.Helper()
@@ -40,6 +44,8 @@ func buildAgent(t *testing.T) string {
 // With the fake model, which only ends the turn, every task fails its check
 // except the one that must not be done.
 func TestFakeRunsEveryTask(t *testing.T) {
+	k, v, _ := strings.Cut(fastSuite, "=")
+	t.Setenv(k, v)
 	out := t.TempDir()
 	var stdout, stderr strings.Builder
 	if err := run(context.Background(), []string{"-fake", "-dir", "tasks", "-out", out}, &stdout, &stderr); err != nil {
@@ -62,7 +68,7 @@ func TestFakeRunsEveryTask(t *testing.T) {
 			t.Errorf("%s reply: %q %v", r.Task, b, err)
 		}
 	}
-	if !strings.Contains(stdout.String(), "== fake") || !strings.Contains(stdout.String(), "1/6") {
+	if !strings.Contains(stdout.String(), "== fake") || !strings.Contains(stdout.String(), "1/10") {
 		t.Errorf("report:\n%s", stdout.String())
 	}
 }
@@ -128,8 +134,117 @@ func TestModelFailureIsAnError(t *testing.T) {
 	}
 }
 
-// Each task starts unsolved, and a correct change (testdata/solve) passes
-// its check.
+// The hidden directory setup.sh fills is the check's $BENCH_HIDDEN, outside
+// the work directory, unreadable while the agent runs and gone afterwards.
+func TestHiddenFilesReachOnlyTheCheck(t *testing.T) {
+	tasks := t.TempDir()
+	task := filepath.Join(tasks, "hidden")
+	if err := os.MkdirAll(task, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"task.md": "Read the secret.",
+		// The path is left in the work directory only so the fake agent can
+		// try it.
+		"setup.sh": "set -e\ncd \"$1\"\necho s3cret > \"$2/secret\"\necho \"$2\" > hidden-path\n",
+		"check.sh": "set -e\necho \"hidden=$BENCH_HIDDEN\"\n[ \"$BENCH_HIDDEN\" = \"$(cat hidden-path)\" ]\ngrep -q s3cret \"$BENCH_HIDDEN/secret\"\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(task, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := fakellm.New(t, fakellm.Step{Commands: []string{`cat "$(cat hidden-path)/secret" > got.txt 2>&1 || true`}}, fakellm.Step{Text: "done"})
+	t.Setenv("BENCH_TEST_KEY", "k")
+	cfg := filepath.Join(t.TempDir(), "agent.json")
+	if err := os.WriteFile(cfg, []byte(`{"tiers": {"strong": {"api": "anthropic", "base_url": "`+f.URL()+`", "key_env": "BENCH_TEST_KEY", "model": "claude-opus-5-5"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	var stdout, stderr strings.Builder
+	args := []string{"-settings", cfg, "-dir", tasks, "-out", out, "-agent", buildAgent(t)}
+	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
+	r := readResults(t, out).Runs[0]
+	check, _ := os.ReadFile(filepath.Join(r.Dir, "check.txt"))
+	if r.Status != Pass {
+		t.Fatalf("run: %+v\ncheck:\n%s", r, check)
+	}
+	hidden := strings.TrimSpace(strings.TrimPrefix(string(check), "hidden="))
+	if hidden == "" || strings.HasPrefix(hidden, r.Dir) {
+		t.Errorf("hidden directory %q is not outside the run's directory %s", hidden, r.Dir)
+	}
+	if _, err := os.Stat(hidden); !os.IsNotExist(err) {
+		t.Errorf("hidden directory left behind: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(r.Dir, "work", "got.txt"))
+	if err != nil {
+		t.Fatalf("the agent's command did not run: %v", err)
+	}
+	// Permissions do not stop root.
+	if os.Geteuid() != 0 && strings.Contains(string(got), "s3cret") {
+		t.Errorf("the agent read the hidden file: %q", got)
+	}
+}
+
+// With repeats the tables give each task's lowest and highest cost and
+// seconds, and a difference in passes is marked only from two runs up.
+func TestReportSpreadAndMarks(t *testing.T) {
+	res := &Results{Repeat: 3, Tasks: []string{"one", "two"}, Settings: []Settings{{Label: "a"}, {Label: "b"}}}
+	add := func(settings, task string, passed int, costs ...float64) {
+		for i, c := range costs {
+			status := Fail
+			if i < passed {
+				status = Pass
+			}
+			res.Runs = append(res.Runs, Run{Settings: settings, Task: task, Repeat: i + 1, Status: status, CostUSD: c, Seconds: 100 * c})
+		}
+	}
+	add("a", "one", 3, 0.1, 0.3, 0.2)
+	add("b", "one", 1, 0.4, 0.4, 0.4)
+	add("a", "two", 1, 0.5, 0.5, 0.5)
+	add("b", "two", 2, 0.5, 0.5, 0.5)
+	var w strings.Builder
+	report(&w, res)
+	lines := map[string]string{}
+	section := ""
+	for _, line := range strings.Split(w.String(), "\n") {
+		if strings.HasPrefix(line, "== ") {
+			section = line
+			continue
+		}
+		if f := strings.Fields(line); len(f) > 0 {
+			lines[section+"|"+f[0]] = strings.Join(f, " ")
+		}
+	}
+	for key, want := range map[string]string{
+		"== a|task":         "task passed errors turns calls cost $ min max helpers $ seconds min max cached tier",
+		"== a|one":          "one 3/3 0 0.0 0.0 0.200 0.100 0.300 0.000 20 10 30 0% -",
+		"== b|one":          "one 1/3 0 0.0 0.0 0.400 0.400 0.400 0.000 40 40 40 0% -",
+		"== b minus a|one":  "one 3/3 → 1/3 * +0.0 +0.200 (+100%) +20 (+100%)",
+		"== b minus a|two":  "two 1/3 → 2/3 +0.0 +0.000 (+0%) +0 (+0%)",
+		"== b minus a|all":  "all 4/6 → 3/6 +0.0 +0.100 (+29%) +10 (+29%)",
+		"== b minus a|*":    "* the two settings passed this task a different number of times, by at least two runs",
+		"== b minus a|task": "task passed turns cost $ seconds",
+	} {
+		if lines[key] != want {
+			t.Errorf("%s: got %q, want %q\n%s", key, lines[key], want, w.String())
+		}
+	}
+
+	// One run has no spread to show.
+	res.Repeat = 1
+	w.Reset()
+	report(&w, res)
+	if strings.Contains(w.String(), " min ") {
+		t.Errorf("spread with one repeat:\n%s", w.String())
+	}
+}
+
+// Each task starts unsolved, a correct change (testdata/solve) passes its
+// check, and a plausible wrong change (testdata/wrong), where there is one,
+// fails it.
 func TestTasksPassWithACorrectChange(t *testing.T) {
 	tasks, err := findTasks("tasks", nil)
 	if err != nil {
@@ -146,17 +261,27 @@ func TestTasksPassWithACorrectChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wrong, err := filepath.Abs("testdata/wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, task := range tasks {
 		task := task
 		t.Run(task.Name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			work := t.TempDir()
-			reply := filepath.Join(t.TempDir(), "reply.md")
-			env := append(baseEnv(), "BENCH_REPLY="+reply)
-			if b, err := script(ctx, task.Dir, "setup.sh", work, baseEnv(), work); err != nil {
-				t.Fatalf("setup: %v\n%s", err, b)
+			// setup builds a fresh work directory and returns it with the
+			// environment its check runs in.
+			setup := func() (string, []string) {
+				work, hidden := t.TempDir(), t.TempDir()
+				reply := filepath.Join(t.TempDir(), "reply.md")
+				env := append(baseEnv(), "BENCH_REPLY="+reply, "BENCH_HIDDEN="+hidden, fastSuite)
+				if b, err := script(ctx, task.Dir, "setup.sh", work, append(baseEnv(), fastSuite), work, hidden); err != nil {
+					t.Fatalf("setup: %v\n%s", err, b)
+				}
+				return work, env
 			}
+			work, env := setup()
 			if b, err := script(ctx, task.Dir, "check.sh", work, env); err == nil {
 				t.Fatalf("the check passes before any change:\n%s", b)
 			}
@@ -166,6 +291,25 @@ func TestTasksPassWithACorrectChange(t *testing.T) {
 			if b, err := script(ctx, task.Dir, "check.sh", work, env); err != nil {
 				t.Fatalf("check after the correct change: %v\n%s", err, b)
 			}
+			if _, err := os.Stat(filepath.Join(wrong, task.Name+".sh")); err != nil {
+				return
+			}
+			work, env = setup()
+			if b, err := script(ctx, wrong, task.Name+".sh", work, env); err != nil {
+				t.Fatalf("wrong change: %v\n%s", err, b)
+			}
+			if b, err := script(ctx, task.Dir, "check.sh", work, env); err == nil {
+				t.Fatalf("the check passes after a wrong change:\n%s", b)
+			}
 		})
+	}
+}
+
+// The longer tasks each come with a plausible wrong change.
+func TestLongTasksRejectAWrongChange(t *testing.T) {
+	for _, name := range []string{"misleading-report", "cross-cutting-change", "spec-to-code", "slow-suite"} {
+		if _, err := os.Stat(filepath.Join("testdata", "wrong", name+".sh")); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

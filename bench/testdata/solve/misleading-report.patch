@@ -1,0 +1,13 @@
+diff --git a/internal/journal/posting.go b/internal/journal/posting.go
+index 2483fe3..de86e6d 100644
+--- a/internal/journal/posting.go
++++ b/internal/journal/posting.go
+@@ -44,7 +44,7 @@ func parsePosting(s string) (model.Posting, error) {
+ func accountEnd(s string) int {
+ 	for i := 1; i < len(s); i++ {
+ 		if s[i-1] == '\t' || s[i-1] == ' ' && s[i] == ' ' {
+-			return i
++			return i - 1
+ 		}
+ 	}
+ 	return len(s)

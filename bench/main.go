@@ -5,9 +5,11 @@
 //	go run ./bench -settings a.json[,b.json] [-tasks name,...] [-repeat N] [-out dir]
 //
 // Each task is a directory under bench/tasks with task.md (the prompt),
-// setup.sh (builds the starting repository in the empty directory it is
-// given) and check.sh (run in the work directory after the agent ends; exit 0
-// means the task was done). With -fake every run talks to internal/fakellm,
+// setup.sh (builds the starting repository in the empty directory it is given
+// first, and may write hidden files, such as tests the agent must not read,
+// into the directory it is given second) and check.sh (run in the work
+// directory after the agent ends, with the hidden directory in $BENCH_HIDDEN;
+// exit 0 means the task was done). With -fake every run talks to internal/fakellm,
 // which only ends the turn, so the runner can be tried without a key.
 package main
 
@@ -330,7 +332,9 @@ var gitEnv = []string{
 }
 
 // runOnce builds a fresh work directory with setup.sh, runs the agent there
-// and judges the result with check.sh.
+// and judges the result with check.sh. The hidden directory setup.sh may
+// fill lies outside the run's directory and cannot be read while the agent
+// runs; check.sh finds it in $BENCH_HIDDEN.
 func runOnce(ctx context.Context, sp runSpec) Run {
 	r := Run{Settings: sp.settings.Label, Task: sp.task.Name, Repeat: sp.repeat, Status: Error, Dir: sp.dir}
 	work, home := filepath.Join(sp.dir, "work"), filepath.Join(sp.dir, "home")
@@ -341,8 +345,21 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 			return r
 		}
 	}
-	if b, err := script(ctx, sp.task.Dir, "setup.sh", work, baseEnv(), work); err != nil {
+	hidden, err := os.MkdirTemp("", "studio-agent-bench-hidden-")
+	if err != nil {
+		r.Error = err.Error()
+		return r
+	}
+	defer func() {
+		_ = os.Chmod(hidden, 0o700)
+		_ = os.RemoveAll(hidden)
+	}()
+	if b, err := script(ctx, sp.task.Dir, "setup.sh", work, baseEnv(), work, hidden); err != nil {
 		r.Error = fmt.Sprintf("setup.sh: %v\n%s", err, b)
+		return r
+	}
+	if err := os.Chmod(hidden, 0); err != nil {
+		r.Error = err.Error()
 		return r
 	}
 
@@ -360,6 +377,7 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 	start := time.Now()
 	_ = cmd.Run()
 	r.Seconds = time.Since(start).Seconds()
+	_ = os.Chmod(hidden, 0o700)
 	_ = os.WriteFile(filepath.Join(sp.dir, "events.jsonl"), stdout.Bytes(), 0o644)
 	_ = os.WriteFile(filepath.Join(sp.dir, "stderr.txt"), stderr.Bytes(), 0o644)
 
@@ -397,7 +415,7 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 		r.Error = err.Error()
 		return r
 	}
-	b, err := script(ctx, sp.task.Dir, "check.sh", work, append(baseEnv(), "BENCH_REPLY="+reply))
+	b, err := script(ctx, sp.task.Dir, "check.sh", work, append(baseEnv(), "BENCH_REPLY="+reply, "BENCH_HIDDEN="+hidden))
 	_ = os.WriteFile(filepath.Join(sp.dir, "check.txt"), b, 0o644)
 	switch {
 	case ctx.Err() != nil:
@@ -496,6 +514,9 @@ type summary struct {
 	runs, passed, errors   int
 	turns, calls           float64
 	cost, helpers, seconds float64
+	// The lowest and highest cost and seconds of one run.
+	minCost, maxCost       float64
+	minSeconds, maxSeconds float64
 	cacheRead, cacheIn     int64
 	tiers                  map[string]bool
 }
@@ -503,6 +524,18 @@ type summary struct {
 func summarize(runs []Run) summary {
 	s := summary{tiers: map[string]bool{}}
 	for _, r := range runs {
+		if s.runs == 0 || r.CostUSD < s.minCost {
+			s.minCost = r.CostUSD
+		}
+		if s.runs == 0 || r.CostUSD > s.maxCost {
+			s.maxCost = r.CostUSD
+		}
+		if s.runs == 0 || r.Seconds < s.minSeconds {
+			s.minSeconds = r.Seconds
+		}
+		if s.runs == 0 || r.Seconds > s.maxSeconds {
+			s.maxSeconds = r.Seconds
+		}
 		s.runs++
 		switch r.Status {
 		case Pass:
@@ -563,8 +596,11 @@ func runsOf(res *Results, settings, task string) []Run {
 
 // report prints a table per settings file, then for each further settings
 // file the differences from the first, per task. Costs, turns and seconds
-// are means per run.
+// are means per run; with more than one repeat the tables also show the
+// lowest and highest cost and seconds of a run, and a difference in passes
+// of at least two runs is marked with *.
 func report(w io.Writer, res *Results) {
+	spread := res.Repeat > 1
 	for i, s := range res.Settings {
 		if i > 0 {
 			fmt.Fprintln(w)
@@ -575,10 +611,20 @@ func report(w io.Writer, res *Results) {
 		}
 		fmt.Fprintln(w)
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-		fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\thelpers $\tseconds\tcached\ttier\t")
+		if spread {
+			fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\tmin\tmax\thelpers $\tseconds\tmin\tmax\tcached\ttier\t")
+		} else {
+			fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\thelpers $\tseconds\tcached\ttier\t")
+		}
 		row := func(name string, sm summary) {
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d\t%.1f\t%.1f\t%.3f\t%.3f\t%.0f\t%.0f%%\t%s\t\n", name, sm.passed, sm.runs, sm.errors,
-				sm.mean(sm.turns), sm.mean(sm.calls), sm.mean(sm.cost), sm.mean(sm.helpers), sm.mean(sm.seconds), 100*sm.cacheShare(), sm.tierList())
+			cost := fmt.Sprintf("%.3f", sm.mean(sm.cost))
+			seconds := fmt.Sprintf("%.0f", sm.mean(sm.seconds))
+			if spread {
+				cost += fmt.Sprintf("\t%.3f\t%.3f", sm.minCost, sm.maxCost)
+				seconds += fmt.Sprintf("\t%.0f\t%.0f", sm.minSeconds, sm.maxSeconds)
+			}
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d\t%.1f\t%.1f\t%s\t%.3f\t%s\t%.0f%%\t%s\t\n", name, sm.passed, sm.runs, sm.errors,
+				sm.mean(sm.turns), sm.mean(sm.calls), cost, sm.mean(sm.helpers), seconds, 100*sm.cacheShare(), sm.tierList())
 		}
 		for _, t := range res.Tasks {
 			row(t, summarize(runsOf(res, s.Label, t)))
@@ -594,8 +640,13 @@ func report(w io.Writer, res *Results) {
 		fmt.Fprintf(w, "\n== %s minus %s\n", b.Label, a.Label)
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
 		fmt.Fprintln(tw, "task\tpassed\tturns\tcost $\tseconds\t")
+		marked := false
 		row := func(name string, x, y summary) {
-			fmt.Fprintf(tw, "%s\t%d/%d → %d/%d\t%+.1f\t%+.3f%s\t%+.0f%s\t\n", name, x.passed, x.runs, y.passed, y.runs,
+			mark := ""
+			if name != "all" && passGap(x, y) {
+				mark, marked = " *", true
+			}
+			fmt.Fprintf(tw, "%s\t%d/%d → %d/%d%s\t%+.1f\t%+.3f%s\t%+.0f%s\t\n", name, x.passed, x.runs, y.passed, y.runs, mark,
 				y.mean(y.turns)-x.mean(x.turns), y.mean(y.cost)-x.mean(x.cost), pct(x.mean(x.cost), y.mean(y.cost)),
 				y.mean(y.seconds)-x.mean(x.seconds), pct(x.mean(x.seconds), y.mean(y.seconds)))
 		}
@@ -604,7 +655,18 @@ func report(w io.Writer, res *Results) {
 		}
 		row("all", summarize(runsOf(res, a.Label, "")), summarize(runsOf(res, b.Label, "")))
 		_ = tw.Flush()
+		if marked {
+			fmt.Fprintln(w, "* the two settings passed this task a different number of times, by at least two runs")
+		}
 	}
+}
+
+// passGap reports whether two settings' passes of a task differ by at least
+// two runs: one run either way is within what repeats of the same settings
+// give.
+func passGap(x, y summary) bool {
+	d := x.passed - y.passed
+	return d >= 2 || d <= -2
 }
 
 // pct is the change from x to y in percent, when x is not zero.
