@@ -29,6 +29,11 @@ type Events struct {
 	ToolEnd   func(id, output string, exit int, took time.Duration)
 	// Step is called after each model reply's tool calls, with the status line.
 	Step func(footer string)
+	// Checks is called when the decision model has answered the finish
+	// checks, whether or not any was flagged.
+	Checks func(answers []CheckAnswer)
+	// Tier is called when a session started with tier "auto" picks its tier.
+	Tier func(choice TierChoice)
 }
 
 // Meta is what a session remembers besides the conversation.
@@ -45,6 +50,10 @@ type Meta struct {
 	Context int64 `json:"context"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
+	// Setup is kept while Tier is "auto", until the first prompt settles it.
+	Setup *Setup `json:"setup,omitempty"`
+	// TierChoice is how an "auto" session picked its tier.
+	TierChoice *TierChoice `json:"tier_choice,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -52,7 +61,9 @@ type Session struct {
 	Dir  string
 	Meta Meta
 
-	cfg      *config.Config
+	cfg *config.Config
+	// client is nil while the tier is "auto" and the first prompt has not
+	// come yet.
 	client   llm.Client
 	messages []json.RawMessage
 	// written is transcript.json as the framework last wrote it. A file that
@@ -88,7 +99,8 @@ func newID() string {
 // Options are the choices made when a session starts.
 type Options struct {
 	Cwd string
-	// Tier runs the loop. Empty means the config's main tier.
+	// Tier runs the loop. Empty means the config's main tier; "auto" lets
+	// the decision model pick medium or strong from the first prompt.
 	Tier string
 	// Instructions from whoever is driving the agent, added to the system prompt.
 	Instructions string
@@ -99,29 +111,25 @@ type Options struct {
 
 // New starts a session in cwd.
 func New(cfg *config.Config, o Options) (*Session, error) {
-	if o.Tier == "" {
+	if o.Tier == "" || (o.Tier == config.Auto && cfg.Decision == nil) {
 		o.Tier = cfg.Main
-	}
-	client, err := cfg.Client(o.Tier)
-	if err != nil {
-		return nil, err
 	}
 	cwd, err := filepath.Abs(o.Cwd)
 	if err != nil {
 		return nil, err
 	}
 	id := newID()
-	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg, client: client}
+	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC()}
+	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
+	if o.Tier == config.Auto {
+		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
+	} else if err := s.setTier(o.Tier, setup); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	var tiers []string
-	if !o.NoHelpers {
-		tiers = cfg.TierNames()
-	}
-	s.Meta = Meta{ID: id, Cwd: cwd, Tier: o.Tier, Created: time.Now().UTC()}
-	s.Meta.System = systemPrompt(s.transcriptPath(), client.ImagePart(), selfName(), tiers,
-		cfg.Decision != nil && !o.NoHelpers, cfg.Instructions, o.Instructions)
 	return s, s.save()
 }
 
@@ -135,14 +143,18 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 	if err := json.Unmarshal(data, &s.Meta); err != nil {
 		return nil, fmt.Errorf("meta.json: %w", err)
 	}
-	if s.client, err = cfg.Client(s.Meta.Tier); err != nil {
-		return nil, err
+	if s.Meta.Tier != config.Auto {
+		if s.client, err = cfg.Client(s.Meta.Tier); err != nil {
+			return nil, err
+		}
 	}
 	raw, err := os.ReadFile(s.transcriptPath())
 	if err != nil {
 		return nil, err
 	}
-	if s.messages, err = parseTranscript(raw); err != nil && len(bytes.TrimSpace(raw)) > 2 {
+	// A session that has had no prompt yet has an empty transcript.
+	var empty []json.RawMessage
+	if s.messages, err = parseTranscript(raw); err != nil && (json.Unmarshal(raw, &empty) != nil || len(empty) > 0) {
 		return nil, fmt.Errorf("transcript.json: %w", err)
 	}
 	s.written = raw
@@ -299,10 +311,22 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
 
+	if s.client == nil {
+		if err := s.chooseTier(ctx, text, ev); err != nil {
+			if ctx.Err() != nil {
+				return Result{Stop: "cancelled"}, nil
+			}
+			return Result{}, err
+		}
+	}
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
 	}
+	// cmds feeds the finish checks, which run at most once per prompt so
+	// that a second finish always ends it.
+	var cmds []ran
+	checked := false
 
 	// fallback is the conversation to return to if the API refuses one the
 	// model edited.
@@ -352,6 +376,18 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				_ = s.save()
 				continue
 			}
+			if !checked && reply.Stop == llm.StopEnd {
+				checked = true
+				note := s.finishChecks(ctx, reply.Text, cmds, ev)
+				tick()
+				if note != "" {
+					s.messages = append(s.messages, s.client.UserMessage(note, nil))
+					if err := s.save(); err != nil {
+						return Result{}, err
+					}
+					continue
+				}
+			}
 			err := s.save()
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}
@@ -379,6 +415,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
 			out, exit := runBash(ctx, call.Command, s.Meta.Cwd, timeout, s.env(), log)
 			outputs[i] = out
+			cmds = append(cmds, ran{call.Command, exit})
 			if ev.ToolEnd != nil {
 				ev.ToolEnd(call.ID, out, exit, time.Since(t0))
 			}

@@ -40,6 +40,9 @@ where the worst it can do is put up a bad pull request.
 - **Long output is cut.** More than 60,000 bytes of command output is replaced
   by its first and last halves and the path of a file holding all of it.
 - **Other models are on PATH.** See below.
+- **A decision model may guide the loop.** With a `decision` block in the
+  config, the framework asks it cheap yes/no questions when the model
+  finishes, and can let it pick the tier of a new session. See "Guidance".
 
 ## Models
 
@@ -78,12 +81,60 @@ million tokens, for models the built-in table does not know), `headers`, and
 
 What helper calls cost is added to the session's meter.
 
+## Guidance
+
+Two uses of the decision model, each a few cheap yes/no questions. Both do
+nothing when the config has no `decision` block.
+
+**Finish checks.** When the model replies without a tool call, before the
+prompt ends, the decision model reads the final reply, the commands run during
+this prompt with their exit codes (the last 40, each cut to 300 bytes), and
+`git status --short` and `git diff --stat` when the directory is a git
+repository. It answers each check; the defaults are:
+
+| Check | Flags at | Asks whether the reply |
+| --- | --- | --- |
+| `tests_unverified` | 0.7 | says tests or the build pass, but none ran or the last one failed |
+| `partial_work` | 0.7 | calls the task done while describing parts as partial, stubbed or TODO |
+| `asks_user` | 0.8 | ends by asking the user something instead of finishing |
+
+If any answer is at or above its threshold, the prompt does not end: the model
+gets one message naming each flagged check with its probability, saying these
+cheap checks can be wrong, and asking it to fix the problem or say briefly why
+the check is wrong and finish. This happens at most once per prompt, so the
+next finish always ends it. A decision-model error never blocks finishing; it
+is recorded in `ledger.jsonl` and the prompt ends.
+
+`checks` in the `decision` block replaces the defaults; `[]` turns them off.
+A check without a threshold uses 0.7.
+
+```json
+"decision": {"url": "...", "model": "decision-3.0", "per_m": 0.10,
+  "checks": [{"name": "no_commit", "ask": "Does the reply say the work was committed while git status shows uncommitted changes?", "threshold": 0.8}]}
+```
+
+**Tier choice.** A session started with tier `auto` (`run -tier auto`, or
+`session/new` with `_meta.tier` `"auto"`) picks its tier when its first prompt
+arrives: the decision model is asked whether the task is small, fully
+specified and low risk. At or above `auto_threshold` (default 0.8) the medium
+tier runs the loop, otherwise the strong one, which is also the choice when
+the decision model fails. Without a decision model, `auto` is the main tier.
+The choice is fixed for the session and saved in `meta.json` (`tier` and
+`tier_choice`). The system prompt is written at that moment, for the chosen
+tier, and never changes after the first request.
+
+Both report to the driver: `run` prints a `[checks]` or `[tier]` line on
+stderr (with `-json`, events of type `checks` and `tier`), and the ACP server
+sends the same line as an agent thought chunk. Their cost goes into the ledger
+with the other helper calls, so the status line includes it.
+
 ## Driving it
 
 ```sh
 studio-agent acp                              # Agent Client Protocol on stdin/stdout
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
 studio-agent run -resume <session dir> "..."  # continue a session
+studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
 ```
 
 `acp` speaks [ACP](https://agentclientprotocol.com) version 1: `initialize`,
@@ -93,11 +144,12 @@ studio-agent run -resume <session dir> "..."  # continue a session
 thought chunks, and each bash call is a `tool_call` of kind `execute`. The
 prompt response carries token usage, and `_meta` has `costUSD`, `turns` and
 `contextTokens`. `session/new` accepts `_meta.tier` to choose which tier runs
-the loop. The agent never asks for permission.
+the loop, or `"auto"` (see "Guidance"). The agent never asks for permission.
 
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
-(helper costs) and `out/` (each command's full output).
+(helper and decision-model costs, and decision-model errors) and `out/` (each
+command's full output).
 
 ## Building
 
@@ -107,4 +159,4 @@ go test -race ./...
 ```
 
 Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
-Messages API, so they need no key.
+Messages API and for the decision model, so they need no key.

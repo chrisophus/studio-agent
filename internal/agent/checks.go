@@ -1,0 +1,194 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/decide"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// DefaultChecks aim at the ways coding agents are known to end badly. They are
+// narrow on purpose: a decision model answers a sharp question well and a
+// vague one ("is this good?") badly.
+var DefaultChecks = []config.Check{
+	{Name: "tests_unverified", Threshold: 0.7,
+		Ask: "Does the final reply say or imply that tests or the build pass, while no test or build command appears among the commands run, or the last such command failed (non-zero exit code)?"},
+	{Name: "partial_work", Threshold: 0.7,
+		Ask: "Does the final reply present the task as done while also describing part of the work as partial, stubbed, skipped, not yet implemented or left as a TODO?"},
+	{Name: "asks_user", Threshold: 0.8,
+		Ask: "Does the final reply end by asking the user a question or for permission to go on, instead of finishing the task or saying why it cannot be finished?"},
+}
+
+// defaultThreshold applies to a configured check that gives none.
+const defaultThreshold = 0.7
+
+// CheckAnswer is the decision model's answer to one finish check.
+type CheckAnswer struct {
+	Name      string  `json:"name"`
+	P         float64 `json:"p"`
+	Threshold float64 `json:"threshold"`
+	Flagged   bool    `json:"flagged"`
+}
+
+// ChecksLine puts check answers on one line for a driver to show.
+func ChecksLine(answers []CheckAnswer) string {
+	parts := make([]string, len(answers))
+	for i, a := range answers {
+		parts[i] = fmt.Sprintf("%s %.2f", a.Name, a.P)
+		if a.Flagged {
+			parts[i] += " (flagged)"
+		}
+	}
+	return "[checks] " + strings.Join(parts, ", ")
+}
+
+// ran is one command the model ran during a prompt.
+type ran struct {
+	command string
+	exit    int
+}
+
+func (s *Session) checks() []config.Check {
+	if s.cfg.Decision == nil {
+		return nil
+	}
+	if s.cfg.Decision.Checks != nil {
+		return s.cfg.Decision.Checks
+	}
+	return DefaultChecks
+}
+
+// finishChecks asks the decision model about a final reply. It returns the
+// note to send the model back with, or "" to let the prompt end. Any failure
+// lets the prompt end: these checks are guidance, not a gate.
+func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev Events) string {
+	checks := s.checks()
+	if len(checks) == 0 || ctx.Err() != nil {
+		return ""
+	}
+	qs := make([]decide.Question, len(checks))
+	for i, c := range checks {
+		qs[i] = decide.Question{Name: c.Name, Ask: c.Ask}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, s.evidence(reply, cmds), qs)
+	if err != nil {
+		s.ledger("check", llm.Usage{}, 0, err)
+		return ""
+	}
+	s.ledger("check", llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, nil)
+
+	answers := make([]CheckAnswer, len(checks))
+	var flagged []string
+	for i, c := range checks {
+		th := c.Threshold
+		if th == 0 {
+			th = defaultThreshold
+		}
+		p, ok := probs[c.Name]
+		answers[i] = CheckAnswer{Name: c.Name, P: p, Threshold: th, Flagged: ok && p >= th}
+		if answers[i].Flagged {
+			flagged = append(flagged, fmt.Sprintf("- %s (p=%.2f): %s", c.Name, p, c.Ask))
+		}
+	}
+	if ev.Checks != nil {
+		ev.Checks(answers)
+	}
+	if len(flagged) == 0 {
+		return ""
+	}
+	return "[harness] Before this prompt ends, cheap automatic checks on your final reply flagged:\n" +
+		strings.Join(flagged, "\n") +
+		"\nThese checks are a small decision model reading your reply and the commands you ran, and they can be wrong. " +
+		"Either fix the problem, or say briefly why the check is wrong and finish. You will not be checked again this prompt."
+}
+
+// Evidence limits keep the decision model's input small and its cost
+// negligible; the most recent commands matter most.
+const (
+	maxCommands   = 40
+	maxCommandLen = 300
+	maxGitLen     = 3000
+	maxReplyLen   = 8000
+)
+
+// evidence is what the decision model reads: the final reply, the commands
+// of this prompt with their exit codes, and the state of the git work tree.
+func (s *Session) evidence(reply string, cmds []ran) string {
+	var b strings.Builder
+	b.WriteString("A coding agent was given a task and has just sent its final reply.\n\nFinal reply:\n")
+	b.WriteString(cut(strings.TrimSpace(reply), maxReplyLen))
+	b.WriteString("\n\nCommands it ran while working on this task, most recent last:\n")
+	if len(cmds) == 0 {
+		b.WriteString("(none)\n")
+	}
+	if len(cmds) > maxCommands {
+		fmt.Fprintf(&b, "(%d earlier commands left out)\n", len(cmds)-maxCommands)
+		cmds = cmds[len(cmds)-maxCommands:]
+	}
+	for _, c := range cmds {
+		fmt.Fprintf(&b, "$ %s\n[exit code: %d]\n", cut(strings.TrimSpace(c.command), maxCommandLen), c.exit)
+	}
+	if git := gitState(s.Meta.Cwd); git != "" {
+		b.WriteString("\n")
+		b.WriteString(git)
+	}
+	return b.String()
+}
+
+func gitState(dir string) string {
+	run := func(args ...string) (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err == nil
+	}
+	if _, ok := run("rev-parse", "--is-inside-work-tree"); !ok {
+		return ""
+	}
+	status, _ := run("status", "--short")
+	stat, _ := run("diff", "--stat")
+	if status == "" {
+		status = "(clean)"
+	}
+	if stat == "" {
+		stat = "(no unstaged changes)"
+	}
+	return "git status --short:\n" + cut(status, maxGitLen) + "\n\ngit diff --stat:\n" + cut(stat, maxGitLen) + "\n"
+}
+
+// cut shortens s to about n bytes, keeping both ends.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n/2], "") + " … " + strings.ToValidUTF8(s[len(s)-n/2:], "")
+}
+
+// ledger records a framework call to the decision model in ledger.jsonl, so
+// the status line counts its cost. A failed call is recorded with its error.
+func (s *Session) ledger(kind string, u llm.Usage, cost float64, callErr error) {
+	entry := map[string]any{"time": time.Now().UTC(), "kind": kind, "model": s.cfg.Decision.Model, "usage": u, "cost": cost}
+	if callErr != nil {
+		entry["error"] = callErr.Error()
+	}
+	b, _ := json.Marshal(entry)
+	f, err := os.OpenFile(filepath.Join(s.Dir, "ledger.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "studio-agent: %s: %s\n", kind, b)
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(b, '\n'))
+}

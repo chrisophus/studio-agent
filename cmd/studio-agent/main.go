@@ -95,7 +95,7 @@ func taskText(args []string) (string, error) {
 func cmdRun(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	dir := fs.String("C", ".", "the directory to work in")
-	tier := fs.String("tier", "", "the tier that runs the loop (default: the config's main tier)")
+	tier := fs.String("tier", "", "the tier that runs the loop (default: the config's main tier); auto lets the decision model pick medium or strong")
 	resume := fs.String("resume", "", "continue the session in this directory")
 	asJSON := fs.Bool("json", false, "print events as JSON lines instead of text")
 	quiet := fs.Bool("quiet", false, "print only the final reply")
@@ -162,6 +162,10 @@ func printer(asJSON, quiet bool) agent.Events {
 				emit(map[string]any{"type": "tool_end", "id": id, "output": out, "exit": exit, "seconds": took.Seconds()})
 			},
 			Step: func(f string) { emit(map[string]any{"type": "step", "footer": f}) },
+			Checks: func(a []agent.CheckAnswer) {
+				emit(map[string]any{"type": "checks", "answers": a})
+			},
+			Tier: func(c agent.TierChoice) { emit(map[string]any{"type": "tier", "choice": c}) },
 		}
 	}
 	return agent.Events{
@@ -175,7 +179,9 @@ func printer(asJSON, quiet bool) agent.Events {
 			}
 			fmt.Fprintln(os.Stderr, out)
 		},
-		Step: func(f string) { fmt.Fprintln(os.Stderr, f) },
+		Step:   func(f string) { fmt.Fprintln(os.Stderr, f) },
+		Checks: func(a []agent.CheckAnswer) { fmt.Fprintln(os.Stderr, agent.ChecksLine(a)) },
+		Tier:   func(c agent.TierChoice) { fmt.Fprintln(os.Stderr, c) },
 	}
 }
 

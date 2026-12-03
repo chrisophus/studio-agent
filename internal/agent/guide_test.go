@@ -1,0 +1,292 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// guidedConfig is a config with strong and medium fake models and a fake
+// decision model.
+func guidedConfig(t *testing.T, strong, medium *fakellm.Model, d *fakellm.Decisions) *config.Config {
+	t.Helper()
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: strong.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	if medium != nil {
+		cfg.Tiers["medium"] = llm.Model{API: "anthropic", BaseURL: medium.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"}
+	}
+	if d != nil {
+		cfg.Decision = &config.Decision{API: "decisions", URL: d.URL(), KeyEnv: "TEST_KEY", Model: "decision-3.0", PerM: 100}
+	}
+	return cfg
+}
+
+func ledgerLines(t *testing.T, s *Session) []map[string]any {
+	t.Helper()
+	f, err := os.Open(filepath.Join(s.Dir, "ledger.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []map[string]any
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo hi", "exit 2"}},
+		fakellm.Step{Text: "All tests pass."},
+		fakellm.Step{Text: "There are no tests here; the check is wrong."},
+	)
+	d := fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 0.93, "asks_user": 0.1})
+	s, err := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][]CheckAnswer
+	res, err := s.Prompt(context.Background(), "fix it", nil, Events{Checks: func(a []CheckAnswer) { got = append(got, a) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "There are no tests here; the check is wrong." || f.Requests() != 3 {
+		t.Fatalf("result %+v after %d requests", res, f.Requests())
+	}
+	// The second finish ends the prompt without asking again.
+	inputs, names := d.Calls()
+	if len(inputs) != 1 || len(names[0]) != len(DefaultChecks) {
+		t.Fatalf("decision calls: %v", names)
+	}
+	for _, want := range []string{"All tests pass.", "$ echo hi\n[exit code: 0]\n$ exit 2\n[exit code: 2]"} {
+		if !strings.Contains(inputs[0], want) {
+			t.Errorf("evidence lacks %q:\n%s", want, inputs[0])
+		}
+	}
+	if len(got) != 1 || !got[0][0].Flagged || got[0][0].P != 0.93 || got[0][1].Flagged || got[0][2].Flagged {
+		t.Errorf("checks reported: %+v", got)
+	}
+	msgs := f.Messages(2)
+	last := msgs[len(msgs)-1]
+	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "say briefly why the check is wrong"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("note lacks %q: %s", want, last)
+		}
+	}
+	if strings.Contains(last, "asks_user") {
+		t.Errorf("note names an unflagged check: %s", last)
+	}
+	// 1000 tokens at $100 per million is $0.10, and the meter counts it.
+	l := ledgerLines(t, s)
+	if len(l) != 1 || l[0]["kind"] != "check" || l[0]["cost"] != 0.1 {
+		t.Errorf("ledger: %v", l)
+	}
+	if s.Cost()-s.Meta.Cost < 0.099 {
+		t.Errorf("cost %.4f leaves out the checks", s.Cost())
+	}
+}
+
+func TestCleanFinishEnds(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "Done."}, fakellm.Step{Text: "Again."})
+	d := fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 0.2})
+	s, _ := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	called := 0
+	for i := 0; i < 2; i++ {
+		if _, err := s.Prompt(context.Background(), "go", nil, Events{Checks: func([]CheckAnswer) { called++ }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each prompt gets its own checks.
+	if f.Requests() != 2 || called != 2 {
+		t.Errorf("%d requests, checks reported %d times", f.Requests(), called)
+	}
+}
+
+func TestDecisionErrorNeverBlocksFinishing(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "Done."})
+	d := fakellm.NewDecisions(t, nil)
+	d.Fail(400)
+	s, _ := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	res, err := s.Prompt(context.Background(), "go", nil, Events{Checks: func([]CheckAnswer) { t.Error("checks reported after an error") }})
+	if err != nil || res.Text != "Done." {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	l := ledgerLines(t, s)
+	if len(l) != 1 || !strings.Contains(l[0]["error"].(string), "400") {
+		t.Errorf("ledger: %v", l)
+	}
+}
+
+func TestConfiguredChecksReplaceTheDefaults(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "Done."}, fakellm.Step{Text: "Fixed."})
+	d := fakellm.NewDecisions(t, map[string]float64{"mine": 0.5})
+	cfg := guidedConfig(t, f, nil, d)
+	cfg.Decision.Checks = []config.Check{{Name: "mine", Ask: "Is it mine?", Threshold: 0.5}}
+	s, _ := New(cfg, Options{Cwd: t.TempDir()})
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, names := d.Calls(); len(names) != 1 || strings.Join(names[0], ",") != "mine" || f.Requests() != 2 {
+		t.Errorf("asked %v, %d requests", names, f.Requests())
+	}
+
+	// An empty list turns the checks off.
+	f = fakellm.New(t, fakellm.Step{Text: "Done."})
+	d = fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 1})
+	cfg = guidedConfig(t, f, nil, d)
+	cfg.Decision.Checks = []config.Check{}
+	s, _ = New(cfg, Options{Cwd: t.TempDir()})
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if inputs, _ := d.Calls(); len(inputs) != 0 || f.Requests() != 1 {
+		t.Errorf("%d decision calls with checks off", len(inputs))
+	}
+}
+
+func TestEvidenceShowsGitAndCutsLongCommands(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	f := fakellm.New(t)
+	d := fakellm.NewDecisions(t, nil)
+	s, _ := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	if out, err := exec.Command("git", "init", "-q", s.Meta.Cwd).CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	_ = os.WriteFile(filepath.Join(s.Meta.Cwd, "new.txt"), []byte("x"), 0o600)
+	long := "echo " + strings.Repeat("a", 2000)
+	var cmds []ran
+	for i := 0; i < maxCommands+5; i++ {
+		cmds = append(cmds, ran{long, 1})
+	}
+	ev := s.evidence("Done.", cmds)
+	for _, want := range []string{"git status --short:\n?? new.txt", "git diff --stat:", "(5 earlier commands left out)", " … "} {
+		if !strings.Contains(ev, want) {
+			t.Errorf("evidence lacks %q", want)
+		}
+	}
+	if len(ev) > maxCommands*(maxCommandLen+40)+1000 {
+		t.Errorf("evidence is %d bytes", len(ev))
+	}
+	// Outside a repository there is no git section.
+	s.Meta.Cwd = t.TempDir()
+	if ev := s.evidence("Done.", nil); strings.Contains(ev, "git status") || !strings.Contains(ev, "(none)") {
+		t.Errorf("evidence:\n%s", ev)
+	}
+}
+
+func TestAutoTierPicksMediumForASmallTask(t *testing.T) {
+	strong := fakellm.New(t)
+	medium := fakellm.New(t, fakellm.Step{Text: "Done."}, fakellm.Step{Text: "Again."})
+	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.85})
+	cfg := guidedConfig(t, strong, medium, d)
+	cfg.Decision.Checks = []config.Check{}
+	s, err := New(cfg, Options{Cwd: t.TempDir(), Tier: "auto", Instructions: "HOST RULES"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Until the first prompt the tier is open, and a reloaded session keeps it so.
+	if s.Meta.Tier != "auto" || s.Meta.System != "" {
+		t.Fatalf("meta before the first prompt: %+v", s.Meta)
+	}
+	s, err = Load(cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var choices []TierChoice
+	ev := Events{Tier: func(c TierChoice) { choices = append(choices, c) }}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Prompt(context.Background(), "rename a variable", nil, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if medium.Requests() != 2 || strong.Requests() != 0 {
+		t.Errorf("medium got %d requests, strong %d", medium.Requests(), strong.Requests())
+	}
+	if len(choices) != 1 || choices[0].Tier != "medium" || choices[0].P != 0.85 || choices[0].Threshold != 0.8 {
+		t.Errorf("choices: %+v", choices)
+	}
+	if inputs, _ := d.Calls(); len(inputs) != 1 || inputs[0] != "rename a variable" {
+		t.Errorf("decision inputs: %q", inputs)
+	}
+	// The system prompt was written once, for the chosen tier, and kept.
+	if sys := medium.System(0); !strings.HasSuffix(sys, "HOST RULES") || sys != medium.System(1) {
+		t.Errorf("system prompts differ or lack instructions: %q", sys)
+	}
+	again, err := Load(cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Meta.Tier != "medium" || again.Meta.TierChoice == nil || again.Meta.Setup != nil || again.Meta.System != medium.System(0) {
+		t.Errorf("meta after the choice: %+v", again.Meta)
+	}
+	if l := ledgerLines(t, s); len(l) != 1 || l[0]["kind"] != "tier" {
+		t.Errorf("ledger: %v", l)
+	}
+}
+
+func TestAutoTierPicksStrongWhenUnsure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		p         float64
+		threshold float64
+		fail      bool
+	}{
+		"below the default": {p: 0.79},
+		"below a set one":   {p: 0.85, threshold: 0.9},
+		"decision error":    {p: 1, fail: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			strong := fakellm.New(t, fakellm.Step{Text: "Done."})
+			medium := fakellm.New(t)
+			d := fakellm.NewDecisions(t, map[string]float64{"small_task": tc.p})
+			if tc.fail {
+				d.Fail(400)
+			}
+			cfg := guidedConfig(t, strong, medium, d)
+			cfg.Decision.Checks = []config.Check{}
+			cfg.Decision.AutoThreshold = tc.threshold
+			s, _ := New(cfg, Options{Cwd: t.TempDir(), Tier: "auto"})
+			var choice TierChoice
+			if _, err := s.Prompt(context.Background(), "redesign the storage layer", nil, Events{Tier: func(c TierChoice) { choice = c }}); err != nil {
+				t.Fatal(err)
+			}
+			if strong.Requests() != 1 || s.Meta.Tier != "strong" || choice.Tier != "strong" || (choice.Error != "") != tc.fail {
+				t.Errorf("strong got %d requests, choice %+v", strong.Requests(), choice)
+			}
+		})
+	}
+}
+
+func TestAutoTierWithoutDecisionModelIsTheMainTier(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "Done."})
+	s, err := New(guidedConfig(t, f, nil, nil), Options{Cwd: t.TempDir(), Tier: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.Tier != "strong" || s.Meta.System == "" {
+		t.Errorf("meta: %+v", s.Meta)
+	}
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{Tier: func(TierChoice) { t.Error("tier reported") }}); err != nil {
+		t.Fatal(err)
+	}
+}
