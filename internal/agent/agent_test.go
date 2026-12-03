@@ -350,3 +350,65 @@ func TestWithoutFooter(t *testing.T) {
 		}
 	}
 }
+
+// standIn makes the agent believe its binary sits alone in a new directory,
+// which it returns.
+func standIn(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "studio-agent")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := executable
+	executable = func() (string, error) { return exe, nil }
+	t.Cleanup(func() { executable = old })
+	return dir
+}
+
+// testTool is a tool no host has installed. Tests add it to knownTools so
+// that what they see does not depend on the host: commands run in a login
+// shell, whose profile may put the host's own redline or gh first on PATH.
+const testTool = "zz-studio-agent-test-tool"
+
+func addTestTool(t *testing.T) {
+	t.Helper()
+	old := knownTools
+	knownTools = append(knownTools[:len(knownTools):len(knownTools)], struct{ name, what string }{testTool, "a test tool"})
+	t.Cleanup(func() { knownTools = old })
+}
+
+func TestToolsBesideTheBinaryAreListedAndRun(t *testing.T) {
+	bin := standIn(t)
+	addTestTool(t)
+	path := os.Getenv("PATH")
+	if err := os.WriteFile(filepath.Join(bin, testTool), []byte("#!/bin/sh\necho test tool ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{testTool}},
+		fakellm.Step{Text: "Done."},
+	)
+	s := newSession(t, f)
+	if !strings.Contains(s.Meta.System, "\n- "+testTool+": ") {
+		t.Errorf("system prompt does not list %s:\n%s", testTool, s.Meta.System)
+	}
+	if _, err := s.Prompt(context.Background(), "run the test tool", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := f.Messages(1); !strings.Contains(msgs[len(msgs)-1], `test tool ran\n[exit code: 0]`) {
+		t.Errorf("the command could not run %s: %s", testTool, msgs[len(msgs)-1])
+	}
+	if got := os.Getenv("PATH"); got != path {
+		t.Errorf("the agent's own PATH changed to %q", got)
+	}
+}
+
+func TestNoToolsInstalledListsNone(t *testing.T) {
+	standIn(t)
+	addTestTool(t)
+	s := newSession(t, fakellm.New(t))
+	if strings.Contains(s.Meta.System, "\n- "+testTool+": ") {
+		t.Errorf("system prompt lists %s:\n%s", testTool, s.Meta.System)
+	}
+}

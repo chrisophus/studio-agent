@@ -374,6 +374,25 @@ func (s *Session) footer() string {
 		s.Cost(), float64(s.Meta.ActiveMS)/60000)
 }
 
+// executable finds the agent's own binary. Tests replace it with a stand-in.
+var executable = os.Executable
+
+// commandPath is the PATH the model's commands get: the directory of the
+// agent's own binary first, so they can run it and whatever is installed
+// beside it, then the agent's PATH. The system prompt looks tools up on it
+// too. The agent's own environment is left as it is.
+func commandPath() string {
+	path := os.Getenv("PATH")
+	exe, err := executable()
+	if err != nil {
+		return path
+	}
+	if path == "" {
+		return filepath.Dir(exe)
+	}
+	return filepath.Dir(exe) + string(os.PathListSeparator) + path
+}
+
 // env is the environment of the commands the model runs: the agent's own,
 // without any model key, with this binary first on PATH and the session's
 // directory and helper socket named.
@@ -389,12 +408,11 @@ func (s *Session) env() []string {
 			continue
 		}
 		if name == "PATH" {
-			if exe, err := os.Executable(); err == nil {
-				kv = "PATH=" + filepath.Dir(exe) + string(os.PathListSeparator) + kv[5:]
-			}
+			continue
 		}
 		env = append(env, kv)
 	}
+	env = append(env, "PATH="+commandPath())
 	env = append(env, SessionEnv+"="+s.Dir)
 	if s.socket != "" {
 		env = append(env, SocketEnv+"="+s.socket)
