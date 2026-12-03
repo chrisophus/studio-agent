@@ -173,7 +173,9 @@ response's), `costUSD`, `promptCostUSD`, `turns` and `contextTokens`. `run
 session, `prompt_cost` and `prompt_usage` for this prompt, and on failure
 `stop` `"error"` and `error`. `session/new` accepts `_meta.tier` to choose
 which tier runs the loop, or `"auto"` (see "Guidance"). The agent never asks
-for permission.
+for permission (`session/request_permission` is never sent), and says so:
+`initialize`'s response has `_meta.requestsPermission: false`, so a driver can
+tell "never asks" from "has not asked yet".
 
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`

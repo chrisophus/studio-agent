@@ -64,6 +64,9 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 				Fork:         &acp.SessionForkCapabilities{},
 			},
 		},
+		// The agent runs every command without asking, so a driver need not
+		// wait for session/request_permission.
+		Meta: meta(map[string]any{"requestsPermission": false}),
 	}, nil
 }
 

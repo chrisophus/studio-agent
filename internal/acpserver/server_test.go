@@ -350,3 +350,21 @@ func TestLoadReplaysResumeDoesNot(t *testing.T) {
 		t.Errorf("resume sent %d updates", len(rec3.updates))
 	}
 }
+
+// initialize says the agent never asks for permission, so a driver can tell
+// that from a request that has not come yet.
+func TestInitializeSaysNoPermissionRequests(t *testing.T) {
+	toAgentR, toAgentW := io.Pipe()
+	toClientR, toClientW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientW.Close() })
+	go func() { _ = Serve(ctx, &config.Config{}, toAgentR, toClientW) }()
+	conn := acp.NewClientSideConnection(&recorder{}, toAgentW, toClientR)
+	resp, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(resp.Meta["requestsPermission"]); got != "false" {
+		t.Errorf("_meta.requestsPermission = %q, want false", got)
+	}
+}
