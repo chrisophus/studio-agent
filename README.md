@@ -193,6 +193,12 @@ studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, ====
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+A failed streamed try is retried; its text and reasoning are held back for up to
+2 seconds, or until it has delivered its first complete content block, so a try
+that fails early shows nothing. When a try fails after its output was released,
+`run -json` prints an event of type `retry` with `discarded_chars`, and the ACP
+server sends a thought chunk saying the reply so far was discarded and is being
+sent again.
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the

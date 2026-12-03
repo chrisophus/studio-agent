@@ -24,8 +24,12 @@ import (
 // Events reports a turn's progress to whoever is driving the agent. Any field
 // may be nil.
 type Events struct {
-	Text      func(delta string)
-	Thought   func(delta string)
+	Text    func(delta string)
+	Thought func(delta string)
+	// Discard is called when a failed model call had already shown chars
+	// characters of text and reasoning: the reply so far was discarded and is
+	// being sent again.
+	Discard   func(chars int)
 	ToolStart func(id, command string, timeoutS int)
 	ToolEnd   func(id, output string, exit int, took time.Duration)
 	// Step is called after each model reply's tool calls, with the status line.
@@ -554,7 +558,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	strippedAll := false
 	for {
 		call := &modelCall{start: time.Now()}
-		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought))
+		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
 		took := time.Since(call.start)
 		modelTime += took
 		tick()

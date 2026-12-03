@@ -193,6 +193,7 @@ func printer(asJSON, quiet bool) agent.Events {
 		return agent.Events{
 			Text:    func(d string) { emit(map[string]any{"type": "text", "delta": d}) },
 			Thought: func(d string) { emit(map[string]any{"type": "thought", "delta": d}) },
+			Discard: func(n int) { emit(map[string]any{"type": "retry", "discarded_chars": n}) },
 			ToolStart: func(id, cmd string, t int) {
 				emit(map[string]any{"type": "tool_start", "id": id, "command": cmd, "timeout_s": t})
 			},

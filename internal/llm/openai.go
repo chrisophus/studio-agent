@@ -79,13 +79,13 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	var reply *Reply
-	err := post(ctx, c.m, url+"/chat/completions", body, ev, func(resp *http.Response) error {
+	err := post(ctx, c.m, url+"/chat/completions", body, ev, func(resp *http.Response, gev Events) error {
 		var r *chatReply
 		var err error
 		// A server that ignores stream answers with the whole reply.
 		whole := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
 		if stream && !whole {
-			r, err = readOpenAIStream(resp.Body, ev)
+			r, err = readOpenAIStream(resp.Body, gev)
 		} else {
 			r, err = readOpenAIReply(resp.Body)
 		}
@@ -252,6 +252,9 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 					}
 				}
 				refusal.WriteString(d.Refusal)
+				if len(d.ToolCalls) > 0 && ev.blockDone != nil {
+					ev.blockDone() // the text before a tool call is complete
+				}
 				for _, tc := range d.ToolCalls {
 					if tc.Index < 0 || tc.Index > 1000 {
 						return nil, fmt.Errorf("the model's reply had a tool call with index %d", tc.Index)
@@ -275,6 +278,9 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 				}
 				if ch.FinishReason != nil && *ch.FinishReason != "" {
 					out.FinishReason = *ch.FinishReason
+					if ev.blockDone != nil {
+						ev.blockDone()
+					}
 				}
 			}
 		}

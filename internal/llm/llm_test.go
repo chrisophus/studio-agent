@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -370,5 +371,130 @@ func TestAnthropicEndpoint(t *testing.T) {
 		if got := anthropicEndpoint(base); got != want {
 			t.Errorf("anthropicEndpoint(%q) = %q, want %q", base, got, want)
 		}
+	}
+}
+
+func anthropicDelta(text string) string {
+	return "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + text + "\"}}\n\n"
+}
+
+const (
+	anthropicStart = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+	anthropicStop = "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+)
+
+// streamCase runs Send against a server whose first try is dead and whose
+// second is good, for both wire formats.
+func holdClients(t *testing.T, first, second func(w http.ResponseWriter), api string) Client {
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		if n == 1 {
+			first(w)
+		} else {
+			second(w)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("K", "secret")
+	c, _ := New(Model{API: api, BaseURL: srv.URL, KeyEnv: "K", Model: "m"})
+	return c
+}
+
+func TestRetriedStreamShowsTextOnce(t *testing.T) {
+	Retries, RetryBase = 3, time.Millisecond
+	oldHold := Hold
+	defer func() { Hold = oldHold }()
+
+	type wire struct {
+		api          string
+		dead, held   func(w http.ResponseWriter)
+		afterRelease func(w http.ResponseWriter)
+		good         func(w http.ResponseWriter)
+	}
+	wires := map[string]wire{
+		"anthropic": {
+			api:  "anthropic",
+			dead: func(w http.ResponseWriter) { _, _ = io.WriteString(w, anthropicStart+anthropicDelta("Hel")) },
+			afterRelease: func(w http.ResponseWriter) {
+				_, _ = io.WriteString(w, anthropicStart+anthropicDelta("Hel")+"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			},
+			good: func(w http.ResponseWriter) {
+				_, _ = io.WriteString(w, anthropicStart+anthropicDelta("Hello")+anthropicStop)
+			},
+		},
+		"openai": {
+			api:  "openai",
+			dead: func(w http.ResponseWriter) { sse(w, `{"choices":[{"delta":{"content":"Hel"}}]}`) },
+			afterRelease: func(w http.ResponseWriter) {
+				sse(w, `{"choices":[{"delta":{"content":"Hel"}}]}`, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"bash","arguments":"{"}}]}}]}`)
+			},
+			good: func(w http.ResponseWriter) {
+				sse(w, `{"choices":[{"delta":{"content":"Hello"}}]}`, `{"choices":[{"delta":{},"finish_reason":"stop"}]}`, "[DONE]")
+			},
+		},
+	}
+	for name, wr := range wires {
+		t.Run(name+"/dies in the hold", func(t *testing.T) {
+			Hold = time.Minute
+			c := holdClients(t, wr.dead, wr.good, wr.api)
+			var log []string
+			reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{
+				Text:    func(d string) { log = append(log, "text:"+d) },
+				Discard: func(n int) { log = append(log, "discard") },
+			})
+			if err != nil || reply.Text != "Hello" {
+				t.Fatalf("reply %+v err %v", reply, err)
+			}
+			if strings.Join(log, ",") != "text:Hello" {
+				t.Errorf("log = %v", log)
+			}
+		})
+		t.Run(name+"/dies after release", func(t *testing.T) {
+			Hold = time.Minute
+			c := holdClients(t, wr.afterRelease, wr.good, wr.api)
+			var log []string
+			reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{
+				Text:    func(d string) { log = append(log, "text:"+d) },
+				Discard: func(n int) { log = append(log, fmt.Sprintf("discard:%d", n)) },
+			})
+			if err != nil || reply.Text != "Hello" {
+				t.Fatalf("reply %+v err %v", reply, err)
+			}
+			if strings.Join(log, ",") != "text:Hel,discard:3,text:Hello" {
+				t.Errorf("log = %v", log)
+			}
+		})
+		t.Run(name+"/dies after the hold time", func(t *testing.T) {
+			Hold = 20 * time.Millisecond
+			c := holdClients(t, func(w http.ResponseWriter) {
+				wr.dead(w)
+				w.(http.Flusher).Flush()
+				time.Sleep(200 * time.Millisecond)
+			}, wr.good, wr.api)
+			var log []string
+			_, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{
+				Text:    func(d string) { log = append(log, "text:"+d) },
+				Discard: func(n int) { log = append(log, fmt.Sprintf("discard:%d", n)) },
+			})
+			if err != nil || strings.Join(log, ",") != "text:Hel,discard:3,text:Hello" {
+				t.Errorf("log = %v err %v", log, err)
+			}
+		})
+		t.Run(name+"/uninterrupted", func(t *testing.T) {
+			Hold = time.Minute
+			c := holdClients(t, wr.good, wr.good, wr.api)
+			start := time.Now()
+			var got string
+			_, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{
+				Text: func(d string) { got += d },
+			})
+			if err != nil || got != "Hello" || time.Since(start) > 5*time.Second {
+				t.Errorf("got %q err %v after %v", got, err, time.Since(start))
+			}
+		})
 	}
 }

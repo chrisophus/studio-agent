@@ -397,6 +397,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	res, err := sess.Prompt(ctx, text, images, agent.Events{
 		Text:    func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought: func(d string) { send(acp.UpdateAgentThoughtText(d)) },
+		Discard: func(n int) {
+			send(acp.UpdateAgentThoughtText(fmt.Sprintf("The reply so far (%d characters) was discarded and is being sent again.\n", n)))
+		},
 		ToolStart: func(id, command string, timeoutS int) {
 			send(acp.StartToolCall(acp.ToolCallId(id), title(command),
 				acp.WithStartKind(acp.ToolKindExecute),
