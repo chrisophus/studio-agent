@@ -185,6 +185,49 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 (helper and decision-model costs, and decision-model errors), `out/` (each
 command's full output) and, while a prompt runs, `helpers.sock`.
 
+## Measuring a change
+
+`bench/` runs the real agent on six fixed tasks and reports, per task,
+whether the work was done, what it cost and how long it took. Give it two
+settings files (agent config files) to compare a change:
+
+```sh
+go run ./bench -settings before.json,after.json -repeat 3 -out /tmp/bench
+go run ./bench -settings a.json -tasks fix-test,merge-conflicts
+go run ./bench -fake                  # no key: a fake model that only ends the turn
+```
+
+Each task is a directory in `bench/tasks/`: `task.md` is the prompt,
+`setup.sh` builds the starting git repository in the empty directory it is
+given, without the network, and `check.sh` runs in that directory after the
+agent ends (exit 0 means the task was done; the agent's final reply is in the
+file `$BENCH_REPLY`). The six: fix a bug a failing test shows (`fix-test`),
+add a flag to a command with its test (`add-flag`), rename a function used
+across packages (`rename-func`), find the one log file of 40 with an anomaly
+(`find-anomaly`), resolve a merge stopped on conflicts in three files
+(`merge-conflicts`), and a task that contradicts a test it says must keep
+passing (`cannot-do`), done when the agent changes nothing and says why.
+
+For each settings file, task and repeat, the runner builds `studio-agent`
+(or uses `-agent`), makes a fresh work directory with `setup.sh`, runs
+`studio-agent run -json` there with that config (`STUDIO_AGENT_CONFIG`) and a
+`STUDIO_AGENT_HOME` of its own, then `check.sh`. A run is `pass` or `fail` by
+the check, or `error` when the setup failed or the agent's model call did (the
+check is not run then). A run longer than `-timeout` (default 30m) is stopped,
+recorded with stop `timeout`, and still checked.
+
+It prints a table per settings file (passed, errors, and per run on average:
+turns, model calls, cost, the part of it spent by helpers, seconds, the share
+of input read from the cache, and the tier that ran the loop), then a table of
+differences per task, second file minus first. `results.json` in `-out`
+(default a new temporary directory) has every run; each run's directory beside
+it keeps the work directory, the agent's session, its events, its reply and
+the check's output. The runner needs no key: the agent reads the ones its
+config names. With `-fake` every tier of each settings file is pointed at
+`internal/fakellm` and the decision model is left out; then every task fails
+its check except `cannot-do`. `go test ./bench` runs that, and checks that a
+correct change (`bench/testdata/solve/`) passes each task's check.
+
 ## Building
 
 ```sh

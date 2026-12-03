@@ -27,18 +27,40 @@ type Step struct {
 type Model struct {
 	mu sync.Mutex
 	// script is consumed one step per request.
-	script   []Step
+	script []Step
+	// then answers every request once the script has run out; nil means
+	// an error.
+	then     *Step
 	requests []map[string]json.RawMessage
 	srv      *httptest.Server
 }
 
 // New starts a fake model that replies with script, one step per request.
 func New(t *testing.T, script ...Step) *Model {
-	f := &Model{script: script}
-	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(f.srv.Close)
+	f := Start(script...)
+	t.Cleanup(f.Close)
 	return f
 }
+
+// Start starts a fake model outside a test, for a program that runs the
+// agent without a key (the benchmark's -fake). Close stops it.
+func Start(script ...Step) *Model {
+	f := &Model{script: script}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	return f
+}
+
+// Then makes the model answer every request after the script with st,
+// instead of failing.
+func (f *Model) Then(st Step) *Model {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.then = &st
+	return f
+}
+
+// Close stops the fake model.
+func (f *Model) Close() { f.srv.Close() }
 
 func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
@@ -47,13 +69,18 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	n := len(f.requests)
-	if len(f.script) == 0 {
+	var st Step
+	switch {
+	case len(f.script) > 0:
+		st = f.script[0]
+		f.script = f.script[1:]
+	case f.then != nil:
+		st = *f.then
+	default:
 		f.mu.Unlock()
 		http.Error(w, `{"error":"script ran out"}`, 500)
 		return
 	}
-	st := f.script[0]
-	f.script = f.script[1:]
 	f.mu.Unlock()
 	if st.Status != 0 {
 		w.WriteHeader(st.Status)

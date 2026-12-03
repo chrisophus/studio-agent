@@ -97,7 +97,7 @@ the agent, and what is still the studio's to build:
 | Server-first agent with a typed protocol | ACP. |
 | Multiplayer: several people prompt one session | The studio's. A prompt can carry its author in `_meta`. |
 | Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
-| Measure by merged pull requests | The agent reports cost and turns per session, so the studio can report dollars per merged pull request per tier. |
+| Measure by merged pull requests | The agent reports cost and turns per session, so the studio can report dollars per merged pull request per tier. Before that, `bench/` runs six fixed tasks under two settings files and compares passes, cost, time and cache use (README, "Measuring a change"). |
 
 ## Not built yet
 
