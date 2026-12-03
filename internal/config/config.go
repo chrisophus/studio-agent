@@ -61,7 +61,14 @@ type Config struct {
 	Instructions string `json:"instructions,omitempty"`
 	// DefaultTimeoutS is the bash timeout when the model gives none.
 	DefaultTimeoutS int `json:"default_timeout_s,omitempty"`
+	// MaxParallel is how many bash calls of one model reply run at once.
+	// Default: 8; 1 runs them one after another.
+	MaxParallel int `json:"max_parallel,omitempty"`
 }
+
+// DefaultMaxParallel is how many bash calls of one reply run at once when
+// the config does not say.
+const DefaultMaxParallel = 8
 
 // Path is where the settings file is looked for.
 func Path() string {
@@ -124,6 +131,9 @@ func Load() (*Config, error) {
 	}
 	if c.DefaultTimeoutS == 0 {
 		c.DefaultTimeoutS = 120
+	}
+	if c.MaxParallel < 1 {
+		c.MaxParallel = DefaultMaxParallel
 	}
 	return c, nil
 }

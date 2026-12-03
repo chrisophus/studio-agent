@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,16 +65,19 @@ func TestCommandsGetNoKeysAndHelpersStillWork(t *testing.T) {
 	t.Setenv("TEST_KEY", "secret-model-key")
 	t.Setenv("DECISION_KEY", "secret-decision-key")
 	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
-	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, Tiers: map[string]llm.Model{
+	// One call at a time: the fake model's script expects ask's request
+	// before the sub-agent's.
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{
 		"strong": m, "medium": m, "cheap": m},
 		Decision: &config.Decision{URL: "http://127.0.0.1:1", KeyEnv: "DECISION_KEY", Model: "d", Checks: []config.Check{}}}
 	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var mu sync.Mutex
 	var outputs []string
 	res, err := s.Prompt(context.Background(), "go", nil, agent.Events{
-		ToolEnd: func(_, out string, _ int, _ time.Duration) { outputs = append(outputs, out) },
+		ToolEnd: func(_, out string, _ int, _ time.Duration) { mu.Lock(); outputs = append(outputs, out); mu.Unlock() },
 	})
 	if err != nil {
 		t.Fatal(err)

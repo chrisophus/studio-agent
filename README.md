@@ -17,6 +17,9 @@ runs the loop, and the cheaper models are commands it can call.
 - **One tool.** `bash(command, timeout_s?)`, run with `bash -lc` in the working
   directory. The timeout defaults to 120 seconds and the model may set it up to
   24 hours. A timeout or a stop kills the command and everything it started.
+  The calls of one model reply run at the same time, at most 8 at once
+  (`max_parallel` in the config; `1` runs them one after another), and their
+  results go back in the order of the calls.
 - **Its own memory.** The conversation is kept in `transcript.json`, in the
   model API's own message format. The model may edit that file to drop or
   shorten anything, and its version is what gets sent next. There is no
@@ -180,7 +183,8 @@ prompt response carries this prompt's token usage, and `_meta` has `costUSD`
 (the session's running total, helpers included), `promptCostUSD` (this
 prompt's cost alone, with the helper and decision-model calls made during
 it), `turns`, `contextTokens`, and this prompt's own `modelSeconds` (waiting
-for the loop's model), `commandSeconds` (running commands), `cacheReadShare`
+for the loop's model), `commandSeconds` (running commands, wall time: calls
+of one reply that run at the same time count once), `cacheReadShare`
 (the share of its input tokens read from the cache), `tier` (the tier that
 ran it) and `checksFlagged` (the names of the finish checks it flagged, `[]`
 when none). A prompt that fails, say because the model
@@ -211,7 +215,7 @@ per event. Every line has `time` (UTC) and `type`:
 | --- | --- | --- |
 | `prompt` | a prompt starts and ends | `phase` (`start` or `end`); at the end `stop` (a stop reason, `cancelled` or `error`), `seconds`, `usage` and `cost` (this prompt's, helpers included), and `error` when it failed |
 | `model` | each request to the loop's model that got a reply or failed | `tier`, `model`, `turn`, `first_byte_s` (seconds to the first streamed byte), `seconds` (retries included), `usage` (`in` uncached, `cache_read`, `cache_write`, `out`), `cost`, `stop`, `tool_calls`, `retries`, and `error` when it failed |
-| `command` | each command run | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled` |
+| `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled` |
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after` and `first_changed` (the index of the first changed message) |
 | `tier` | an `auto` session picks its tier | `tier`, `p`, `threshold`, and `error` when the decision model failed |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |

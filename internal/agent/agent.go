@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -401,6 +402,86 @@ func (s *Session) env() []string {
 	return env
 }
 
+// notRun is the result of a call that a cancel stopped before it started.
+const notRun = "[stopped: the turn was cancelled before this command ran]"
+
+// runCalls runs the bash calls of one reply at the same time, at most
+// cfg.MaxParallel at once, and returns their outputs in call order. exits[i]
+// is nil for a call whose command never ran. ToolStart is called for every
+// call before any ToolEnd; ToolEnd is called from the goroutine that ran the
+// call, as it finishes.
+func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events) (outputs []string, exits []*int) {
+	outputs = make([]string, len(calls))
+	exits = make([]*int, len(calls))
+	limit := s.cfg.MaxParallel
+	if limit < 1 {
+		limit = config.DefaultMaxParallel
+	}
+	env := s.env()
+	var started []int
+	for i, call := range calls {
+		switch {
+		case call.Bad != "":
+			outputs[i] = "[harness] " + call.Bad
+		case ctx.Err() != nil:
+			outputs[i] = notRun
+		default:
+			if ev.ToolStart != nil {
+				ev.ToolStart(call.ID, call.Command, s.timeout(call))
+			}
+			started = append(started, i)
+		}
+	}
+	// limit workers take the calls in order, so with a limit of 1 they run
+	// one after another as written.
+	took := make([]time.Duration, len(calls))
+	runs := make([]bashRun, len(calls))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < min(limit, len(started)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				call := calls[i]
+				t0 := time.Now()
+				out, exit := notRun, -1
+				// A cancel while the call waited its turn means it never runs.
+				if ctx.Err() == nil {
+					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, s.timeout(call), env, log)
+					took[i] = time.Since(t0)
+					exits[i] = &exit
+				}
+				outputs[i] = out
+				if ev.ToolEnd != nil {
+					ev.ToolEnd(call.ID, out, exit, time.Since(t0))
+				}
+			}
+		}()
+	}
+	for _, i := range started {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	// The event log gets the commands in call order, from this goroutine.
+	for i, call := range calls {
+		if exits[i] != nil {
+			s.commandEvent(call.Command, took[i], *exits[i], runs[i])
+		}
+	}
+	return outputs, exits
+}
+
+// timeout is the call's timeout in seconds, or the config's default.
+func (s *Session) timeout(call llm.ToolCall) int {
+	if call.TimeoutS == 0 {
+		return s.cfg.DefaultTimeoutS
+	}
+	return call.TimeoutS
+}
+
 // Prompt gives the session a user message and runs the loop until the model
 // replies without calling a tool. A cancelled context stops it at once and
 // leaves the conversation in a state the next prompt can continue from.
@@ -528,40 +609,17 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}
 
-		outputs := make([]string, len(reply.Calls))
-		cancelled := false
+		// The calls run at the same time, so their time is the wall time of
+		// the whole batch.
+		t0 := time.Now()
+		outputs, exits := s.runCalls(ctx, reply.Calls, ev)
+		commandTime += time.Since(t0)
 		for i, call := range reply.Calls {
-			if call.Bad != "" {
-				outputs[i] = "[harness] " + call.Bad
-				continue
-			}
-			if cancelled || ctx.Err() != nil {
-				cancelled = true
-				outputs[i] = "[stopped: the turn was cancelled before this command ran]"
-				continue
-			}
-			timeout := call.TimeoutS
-			if timeout == 0 {
-				timeout = s.cfg.DefaultTimeoutS
-			}
-			if ev.ToolStart != nil {
-				ev.ToolStart(call.ID, call.Command, timeout)
-			}
-			t0 := time.Now()
-			log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-			out, exit, run := runBash(ctx, call.Command, s.Meta.Cwd, timeout, s.env(), log)
-			took := time.Since(t0)
-			commandTime += took
-			outputs[i] = out
-			cmds = append(cmds, ran{call.Command, exit})
-			s.commandEvent(call.Command, took, exit, run)
-			if ev.ToolEnd != nil {
-				ev.ToolEnd(call.ID, out, exit, took)
-			}
-			if ctx.Err() != nil {
-				cancelled = true
+			if exits[i] != nil {
+				cmds = append(cmds, ran{call.Command, *exits[i]})
 			}
 		}
+		cancelled := ctx.Err() != nil
 		tick()
 
 		note := ""

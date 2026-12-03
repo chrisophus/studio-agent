@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -159,9 +160,22 @@ func cmdRun(ctx context.Context, args []string) error {
 	return nil
 }
 
+// printMu keeps progress lines whole: the bash calls of one reply run at the
+// same time, so the printer's callbacks may be called from several goroutines.
+var printMu sync.Mutex
+
 func emit(v any) {
 	b, _ := json.Marshal(v)
+	printMu.Lock()
+	defer printMu.Unlock()
 	fmt.Println(string(b))
+}
+
+// show writes text to w while holding printMu.
+func show(w io.Writer, format string, a ...any) {
+	printMu.Lock()
+	defer printMu.Unlock()
+	fmt.Fprintf(w, format, a...)
 }
 
 func printer(asJSON, quiet bool) agent.Events {
@@ -186,19 +200,19 @@ func printer(asJSON, quiet bool) agent.Events {
 		}
 	}
 	return agent.Events{
-		Text: func(d string) { fmt.Print(d) },
+		Text: func(d string) { show(os.Stdout, "%s", d) },
 		ToolStart: func(_, cmd string, t int) {
-			fmt.Fprintf(os.Stderr, "\n$ %s\n", cmd)
+			show(os.Stderr, "\n$ %s\n", cmd)
 		},
 		ToolEnd: func(_, out string, _ int, _ time.Duration) {
 			if len(out) > 1500 {
 				out = out[:700] + "\n…\n" + out[len(out)-700:]
 			}
-			fmt.Fprintln(os.Stderr, out)
+			show(os.Stderr, "%s\n", out)
 		},
-		Step:   func(f string) { fmt.Fprintln(os.Stderr, f) },
-		Checks: func(a []agent.CheckAnswer) { fmt.Fprintln(os.Stderr, agent.ChecksLine(a)) },
-		Tier:   func(c agent.TierChoice) { fmt.Fprintln(os.Stderr, c) },
+		Step:   func(f string) { show(os.Stderr, "%s\n", f) },
+		Checks: func(a []agent.CheckAnswer) { show(os.Stderr, "%s\n", agent.ChecksLine(a)) },
+		Tier:   func(c agent.TierChoice) { show(os.Stderr, "%s\n", c) },
 	}
 }
 
