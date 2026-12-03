@@ -29,9 +29,12 @@ type Model struct {
 	Effort    string `json:"effort,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
 	// Thinking "off" leaves the thinking field out of Anthropic requests.
-	Thinking string            `json:"thinking,omitempty"`
-	Price    *Price            `json:"price,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+	// Stream "off" asks the chat completions format for the reply whole,
+	// for a proxy that cannot stream. Anthropic replies always stream.
+	Stream  string            `json:"stream,omitempty"`
+	Price   *Price            `json:"price,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 	// Extra is merged into every request body, for proxy-specific fields.
 	Extra map[string]json.RawMessage `json:"extra,omitempty"`
 }

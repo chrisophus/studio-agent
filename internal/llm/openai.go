@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -72,75 +73,228 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 	if url == "" {
 		return nil, fmt.Errorf("model %s has no base_url", c.m.Model)
 	}
+	stream := c.m.Stream != "off"
+	if stream {
+		body["stream"] = true
+		body["stream_options"] = map[string]any{"include_usage": true}
+	}
 	var reply *Reply
 	err := post(ctx, c.m, url+"/chat/completions", body, func(resp *http.Response) error {
-		raw, err := io.ReadAll(resp.Body)
+		var r *chatReply
+		var err error
+		// A server that ignores stream answers with the whole reply.
+		whole := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
+		if stream && !whole {
+			r, err = readOpenAIStream(resp.Body, ev)
+		} else {
+			r, err = readOpenAIReply(resp.Body)
+		}
 		if err != nil {
-			return &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
+			return err
 		}
-		var r struct {
-			Choices []struct {
-				Message struct {
-					Content   json.RawMessage `json:"content"`
-					Refusal   string          `json:"refusal"`
-					ToolCalls []struct {
-						ID       string `json:"id"`
-						Type     string `json:"type"`
-						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
-						} `json:"function"`
-					} `json:"tool_calls"`
-				} `json:"message"`
-				FinishReason string `json:"finish_reason"`
-			} `json:"choices"`
-			Usage struct {
-				Prompt     int64 `json:"prompt_tokens"`
-				Completion int64 `json:"completion_tokens"`
-				Details    struct {
-					Cached int64 `json:"cached_tokens"`
-				} `json:"prompt_tokens_details"`
-			} `json:"usage"`
-		}
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return fmt.Errorf("the model's reply was not JSON: %w", err)
-		}
-		if len(r.Choices) == 0 {
-			return fmt.Errorf("the model's reply had no choices: %.500s", raw)
-		}
-		ch := r.Choices[0]
-		reply = &Reply{}
-		reply.Usage = Usage{In: r.Usage.Prompt - r.Usage.Details.Cached, Out: r.Usage.Completion, CacheRead: r.Usage.Details.Cached}
-		_ = json.Unmarshal(ch.Message.Content, &reply.Text)
-		msg := map[string]any{"role": "assistant", "content": reply.Text}
-		if len(ch.Message.ToolCalls) > 0 {
-			msg["tool_calls"] = ch.Message.ToolCalls
-			for _, tc := range ch.Message.ToolCalls {
-				call := ToolCall{ID: tc.ID}
-				if tc.Function.Name != BashName {
-					call.Bad = fmt.Sprintf("there is no tool named %q; the only tool is bash", tc.Function.Name)
-				} else {
-					call.Command, call.TimeoutS, call.Bad = parseBashInput([]byte(tc.Function.Arguments))
-				}
-				reply.Calls = append(reply.Calls, call)
-			}
-		}
-		reply.Message = mustJSON(msg)
-		switch {
-		case len(reply.Calls) > 0:
-			reply.Stop = StopTool
-		case ch.FinishReason == "length":
-			reply.Stop = StopMaxTokens
-		case ch.FinishReason == "content_filter" || ch.Message.Refusal != "":
-			reply.Stop = StopRefusal
-			reply.Detail = ch.Message.Refusal
-		default:
-			reply.Stop = StopEnd
-		}
-		if ev.Text != nil && reply.Text != "" {
+		reply = r.reply()
+		if (!stream || whole) && ev.Text != nil && reply.Text != "" {
 			ev.Text(reply.Text)
 		}
 		return nil
 	})
 	return reply, err
+}
+
+// chatToolCall is a tool call as chat completions stores it.
+type chatToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// chatUsage is chat completions' token counts.
+type chatUsage struct {
+	Prompt     int64 `json:"prompt_tokens"`
+	Completion int64 `json:"completion_tokens"`
+	Details    struct {
+		Cached int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+// chatReply is the assistant's reply, whether it came whole or streamed.
+type chatReply struct {
+	Text         string
+	Refusal      string
+	ToolCalls    []chatToolCall
+	FinishReason string
+	Usage        chatUsage
+}
+
+// reply is r as the loop sees it.
+func (r *chatReply) reply() *Reply {
+	reply := &Reply{Text: r.Text}
+	reply.Usage = Usage{In: r.Usage.Prompt - r.Usage.Details.Cached, Out: r.Usage.Completion, CacheRead: r.Usage.Details.Cached}
+	msg := map[string]any{"role": "assistant", "content": r.Text}
+	if len(r.ToolCalls) > 0 {
+		msg["tool_calls"] = r.ToolCalls
+		for _, tc := range r.ToolCalls {
+			call := ToolCall{ID: tc.ID}
+			if tc.Function.Name != BashName {
+				call.Bad = fmt.Sprintf("there is no tool named %q; the only tool is bash", tc.Function.Name)
+			} else {
+				call.Command, call.TimeoutS, call.Bad = parseBashInput([]byte(tc.Function.Arguments))
+			}
+			reply.Calls = append(reply.Calls, call)
+		}
+	}
+	reply.Message = mustJSON(msg)
+	switch {
+	case len(reply.Calls) > 0:
+		reply.Stop = StopTool
+	case r.FinishReason == "length":
+		reply.Stop = StopMaxTokens
+	case r.FinishReason == "content_filter" || r.Refusal != "":
+		reply.Stop = StopRefusal
+		reply.Detail = r.Refusal
+	default:
+		reply.Stop = StopEnd
+	}
+	return reply
+}
+
+// readOpenAIReply reads a reply that came whole.
+func readOpenAIReply(body io.Reader) (*chatReply, error) {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return nil, &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
+	}
+	var r struct {
+		Choices []struct {
+			Message struct {
+				Content   json.RawMessage `json:"content"`
+				Refusal   string          `json:"refusal"`
+				ToolCalls []chatToolCall  `json:"tool_calls"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage chatUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("the model's reply was not JSON: %w", err)
+	}
+	if len(r.Choices) == 0 {
+		return nil, fmt.Errorf("the model's reply had no choices: %.500s", raw)
+	}
+	ch := r.Choices[0]
+	out := &chatReply{Refusal: ch.Message.Refusal, ToolCalls: ch.Message.ToolCalls, FinishReason: ch.FinishReason, Usage: r.Usage}
+	_ = json.Unmarshal(ch.Message.Content, &out.Text)
+	return out, nil
+}
+
+// readOpenAIStream rebuilds a streamed reply from its chunks: text deltas,
+// and tool calls that arrive in pieces, matched by index. Text and reasoning
+// are reported as they arrive. With stream_options.include_usage the usage
+// comes in a last chunk with no choices.
+func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
+	out := &chatReply{}
+	var text, refusal strings.Builder
+	var calls []*chatToolCall
+	done := false
+	rd := bufio.NewReaderSize(body, 1<<16)
+	for {
+		line, err := rd.ReadString('\n')
+		if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+			data = strings.TrimSpace(data)
+			if data == "[DONE]" {
+				done = true
+				break
+			}
+			var chunk struct {
+				Choices []struct {
+					Delta struct {
+						Content   string `json:"content"`
+						Reasoning string `json:"reasoning_content"`
+						Refusal   string `json:"refusal"`
+						ToolCalls []struct {
+							Index    int    `json:"index"`
+							ID       string `json:"id"`
+							Type     string `json:"type"`
+							Function struct {
+								Name      string `json:"name"`
+								Arguments string `json:"arguments"`
+							} `json:"function"`
+						} `json:"tool_calls"`
+					} `json:"delta"`
+					FinishReason *string `json:"finish_reason"`
+				} `json:"choices"`
+				Usage *chatUsage `json:"usage"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if jerr := json.Unmarshal([]byte(data), &chunk); jerr != nil {
+				return nil, fmt.Errorf("a chunk of the model's reply was not JSON: %w: %.500s", jerr, data)
+			}
+			if chunk.Error != nil {
+				return nil, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", chunk.Error.Message)}
+			}
+			if chunk.Usage != nil {
+				out.Usage = *chunk.Usage
+			}
+			for _, ch := range chunk.Choices {
+				d := ch.Delta
+				if d.Reasoning != "" && ev.Thought != nil {
+					ev.Thought(d.Reasoning)
+				}
+				if d.Content != "" {
+					text.WriteString(d.Content)
+					if ev.Text != nil {
+						ev.Text(d.Content)
+					}
+				}
+				refusal.WriteString(d.Refusal)
+				for _, tc := range d.ToolCalls {
+					if tc.Index < 0 || tc.Index > 1000 {
+						return nil, fmt.Errorf("the model's reply had a tool call with index %d", tc.Index)
+					}
+					for len(calls) <= tc.Index {
+						calls = append(calls, nil)
+					}
+					call := calls[tc.Index]
+					if call == nil {
+						call = &chatToolCall{Type: "function"}
+						calls[tc.Index] = call
+					}
+					if tc.ID != "" {
+						call.ID = tc.ID
+					}
+					if tc.Type != "" {
+						call.Type = tc.Type
+					}
+					call.Function.Name += tc.Function.Name
+					call.Function.Arguments += tc.Function.Arguments
+				}
+				if ch.FinishReason != nil && *ch.FinishReason != "" {
+					out.FinishReason = *ch.FinishReason
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
+		}
+	}
+	// Some servers end the stream without [DONE]; a finish reason says the
+	// reply is complete all the same.
+	if !done && out.FinishReason == "" {
+		return nil, &retryError{err: fmt.Errorf("the model's reply ended early")}
+	}
+	out.Text, out.Refusal = text.String(), refusal.String()
+	for _, call := range calls {
+		if call != nil {
+			out.ToolCalls = append(out.ToolCalls, *call)
+		}
+	}
+	return out, nil
 }

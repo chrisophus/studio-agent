@@ -61,8 +61,10 @@ With no config file, the three tiers use `ANTHROPIC_API_KEY` at
 
 Each tier names a wire format, so any tier can go through an LLM proxy:
 `"api": "anthropic"` posts to `{base_url}/v1/messages`, and `"api": "openai"`
-posts to `{base_url}/chat/completions`. Keys are named by environment variable
-and never stored in the file.
+posts to `{base_url}/chat/completions`. Both stream the reply, so a long one
+does not run into a proxy's timeout; chat completions asks for
+`stream_options.include_usage` to get the token counts. Keys are named by
+environment variable and never stored in the file.
 
 ```json
 {
@@ -75,9 +77,10 @@ and never stored in the file.
 }
 ```
 
-Other per-tier fields: `max_tokens`, `thinking` (`"off"`), `price` (dollars per
-million tokens, for models the built-in table does not know), `headers`, and
-`extra` (merged into every request body).
+Other per-tier fields: `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
+asks a chat completions proxy that cannot stream for the whole reply),
+`price` (dollars per million tokens, for models the built-in table does not
+know), `headers`, and `extra` (merged into every request body).
 
 What helper calls cost is added to the session's meter.
 

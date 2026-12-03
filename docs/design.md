@@ -101,8 +101,6 @@ the agent, and what is still the studio's to build:
 
 ## Not built yet
 
-- Streaming on the chat completions format (a long reply can hit a proxy's
-  timeout).
 - A one-hour prompt cache for sessions with long-running commands.
 - A message to a running turn.
 - A studio command inside the sandbox (open a sibling ticket, attach a

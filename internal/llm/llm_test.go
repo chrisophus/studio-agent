@@ -21,6 +21,9 @@ func TestOpenAIRoundTrip(t *testing.T) {
 		}
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &got)
+		if _, ok := got["stream"]; ok {
+			t.Errorf("stream asked for although it is off")
+		}
 		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"Checking.",
 			"tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\",\"timeout_s\":30}"}},
 			              {"id":"c2","type":"function","function":{"name":"python","arguments":"{}"}}]}}],
@@ -28,7 +31,7 @@ func TestOpenAIRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("K", "secret")
-	c, err := New(Model{API: "openai", BaseURL: srv.URL + "/v1", KeyEnv: "K", Model: "gpt-6-luna", Effort: "low",
+	c, err := New(Model{API: "openai", BaseURL: srv.URL + "/v1", KeyEnv: "K", Model: "gpt-6-luna", Effort: "low", Stream: "off",
 		Extra: map[string]json.RawMessage{"user": json.RawMessage(`"team-a"`)}})
 	if err != nil {
 		t.Fatal(err)
@@ -159,5 +162,131 @@ func TestPriceOf(t *testing.T) {
 	u := Usage{In: 1_000_000, Out: 100_000, CacheRead: 2_000_000}
 	if got := u.Cost(Price{In: 4, Out: 20, CacheRead: 0.2}); got != 4+2+0.4 {
 		t.Errorf("cost = %v", got)
+	}
+}
+
+// sse writes chunks as server-sent events.
+func sse(w http.ResponseWriter, chunks ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, c := range chunks {
+		_, _ = io.WriteString(w, "data: "+c+"\n\n")
+	}
+}
+
+// The chat completions reply streams: text is reported as it arrives, and
+// tool calls are rebuilt from pieces matched by index.
+func TestOpenAIStream(t *testing.T) {
+	var got map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &got)
+		sse(w,
+			`{"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}`,
+			`{"choices":[{"index":0,"delta":{"reasoning_content":"think"}}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"Check"}}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"ing."}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"bash","arguments":""}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"comm"}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"ba","arguments":"{\"command\""}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"and\":\"ls\",\"timeout_s\":30}"}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"name":"sh","arguments":":\"pwd\"}"}}]}}]}`,
+			`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}`,
+			`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":60}}}`,
+			`[DONE]`)
+	}))
+	defer srv.Close()
+	t.Setenv("K", "secret")
+	c, err := New(Model{API: "openai", BaseURL: srv.URL, KeyEnv: "K", Model: "gpt-6-luna"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts, thoughts []string
+	reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, true, Events{
+		Text:    func(d string) { texts = append(texts, d) },
+		Thought: func(d string) { thoughts = append(thoughts, d) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got["stream"]) != "true" || string(got["stream_options"]) != `{"include_usage":true}` {
+		t.Errorf("body = %v", got)
+	}
+	if strings.Join(texts, "|") != "Check|ing." || strings.Join(thoughts, "|") != "think" {
+		t.Errorf("texts %q, thoughts %q", texts, thoughts)
+	}
+	if reply.Text != "Checking." || reply.Stop != StopTool || len(reply.Calls) != 2 ||
+		reply.Calls[0] != (ToolCall{ID: "c1", Command: "ls", TimeoutS: 30}) || reply.Calls[1] != (ToolCall{ID: "c2", Command: "pwd"}) {
+		t.Fatalf("reply = %+v", reply)
+	}
+	if reply.Usage != (Usage{In: 40, Out: 7, CacheRead: 60}) {
+		t.Errorf("usage = %+v", reply.Usage)
+	}
+	want := `{"content":"Checking.","role":"assistant","tool_calls":[` +
+		`{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\",\"timeout_s\":30}"}},` +
+		`{"id":"c2","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}`
+	if string(reply.Message) != want {
+		t.Errorf("message:\n%s\nwant:\n%s", reply.Message, want)
+	}
+}
+
+// Streamed or not, the finish reason and a refusal map to the same stops.
+func TestOpenAIStreamStops(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+		stop   string
+		detail string
+	}{
+		{"end", []string{`{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`, `[DONE]`}, StopEnd, ""},
+		{"length", []string{`{"choices":[{"delta":{"content":"hi"},"finish_reason":"length"}]}`, `[DONE]`}, StopMaxTokens, ""},
+		{"filter", []string{`{"choices":[{"delta":{},"finish_reason":"content_filter"}]}`, `[DONE]`}, StopRefusal, ""},
+		{"refusal", []string{`{"choices":[{"delta":{"refusal":"I can"}}]}`, `{"choices":[{"delta":{"refusal":"not."},"finish_reason":"stop"}]}`, `[DONE]`}, StopRefusal, "I cannot."},
+		// A server that leaves out [DONE] has still finished.
+		{"no done", []string{`{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`}, StopEnd, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sse(w, tc.chunks...) }))
+			defer srv.Close()
+			t.Setenv("K", "secret")
+			c, _ := New(Model{API: "openai", BaseURL: srv.URL, KeyEnv: "K", Model: "m"})
+			reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, true, Events{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reply.Stop != tc.stop || reply.Detail != tc.detail {
+				t.Errorf("stop %q detail %q", reply.Stop, reply.Detail)
+			}
+		})
+	}
+}
+
+// A stream cut off before it finished is retried; a server that ignores
+// stream and answers whole is read all the same.
+func TestOpenAIStreamRetriesAndWholeAnswers(t *testing.T) {
+	Retries, RetryBase = 3, time.Millisecond
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		switch n {
+		case 1:
+			sse(w, `{"choices":[{"delta":{"content":"par"}}]}`)
+		case 2:
+			sse(w, `{"error":{"message":"overloaded"}}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"whole"}}],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("K", "secret")
+	c, _ := New(Model{API: "openai", BaseURL: srv.URL, KeyEnv: "K", Model: "m"})
+	var text string
+	reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false,
+		Events{Text: func(d string) { text += d }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 || reply.Text != "whole" || reply.Stop != StopEnd || reply.Usage.In != 5 || !strings.HasSuffix(text, "whole") {
+		t.Errorf("n %d, reply %+v, text %q", n, reply, text)
 	}
 }
