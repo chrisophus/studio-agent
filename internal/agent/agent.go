@@ -133,6 +133,30 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	return s, s.save()
 }
 
+// Fork copies the session in dir into a new session that continues from the
+// same point. A driver forks before a turn it may want to drop: to drop the
+// turn it carries on from the fork and deletes the original.
+func Fork(cfg *config.Config, dir string) (*Session, error) {
+	src, err := Load(cfg, dir)
+	if err != nil {
+		return nil, err
+	}
+	id := newID()
+	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages}
+	s.Meta.ID = id
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	// The fork starts with what the original has spent on helpers, so its
+	// cost stays the cost of the whole conversation.
+	if ledger, err := os.ReadFile(filepath.Join(dir, "ledger.jsonl")); err == nil {
+		if err := os.WriteFile(filepath.Join(s.Dir, "ledger.jsonl"), ledger, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return s, s.save()
+}
+
 // Load reopens a session from its directory.
 func Load(cfg *config.Config, dir string) (*Session, error) {
 	s := &Session{Dir: dir, cfg: cfg}

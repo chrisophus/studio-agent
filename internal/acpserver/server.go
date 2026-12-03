@@ -61,6 +61,7 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 				SystemPrompt: &acp.SessionSystemPromptCapabilities{},
 				List:         &acp.SessionListCapabilities{},
 				Close:        &acp.SessionCloseCapabilities{},
+				Fork:         &acp.SessionForkCapabilities{},
 			},
 		},
 	}, nil
@@ -166,6 +167,30 @@ func (s *server) LoadSession(_ context.Context, p acp.LoadSessionRequest) (acp.L
 func (s *server) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	_, err := s.get(p.SessionId)
 	return acp.ResumeSessionResponse{}, err
+}
+
+// UnstableForkSession copies a session. The studio forks before each turn so
+// that it can drop the turn by carrying on from the copy.
+func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error) {
+	dir, err := sessionDir(p.SessionId)
+	if err != nil {
+		return acp.UnstableForkSessionResponse{}, err
+	}
+	s.mu.Lock()
+	busy := s.busy[p.SessionId]
+	s.mu.Unlock()
+	if busy {
+		return acp.UnstableForkSessionResponse{}, invalid("session %s is working on a prompt; fork it between prompts", p.SessionId)
+	}
+	fork, err := agent.Fork(s.cfg, dir)
+	if err != nil {
+		return acp.UnstableForkSessionResponse{}, invalid("could not fork session %s: %v", p.SessionId, err)
+	}
+	id := acp.SessionId(fork.Meta.ID)
+	s.mu.Lock()
+	s.sessions[id] = fork
+	s.mu.Unlock()
+	return acp.UnstableForkSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": fork.Dir})}, nil
 }
 
 func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {

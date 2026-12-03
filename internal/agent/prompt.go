@@ -18,6 +18,12 @@ Your editable context is stored in %[1]s. The framework writes it after every tu
 
 After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`
 
+// transcriptRef is how the system prompt names the transcript file. It goes
+// through the environment variable every command is given, not the session's
+// own path, so every session has the same system prompt: sessions then share
+// one cached prefix, and a forked session keeps its prompt unchanged.
+const transcriptRef = "$STUDIO_AGENT_SESSION/transcript.json"
+
 // knownTools are commands worth telling the model about when they are
 // installed. One line each: what it is for, not when to use it.
 var knownTools = []struct{ name, what string }{

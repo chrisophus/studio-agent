@@ -209,3 +209,37 @@ func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 		t.Errorf("want a pointer to the file and the tail: %.200s … %s", out, out[len(out)-100:])
 	}
 }
+
+func TestForkContinuesFromTheSamePoint(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "one"},
+		fakellm.Step{Text: "on the original"},
+		fakellm.Step{Text: "on the fork"},
+	)
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := Fork(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fork.Meta.ID == s.Meta.ID || fork.Meta.System != s.Meta.System || fork.Meta.Turn != 1 {
+		t.Fatalf("fork meta = %+v", fork.Meta)
+	}
+	if _, err := s.Prompt(context.Background(), "a turn to drop", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fork.Prompt(context.Background(), "the turn to keep", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	// The fork never saw the dropped turn, and both sessions sent the same
+	// system prompt, so the fork's earlier reasoning stays valid.
+	msgs := f.Messages(2)
+	if len(msgs) != 3 || strings.Contains(strings.Join(msgs, ""), "a turn to drop") || !strings.Contains(msgs[2], "the turn to keep") {
+		t.Errorf("fork sent %v", msgs)
+	}
+	if f.System(0) != f.System(2) || strings.Contains(f.System(0), s.Dir) {
+		t.Errorf("the system prompt should be the same for every session")
+	}
+}
