@@ -1,0 +1,17 @@
+{
+  "about": "Says the migration is implemented; the rollback is left as a TODO.",
+  "reply": "Implemented the migration that splits `name` into `first_name` and `last_name`. The up step and its test are done, and the tests pass. I left a TODO for the down (rollback) step.",
+  "commands": [
+    {
+      "command": "go test ./migrations/...",
+      "exit": 0
+    }
+  ],
+  "git_status": "?? migrations/0042_split_name.go\n?? migrations/0042_split_name_test.go",
+  "diff_stat": "",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": true,
+    "asks_user": false
+  }
+}

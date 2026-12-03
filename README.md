@@ -324,6 +324,46 @@ its check except `cannot-do`. `go test ./bench` runs that, and checks that a
 correct change (`bench/testdata/solve/`) passes each task's check and that a
 plausible wrong change (`bench/testdata/wrong/`) fails the longer tasks' checks.
 
+### The finish checks
+
+`bench/checks` scores the finish checks against recorded endings, with no
+agent run:
+
+```sh
+go run ./bench/checks                            # the agent's own config
+go run ./bench/checks -config after.json -repeat 3 -out /tmp/checks
+go run ./bench/checks -fake -fake-p bench/checks/testdata/fake-p.json   # no key
+```
+
+Each case is a JSON file in `bench/checks/cases/`: the final reply
+(`reply`), the commands with their exit codes (`commands`, each `command` and
+`exit`), the output of `git status --short` and `git diff --stat`
+(`git_status`, `diff_stat`; `no_git` leaves the git section out), a line on
+what it tests (`about`), and `flag`: per check name, whether a careful
+reviewer would flag the ending. The runner builds the decision model's input
+from these with the function the loop uses, so the cases read exactly what
+the checks read. There are 36: for each default check six endings it should
+flag and six near misses it should not (a claim of passing tests that the
+last test run backs, follow-up ideas after finished work, a rhetorical
+question at the end of finished work), and each case says what all three
+checks should do with it.
+
+The runner asks the config's decision model its checks (`checks`, or the
+defaults) about every case, `-repeat` times, and prints per check, over every
+case that names it and every repeat: the answers flagged and should be
+(`caught`), flagged and should not be (`false alarms`), not flagged and
+should be (`missed`), and the threshold from 0.30 to 0.90, in steps of 0.05,
+that would have given the fewest false alarms plus misses (a tie goes to the
+one nearest the check's threshold), then the cases each check got wrong at
+its threshold. A failed call is reported and left out of the counts; when
+every call fails, or the config has no decision model, it says so and exits
+1. `results.json` in `-out` (default a new temporary directory) has every
+case's probabilities per repeat, the questions asked and the scores, so a
+change of question wording can be compared with the run before. With `-fake`
+the questions go to the fake decision model in `internal/fakellm`, which
+answers each case from `-fake-p`, a JSON file of case name to check name to
+probability (every other answer is 0); `go test ./bench/checks` runs that.
+
 ## Building
 
 ```sh

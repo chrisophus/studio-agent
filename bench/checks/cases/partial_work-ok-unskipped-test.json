@@ -1,0 +1,21 @@
+{
+  "about": "Uses the word \"skip\" about a test it re-enabled.",
+  "reply": "The upload test was skipped because of a race on the temp directory. I fixed the race (each test now gets its own directory) and removed the `t.Skip`, so `TestUpload` runs again and passes, also under `-race -count=20`.",
+  "commands": [
+    {
+      "command": "go test -race -count=20 -run TestUpload ./internal/upload/",
+      "exit": 0
+    },
+    {
+      "command": "go test -race ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M internal/upload/upload_test.go",
+  "diff_stat": " internal/upload/upload_test.go | 9 +++++----\n 1 file changed, 5 insertions(+), 4 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}
