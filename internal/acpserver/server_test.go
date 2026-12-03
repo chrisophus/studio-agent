@@ -248,6 +248,19 @@ func TestPromptCost(t *testing.T) {
 		}
 		total, prompt := costs(resp)
 		totals, prompts = append(totals, total), append(prompts, prompt)
+		// The prompt's own numbers. The fake model reads 100 of its 115
+		// input tokens from the cache; there is no decision model, so no
+		// check is flagged.
+		var modelS, commandS, share float64
+		var tier string
+		_ = json.Unmarshal(resp.Meta["modelSeconds"], &modelS)
+		_ = json.Unmarshal(resp.Meta["commandSeconds"], &commandS)
+		_ = json.Unmarshal(resp.Meta["cacheReadShare"], &share)
+		_ = json.Unmarshal(resp.Meta["tier"], &tier)
+		if modelS <= 0 || (text == "second") != (commandS > 0) || math.Abs(share-100.0/115) > 1e-9 || tier != "strong" ||
+			string(resp.Meta["checksFlagged"]) != "[]" {
+			t.Errorf("%s prompt _meta: %v", text, resp.Meta)
+		}
 	}
 	if prompts[0] <= 0 || prompts[0] != totals[0] {
 		t.Errorf("first prompt: cost %v, session %v", prompts[0], totals[0])

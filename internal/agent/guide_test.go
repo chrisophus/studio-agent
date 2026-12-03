@@ -103,6 +103,16 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	if s.Cost()-s.Meta.Cost < 0.099 {
 		t.Errorf("cost %.4f leaves out the checks", s.Cost())
 	}
+	// The event log has the answers, and the prompt names what was flagged.
+	events := readEvents(t, s)
+	if got, want := types(events), "prompt start, model, command, command, model, checks, model, prompt end"; got != want {
+		t.Errorf("events: %s, want %s", got, want)
+	} else if a := events[5].Answers; len(a) != len(DefaultChecks) || !a[0].Flagged || a[0].P != 0.93 {
+		t.Errorf("checks event: %+v", events[5])
+	}
+	if len(res.ChecksFlagged) != 1 || res.ChecksFlagged[0] != "tests_unverified" {
+		t.Errorf("flagged: %v", res.ChecksFlagged)
+	}
 }
 
 func TestCleanFinishEnds(t *testing.T) {
@@ -242,6 +252,12 @@ func TestAutoTierPicksMediumForASmallTask(t *testing.T) {
 	}
 	if l := ledgerLines(t, s); len(l) != 1 || l[0]["kind"] != "tier" {
 		t.Errorf("ledger: %v", l)
+	}
+	events := readEvents(t, s)
+	if got, want := types(events), "prompt start, tier, model, prompt end, prompt start, model, prompt end"; got != want {
+		t.Errorf("events: %s, want %s", got, want)
+	} else if e := events[1]; e.Tier != "medium" || e.P != 0.85 || e.Threshold != 0.8 {
+		t.Errorf("tier event: %+v", e)
 	}
 }
 
