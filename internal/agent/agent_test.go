@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +177,8 @@ func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
 func TestCancelStopsARunningCommand(t *testing.T) {
 	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 30", "echo never"}}, fakellm.Step{Text: "next"})
 	s := newSession(t, f)
+	// One at a time, so the second call is still waiting when the cancel comes.
+	s.cfg.MaxParallel = 1
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
 	start := time.Now()
@@ -195,6 +198,92 @@ func TestCancelStopsARunningCommand(t *testing.T) {
 	msgs := f.Messages(1)
 	if !strings.Contains(msgs[2], "the command was killed") || !strings.Contains(msgs[2], "cancelled before this command ran") {
 		t.Errorf("results after cancel: %s", msgs[2])
+	}
+}
+
+// sleeps are three calls in one reply that each take a second.
+var sleeps = []string{"sleep 1; echo first", "sleep 1; echo second", "sleep 1; echo third"}
+
+func TestCallsOfOneReplyRunAtTheSameTime(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: sleeps}, fakellm.Step{Text: "done"})
+	s := newSession(t, f)
+	var mu sync.Mutex
+	var events []string
+	start := time.Now()
+	_, err := s.Prompt(context.Background(), "go", nil, Events{
+		ToolStart: func(id, _ string, _ int) { mu.Lock(); events = append(events, "start "+id); mu.Unlock() },
+		ToolEnd:   func(id, _ string, _ int, _ time.Duration) { mu.Lock(); events = append(events, "end "+id); mu.Unlock() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 2500*time.Millisecond {
+		t.Errorf("three one-second calls took %s", took)
+	}
+	if len(events) != 6 {
+		t.Fatalf("events = %v", events)
+	}
+	for i, e := range events {
+		if strings.HasPrefix(e, "start ") != (i < 3) {
+			t.Errorf("every start should come before any end: %v", events)
+			break
+		}
+	}
+	// The results come back in the order of the calls, in one message.
+	msgs := f.Messages(1)
+	if len(msgs) != 3 {
+		t.Fatalf("second request had %d messages", len(msgs))
+	}
+	first, second, third := strings.Index(msgs[2], "first"), strings.Index(msgs[2], "second"), strings.Index(msgs[2], "third")
+	if first < 0 || !(first < second && second < third) {
+		t.Errorf("results out of order: %s", msgs[2])
+	}
+	if !strings.Contains(f.System(0), "Tool: bash; calls made in one reply run at the same time.") {
+		t.Errorf("the system prompt should say calls run at the same time: %.300s", f.System(0))
+	}
+	for _, id := range []string{"call_1_0", "call_1_1", "call_1_2"} {
+		if !strings.Contains(msgs[2], id) {
+			t.Errorf("no result for %s: %s", id, msgs[2])
+		}
+	}
+}
+
+func TestMaxParallelOneRunsCallsInTurn(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: sleeps}, fakellm.Step{Text: "done"})
+	s := newSession(t, f)
+	s.cfg.MaxParallel = 1
+	start := time.Now()
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 3*time.Second {
+		t.Errorf("one at a time, three one-second calls took only %s", took)
+	}
+}
+
+func TestCancelKillsEveryRunningCall(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"sleep 30", "sleep 30", "sleep 30"}},
+		fakellm.Step{Text: "next"},
+	)
+	s := newSession(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(500 * time.Millisecond); cancel() }()
+	start := time.Now()
+	res, err := s.Prompt(ctx, "go", nil, Events{})
+	if err != nil || res.Stop != "cancelled" {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	res, err = s.Prompt(context.Background(), "and now?", nil, Events{})
+	if err != nil || res.Text != "next" {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	msgs := f.Messages(1)
+	if n := strings.Count(msgs[2], "the command was killed"); n != 3 {
+		t.Errorf("%d of 3 commands were killed: %s", n, msgs[2])
 	}
 }
 

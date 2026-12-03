@@ -17,6 +17,9 @@ runs the loop, and the cheaper models are commands it can call.
 - **One tool.** `bash(command, timeout_s?)`, run with `bash -lc` in the working
   directory. The timeout defaults to 120 seconds and the model may set it up to
   24 hours. A timeout or a stop kills the command and everything it started.
+  The calls of one model reply run at the same time, at most 8 at once
+  (`max_parallel` in the config; `1` runs them one after another), and their
+  results go back in the order of the calls.
 - **Its own memory.** The conversation is kept in `transcript.json`, in the
   model API's own message format. The model may edit that file to drop or
   shorten anything, and its version is what gets sent next. There is no

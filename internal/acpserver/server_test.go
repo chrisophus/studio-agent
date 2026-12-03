@@ -140,7 +140,12 @@ func TestPromptOverACP(t *testing.T) {
 	if len(rec.started) != 2 || rec.started[0] != "echo hi" {
 		t.Errorf("started = %v", rec.started)
 	}
-	if len(rec.ended) != 2 || rec.ended[0] != acp.ToolCallStatusCompleted || rec.ended[1] != acp.ToolCallStatusFailed {
+	// The two calls run at the same time, so either may end first.
+	ended := map[acp.ToolCallStatus]int{}
+	for _, st := range rec.ended {
+		ended[st]++
+	}
+	if len(rec.ended) != 2 || ended[acp.ToolCallStatusCompleted] != 1 || ended[acp.ToolCallStatusFailed] != 1 {
 		t.Errorf("ended = %v", rec.ended)
 	}
 	rec.mu.Unlock()

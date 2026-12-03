@@ -35,3 +35,12 @@ func TestChecksAbsentEmptyAndGiven(t *testing.T) {
 		t.Errorf("decision = %+v", c.Decision)
 	}
 }
+
+func TestMaxParallel(t *testing.T) {
+	if c := load(t, `{}`); c.MaxParallel != DefaultMaxParallel {
+		t.Errorf("default max_parallel = %d", c.MaxParallel)
+	}
+	if c := load(t, `{"max_parallel": 1}`); c.MaxParallel != 1 {
+		t.Errorf("max_parallel = %d", c.MaxParallel)
+	}
+}

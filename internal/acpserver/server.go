@@ -384,8 +384,13 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}()
 
 	// Updates still go out after a cancel, so the client sees how the
-	// stopped commands ended.
+	// stopped commands ended. The bash calls of one reply run at the same
+	// time, so updates may come from several goroutines; they go out one at
+	// a time.
+	var sending sync.Mutex
 	send := func(u acp.SessionUpdate) {
+		sending.Lock()
+		defer sending.Unlock()
 		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
 	}
 	text, images := promptParts(p.Prompt)

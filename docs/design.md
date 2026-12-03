@@ -65,7 +65,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | The studio needs | ACP |
 | --- | --- |
 | its own instructions for the ticket | `systemPrompt`, mode append, on `session/new` |
-| live progress | `session/update`: message chunks, thought chunks, `tool_call` |
+| live progress | `session/update`: message chunks, thought chunks, `tool_call`; the calls of one reply run at the same time, so every `tool_call` start comes before their updates, and the updates come as each call ends |
 | a past conversation, shown again | `session/load` replays it as `session/update` before answering; `session/resume` does not |
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
