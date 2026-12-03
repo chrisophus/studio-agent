@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -275,41 +274,38 @@ func standIn(t *testing.T) string {
 	return dir
 }
 
-// pathWithOnlyBash sets PATH to a directory holding nothing but bash, so no
-// tool on the real PATH is found.
-func pathWithOnlyBash(t *testing.T) string {
+// testTool is a tool no host has installed. Tests add it to knownTools so
+// that what they see does not depend on the host: commands run in a login
+// shell, whose profile may put the host's own redline or gh first on PATH.
+const testTool = "zz-studio-agent-test-tool"
+
+func addTestTool(t *testing.T) {
 	t.Helper()
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("no bash")
-	}
-	dir := t.TempDir()
-	if err := os.Symlink(bash, filepath.Join(dir, "bash")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	return dir
+	old := knownTools
+	knownTools = append(knownTools[:len(knownTools):len(knownTools)], struct{ name, what string }{testTool, "a test tool"})
+	t.Cleanup(func() { knownTools = old })
 }
 
 func TestToolsBesideTheBinaryAreListedAndRun(t *testing.T) {
 	bin := standIn(t)
-	path := pathWithOnlyBash(t)
-	if err := os.WriteFile(filepath.Join(bin, "redline"), []byte("#!/bin/sh\necho redline ran\n"), 0o755); err != nil {
+	addTestTool(t)
+	path := os.Getenv("PATH")
+	if err := os.WriteFile(filepath.Join(bin, testTool), []byte("#!/bin/sh\necho test tool ran\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	f := fakellm.New(t,
-		fakellm.Step{Commands: []string{"redline"}},
+		fakellm.Step{Commands: []string{testTool}},
 		fakellm.Step{Text: "Done."},
 	)
 	s := newSession(t, f)
-	if !strings.Contains(s.Meta.System, "\n- redline: ") {
-		t.Errorf("system prompt does not list redline:\n%s", s.Meta.System)
+	if !strings.Contains(s.Meta.System, "\n- "+testTool+": ") {
+		t.Errorf("system prompt does not list %s:\n%s", testTool, s.Meta.System)
 	}
-	if _, err := s.Prompt(context.Background(), "run redline", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), "run the test tool", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	if msgs := f.Messages(1); !strings.Contains(msgs[len(msgs)-1], `redline ran\n[exit code: 0]`) {
-		t.Errorf("the command could not run redline: %s", msgs[len(msgs)-1])
+	if msgs := f.Messages(1); !strings.Contains(msgs[len(msgs)-1], `test tool ran\n[exit code: 0]`) {
+		t.Errorf("the command could not run %s: %s", testTool, msgs[len(msgs)-1])
 	}
 	if got := os.Getenv("PATH"); got != path {
 		t.Errorf("the agent's own PATH changed to %q", got)
@@ -318,11 +314,9 @@ func TestToolsBesideTheBinaryAreListedAndRun(t *testing.T) {
 
 func TestNoToolsInstalledListsNone(t *testing.T) {
 	standIn(t)
-	t.Setenv("PATH", t.TempDir())
+	addTestTool(t)
 	s := newSession(t, fakellm.New(t))
-	for _, tool := range knownTools {
-		if strings.Contains(s.Meta.System, "\n- "+tool.name+": ") {
-			t.Errorf("system prompt lists %s:\n%s", tool.name, s.Meta.System)
-		}
+	if strings.Contains(s.Meta.System, "\n- "+testTool+": ") {
+		t.Errorf("system prompt lists %s:\n%s", testTool, s.Meta.System)
 	}
 }
