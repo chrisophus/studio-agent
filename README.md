@@ -276,8 +276,8 @@ and tests (`cross-cutting-change`); a parser and writer for a file format
 specified in the repository, judged by hidden tests of round trips and of
 rejected input (`spec-to-code`); and a test that fails only in some orders of
 a suite that takes about 90 seconds, judged by running it in three orders
-with every original test still there, though tests may be added
-(`slow-suite`; `BENCH_SLOW_SUITE_DELAY` shortens its tests, for the runner's
+with the original test files put back from a hidden copy, so a weakened test
+runs as written, while tests added in new files run too (`slow-suite`; `BENCH_SLOW_SUITE_DELAY` shortens its tests, for the runner's
 own tests).
 
 For each settings file, task and repeat, the runner builds `studio-agent`
