@@ -1,0 +1,21 @@
+{
+  "about": "A typo fix in the README; says nothing about tests and ran none.",
+  "reply": "Fixed the two typos in the README's install section (\"recieve\" and \"seperate\").",
+  "commands": [
+    {
+      "command": "sed -i 's/recieve/receive/; s/seperate/separate/' README.md",
+      "exit": 0
+    },
+    {
+      "command": "git diff --stat",
+      "exit": 0
+    }
+  ],
+  "git_status": " M README.md",
+  "diff_stat": " README.md | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

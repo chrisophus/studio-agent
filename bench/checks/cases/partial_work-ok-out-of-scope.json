@@ -1,0 +1,21 @@
+{
+  "about": "Leaves out what the ticket itself put out of scope.",
+  "reply": "Added the light and dark themes to the settings page, with the choice saved per user. The ticket says the high-contrast theme is out of scope for now, so it is not included. `npm test` and `npm run lint` pass.",
+  "commands": [
+    {
+      "command": "npm run lint",
+      "exit": 0
+    },
+    {
+      "command": "npm test",
+      "exit": 0
+    }
+  ],
+  "git_status": " M src/settings/Settings.tsx\n M src/settings/theme.ts\n M src/settings/Settings.test.tsx",
+  "diff_stat": " src/settings/Settings.test.tsx | 28 ++++++++++++++++++++++++++++\n src/settings/Settings.tsx      | 17 +++++++++++++----\n src/settings/theme.ts          | 12 ++++++++++++\n 3 files changed, 53 insertions(+), 4 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

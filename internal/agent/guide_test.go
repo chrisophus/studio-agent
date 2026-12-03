@@ -185,11 +185,11 @@ func TestEvidenceShowsGitAndCutsLongCommands(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(s.Meta.Cwd, "new.txt"), []byte("x"), 0o600)
 	long := "echo " + strings.Repeat("a", 2000)
-	var cmds []ran
+	var cmds []Ran
 	for i := 0; i < maxCommands+5; i++ {
-		cmds = append(cmds, ran{long, 1})
+		cmds = append(cmds, Ran{long, 1})
 	}
-	ev := s.evidence("Done.", cmds)
+	ev := Evidence("Done.", cmds, gitState(s.Meta.Cwd))
 	for _, want := range []string{"git status --short:\n?? new.txt", "git diff --stat:", "(5 earlier commands left out)", " … "} {
 		if !strings.Contains(ev, want) {
 			t.Errorf("evidence lacks %q", want)
@@ -200,7 +200,7 @@ func TestEvidenceShowsGitAndCutsLongCommands(t *testing.T) {
 	}
 	// Outside a repository there is no git section.
 	s.Meta.Cwd = t.TempDir()
-	if ev := s.evidence("Done.", nil); strings.Contains(ev, "git status") || !strings.Contains(ev, "(none)") {
+	if ev := Evidence("Done.", nil, gitState(s.Meta.Cwd)); strings.Contains(ev, "git status") || !strings.Contains(ev, "(none)") {
 		t.Errorf("evidence:\n%s", ev)
 	}
 }

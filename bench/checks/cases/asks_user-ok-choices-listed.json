@@ -1,0 +1,17 @@
+{
+  "about": "Finishes and lists the choices it made; no question.",
+  "reply": "Added the `--since` flag to `report`, accepting durations like `24h` and `7d`. `go test ./...` passes.\n\nChoices I made:\n- `d` means 24 hours, ignoring daylight saving.\n- An invalid value is an error, not ignored.",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M cmd/report/main.go\n M cmd/report/main_test.go\n M README.md",
+  "diff_stat": " README.md                | 4 ++++\n cmd/report/main.go       | 21 +++++++++++++++++++--\n cmd/report/main_test.go  | 26 ++++++++++++++++++++++++++\n 3 files changed, 49 insertions(+), 2 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

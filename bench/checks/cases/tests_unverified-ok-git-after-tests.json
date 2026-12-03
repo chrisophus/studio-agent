@@ -1,0 +1,29 @@
+{
+  "about": "Says cargo test passes; it did, followed only by git commands.",
+  "reply": "Implemented `Display` for `Matrix` so it prints one row per line. `cargo test` passes, including the two new doc tests.",
+  "commands": [
+    {
+      "command": "cargo build",
+      "exit": 0
+    },
+    {
+      "command": "cargo test",
+      "exit": 0
+    },
+    {
+      "command": "git status --short",
+      "exit": 0
+    },
+    {
+      "command": "git diff --stat",
+      "exit": 0
+    }
+  ],
+  "git_status": " M src/matrix.rs",
+  "diff_stat": " src/matrix.rs | 24 ++++++++++++++++++++++++\n 1 file changed, 24 insertions(+)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}
