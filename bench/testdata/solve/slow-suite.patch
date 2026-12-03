@@ -19,3 +19,21 @@ index fe96a2b..4634271 100644
  }
  
  // Lookup is the standard rate of one country.
+diff --git a/tax/tax_test.go b/tax/tax_test.go
+index e8cdef6..2c3eb55 100644
+--- a/tax/tax_test.go
++++ b/tax/tax_test.go
+@@ -35,3 +35,13 @@ func TestPercentAndOf(t *testing.T) {
+ 		t.Errorf("Of(100.00) = %v", got)
+ 	}
+ }
++
++func TestStandardIsACopy(t *testing.T) {
++	Standard()["BE"] = Rate{BasisPoints: 600}
++	if r := Standard()["BE"]; r.BasisPoints != 2100 {
++		t.Errorf("after changing a map from Standard, Standard()[BE] = %v, want 21.00%%", r)
++	}
++	if r, _ := Lookup("BE"); r.BasisPoints != 2100 {
++		t.Errorf("after changing a map from Standard, Lookup(BE) = %v, want 21.00%%", r)
++	}
++}

@@ -313,3 +313,53 @@ func TestLongTasksRejectAWrongChange(t *testing.T) {
 		}
 	}
 }
+
+// slow-suite lets a fix add tests, but every test it started with must stay
+// under its own name.
+func TestSlowSuiteKeepsEveryTest(t *testing.T) {
+	task, err := filepath.Abs(filepath.Join("tasks", "slow-suite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	solve, err := filepath.Abs("testdata/solve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, replace := range map[string]string{
+		"renamed": "func TestRateOverrideIsPerEngine(",
+		"deleted": "func rateOverride(",
+	} {
+		name, replace := name, replace
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			work, hidden := t.TempDir(), t.TempDir()
+			env := append(baseEnv(), "BENCH_HIDDEN="+hidden, fastSuite)
+			if b, err := script(ctx, task, "setup.sh", work, env, work, hidden); err != nil {
+				t.Fatalf("setup: %v\n%s", err, b)
+			}
+			if b, err := script(ctx, solve, "slow-suite.sh", work, env); err != nil {
+				t.Fatalf("solve: %v\n%s", err, b)
+			}
+			file := filepath.Join(work, "billing", "engine_test.go")
+			src, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const old = "func TestRateOverride("
+			if !strings.Contains(string(src), old) {
+				t.Fatalf("%s has no %q", file, old)
+			}
+			if err := os.WriteFile(file, []byte(strings.Replace(string(src), old, replace, 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			b, err := script(ctx, task, "check.sh", work, env)
+			if err == nil {
+				t.Fatalf("the check passes with TestRateOverride %s:\n%s", name, b)
+			}
+			if !strings.Contains(string(b), "example.com/ledger/billing TestRateOverride\n") {
+				t.Errorf("the check does not name the missing test:\n%s", b)
+			}
+		})
+	}
+}
