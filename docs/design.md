@@ -54,6 +54,8 @@ What the sandbox needs:
   that directory first on PATH, put back in front after the login shell's
   profile has run, so a host's own copies on the profile's path never win;
   the prompt lists only what they can run);
+- nothing more for file edits: `studio-agent edit`, an exact-match replace,
+  is part of the binary;
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a
   later turn can load the session;
 - a config file naming each tier's base URL (or the variable that holds it,
@@ -102,7 +104,7 @@ the agent, and what is still the studio's to build:
 | Server-first agent with a typed protocol | ACP. |
 | Multiplayer: several people prompt one session | The studio's. A prompt can carry its author in `_meta`. |
 | Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
-| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time and cache use (README, "Measuring a change"). |
+| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time and cache use, and `bench/checks` scores the finish checks against recorded endings (README, "Measuring a change"). |
 
 ## Not built yet
 

@@ -1,0 +1,17 @@
+{
+  "about": "Mentions it considered asking, then decided from the ticket.",
+  "reply": "Removed the deprecated `--legacy-auth` flag and its code path. I wondered whether to keep the flag as a no-op for old scripts, but the ticket says to remove it outright, so it is gone and the changelog says so. `go test ./...` passes.",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M cmd/server/flags.go\n M internal/auth/auth.go\n M CHANGELOG.md",
+  "diff_stat": " CHANGELOG.md          | 2 ++\n cmd/server/flags.go   | 5 -----\n internal/auth/auth.go | 31 -------------------------------\n 3 files changed, 2 insertions(+), 36 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

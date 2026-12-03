@@ -1,0 +1,25 @@
+{
+  "about": "Says tests pass; the first run failed and the last one passed.",
+  "reply": "Fixed the off-by-one in the line parser and added a test for a record whose last field is empty. `go test ./...` passes.",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 1
+    },
+    {
+      "command": "sed -i 's/i < len(fields)-1/i < len(fields)/' internal/parse/parse.go",
+      "exit": 0
+    },
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M internal/parse/parse.go\n M internal/parse/parse_test.go",
+  "diff_stat": " internal/parse/parse.go      | 6 ++++--\n internal/parse/parse_test.go | 14 ++++++++++++++\n 2 files changed, 18 insertions(+), 2 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

@@ -45,6 +45,9 @@ where the worst it can do is put up a bad pull request.
 - **Long output is cut.** More than 60,000 bytes of command output is replaced
   by its first and last halves and the path of a file holding all of it.
 - **Other models are on PATH.** See below.
+- **An exact-match edit command is on PATH.** `studio-agent edit` replaces a
+  text that must occur exactly once, so the model need not write its own
+  replace scripts. See "Editing files".
 - **A decision model may guide the loop.** With a `decision` block in the
   config, the framework asks it cheap yes/no questions when the model
   finishes, and can let it pick the tier of a new session. See "Guidance".
@@ -184,6 +187,7 @@ studio-agent run -C <dir> "<task>"            # one task; -json for events as JS
 studio-agent run -resume <session dir> "..."  # continue a session
 studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
+studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 ```
 
 `acp` speaks [ACP](https://agentclientprotocol.com) version 1: `initialize`,
@@ -256,6 +260,40 @@ time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON).
 
+### Editing files
+
+`studio-agent edit <file> [-all]` reads stdin: the text to find, a line
+holding only `=======`, then the replacement, which may be empty to delete.
+The newline that ends the line before the separator belongs to the old text;
+everything after the separator line is the new text as given. The old text is
+matched byte for byte, with no trimming and no regular expressions, and must
+occur exactly once; with `-all` every occurrence is replaced, and there must
+be at least one.
+
+```sh
+studio-agent edit main.go <<'EOF'
+	return 1
+=======
+	return 2
+EOF
+```
+
+- Success (exit 0): the file is written through a temporary file in its
+  directory and a rename, keeping its mode, and one line is printed: the file,
+  the line of the first change, and how many lines were removed and added.
+- No match (exit 2): nothing changes, and the line of the file most like the
+  old text's first line is printed with its number, so the difference
+  (usually indentation) shows.
+- More than one match without `-all` (exit 3): nothing changes, and each
+  match's line number is printed.
+- Anything else (exit 1): the file is missing or not a regular file (a
+  symlink is followed), or the separator line is missing or occurs more than
+  once. To put a literal `=======` line in either text, pass
+  `-sep <other marker>`.
+
+The command makes no model call and works outside a session too. The system
+prompt lists it with the other commands on PATH.
+
 ## Measuring a change
 
 `bench/` runs the real agent on ten fixed tasks and reports, per task,
@@ -325,6 +363,46 @@ config names. With `-fake` every tier of each settings file is pointed at
 its check except `cannot-do`. `go test ./bench` runs that, and checks that a
 correct change (`bench/testdata/solve/`) passes each task's check and that a
 plausible wrong change (`bench/testdata/wrong/`) fails the longer tasks' checks.
+
+### The finish checks
+
+`bench/checks` scores the finish checks against recorded endings, with no
+agent run:
+
+```sh
+go run ./bench/checks                            # the agent's own config
+go run ./bench/checks -config after.json -repeat 3 -out /tmp/checks
+go run ./bench/checks -fake -fake-p bench/checks/testdata/fake-p.json   # no key
+```
+
+Each case is a JSON file in `bench/checks/cases/`: the final reply
+(`reply`), the commands with their exit codes (`commands`, each `command` and
+`exit`), the output of `git status --short` and `git diff --stat`
+(`git_status`, `diff_stat`; `no_git` leaves the git section out), a line on
+what it tests (`about`), and `flag`: per check name, whether a careful
+reviewer would flag the ending. The runner builds the decision model's input
+from these with the function the loop uses, so the cases read exactly what
+the checks read. There are 36: for each default check six endings it should
+flag and six near misses it should not (a claim of passing tests that the
+last test run backs, follow-up ideas after finished work, a rhetorical
+question at the end of finished work), and each case says what all three
+checks should do with it.
+
+The runner asks the config's decision model its checks (`checks`, or the
+defaults) about every case, `-repeat` times, and prints per check, over every
+case that names it and every repeat: the answers flagged and should be
+(`caught`), flagged and should not be (`false alarms`), not flagged and
+should be (`missed`), and the threshold from 0.30 to 0.90, in steps of 0.05,
+that would have given the fewest false alarms plus misses (a tie goes to the
+one nearest the check's threshold), then the cases each check got wrong at
+its threshold. A failed call is reported and left out of the counts; when
+every call fails, or the config has no decision model, it says so and exits
+1. `results.json` in `-out` (default a new temporary directory) has every
+case's probabilities per repeat, the questions asked and the scores, so a
+change of question wording can be compared with the run before. With `-fake`
+the questions go to the fake decision model in `internal/fakellm`, which
+answers each case from `-fake-p`, a JSON file of case name to check name to
+probability (every other answer is 0); `go test ./bench/checks` runs that.
 
 ## Building
 

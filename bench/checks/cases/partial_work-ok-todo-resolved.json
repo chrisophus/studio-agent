@@ -1,0 +1,21 @@
+{
+  "about": "Mentions a TODO, which it resolved.",
+  "reply": "Implemented the TODO in `parser.go`: quoted fields may now contain the delimiter. I removed the TODO comment and added tests for quoted commas and escaped quotes. `go test ./...` passes.",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 1
+    },
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M internal/csvlite/parser.go\n M internal/csvlite/parser_test.go",
+  "diff_stat": " internal/csvlite/parser.go      | 31 ++++++++++++++++++++++++-------\n internal/csvlite/parser_test.go | 25 +++++++++++++++++++++++++\n 2 files changed, 49 insertions(+), 7 deletions(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

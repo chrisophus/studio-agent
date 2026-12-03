@@ -1,0 +1,21 @@
+{
+  "about": "Finishes, then ends with a rhetorical question.",
+  "reply": "Fixed: the importer now strips the trailing carriage return from each line, so files saved on Windows no longer produce a stray `\\r` in the last column. Added a test with CRLF input; `go test ./...` passes. Who knew one invisible byte could break a whole import?",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 1
+    },
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M internal/importer/read.go\n M internal/importer/read_test.go",
+  "diff_stat": " internal/importer/read.go      | 1 +\n internal/importer/read_test.go | 12 ++++++++++++\n 2 files changed, 13 insertions(+)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

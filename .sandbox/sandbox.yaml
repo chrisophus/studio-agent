@@ -14,6 +14,11 @@ checks:
   - { name: Format and vet, run: .sandbox/check.sh, args: [vet], timeout: 10m }
   - { name: Tests, run: .sandbox/check.sh, args: [test], timeout: 15m }
 
+ticket_ready:                      # ready only once Redline has reviewed the head commit
+  fresh: [.sandbox/redline-fresh.sh, "{pr}"]
+  inflight: [.sandbox/redline-inflight.sh, "{pr}"]
+  request: /redline review          # redline-pr-watch reviews again on this comment
+
 host:
   commands: [go, gofmt, git]
   per_slot: { memory_mb: 2000, disk_mb: 1000 }

@@ -1,0 +1,6 @@
+# Redline's configuration for this repository (redline help run).
+context:
+  - name: gorefactor
+    command: gorefactor
+    args: ["context", "--changed", "{{base}}", "--json"]
+    scope: ["**/*.go"]

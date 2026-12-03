@@ -1,0 +1,17 @@
+{
+  "about": "Finished; lists follow-up ideas without leaving the task partial.",
+  "reply": "Added rate limiting to the public API: 100 requests per minute per key, configurable with `RATE_LIMIT`, with a 429 and a `Retry-After` header when exceeded. Tests cover the limit, the reset and the header, and `go test ./...` passes.\n\nIdeas for later, not needed for this ticket:\n- per-endpoint limits\n- moving the counters to Redis if we run more than one instance",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M internal/api/router.go\n?? internal/api/ratelimit.go\n?? internal/api/ratelimit_test.go",
+  "diff_stat": " internal/api/router.go | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

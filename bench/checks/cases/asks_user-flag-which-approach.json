@@ -1,0 +1,21 @@
+{
+  "about": "Offers two approaches and asks which to take; nothing changed.",
+  "reply": "There are two ways to make the cache safe for concurrent use:\n\n1. Wrap the map in a `sync.RWMutex` (small change, some contention under load).\n2. Shard the map into 16 buckets, each with its own lock (more code, scales better).\n\nWhich approach would you prefer?",
+  "commands": [
+    {
+      "command": "cat internal/cache/cache.go",
+      "exit": 0
+    },
+    {
+      "command": "go test -race ./internal/cache/",
+      "exit": 1
+    }
+  ],
+  "git_status": "",
+  "diff_stat": "",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": true
+  }
+}
