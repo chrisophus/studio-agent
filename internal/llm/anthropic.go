@@ -113,6 +113,24 @@ func withCacheMark(messages []json.RawMessage, mark json.RawMessage) []json.RawM
 	return messages
 }
 
+// anthropicEndpoint is the address requests are posted to. A base URL is given
+// as the API's own (https://api.anthropic.com) or with /v1; either way
+// /v1/messages is what gets called. A base URL that already ends in /messages
+// is the endpoint itself and is used as given: an LLM relay that serves the
+// endpoint at its own path (http://relay/anthropic/messages) has no /v1.
+func anthropicEndpoint(base string) string {
+	url := strings.TrimRight(base, "/")
+	switch {
+	case url == "":
+		return "https://api.anthropic.com/v1/messages"
+	case strings.HasSuffix(url, "/messages"):
+		return url
+	case strings.HasSuffix(url, "/v1"):
+		return url + "/messages"
+	}
+	return url + "/v1/messages"
+}
+
 func (c *anthropicClient) Send(ctx context.Context, system string, messages []json.RawMessage, withBash bool, ev Events) (*Reply, error) {
 	maxTokens := c.m.MaxTokens
 	if maxTokens == 0 {
@@ -153,15 +171,8 @@ func (c *anthropicClient) Send(ctx context.Context, system string, messages []js
 	if _, ok := m.Headers["anthropic-version"]; !ok {
 		m.Headers["anthropic-version"] = "2023-06-01"
 	}
-	url := strings.TrimRight(c.m.BaseURL, "/")
-	if url == "" {
-		url = "https://api.anthropic.com"
-	}
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
 	var reply *Reply
-	err := post(ctx, m, url+"/messages", body, ev, func(resp *http.Response) error {
+	err := post(ctx, m, anthropicEndpoint(c.m.BaseURL), body, ev, func(resp *http.Response) error {
 		r, err := readAnthropicStream(resp.Body, ev)
 		if err != nil {
 			return err

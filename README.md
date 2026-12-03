@@ -63,7 +63,7 @@ With no config file, the three tiers use `ANTHROPIC_API_KEY` at
 `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`).
 
 Each tier names a wire format, so any tier can go through an LLM proxy:
-`"api": "anthropic"` posts to `{base_url}/v1/messages`, and `"api": "openai"`
+`"api": "anthropic"` posts to `{base_url}/v1/messages` (or to `base_url` itself when it already ends in `/messages`, for a relay that serves the endpoint at its own path), and `"api": "openai"`
 posts to `{base_url}/chat/completions`. Both stream the reply, so a long one
 does not run into a proxy's timeout; chat completions asks for
 `stream_options.include_usage` to get the token counts. Keys are named by

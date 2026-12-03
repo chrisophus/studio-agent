@@ -359,3 +359,16 @@ func TestOpenAIStreamRetriesAndWholeAnswers(t *testing.T) {
 		t.Errorf("n %d, reply %+v, text %q", n, reply, text)
 	}
 }
+
+func TestAnthropicEndpoint(t *testing.T) {
+	for base, want := range map[string]string{
+		"":                          "https://api.anthropic.com/v1/messages",
+		"https://api.anthropic.com": "https://api.anthropic.com/v1/messages",
+		"https://proxy.example/v1/": "https://proxy.example/v1/messages",
+		"http://127.0.0.1:8899/anthropic/messages": "http://127.0.0.1:8899/anthropic/messages",
+	} {
+		if got := anthropicEndpoint(base); got != want {
+			t.Errorf("anthropicEndpoint(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
