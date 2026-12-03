@@ -32,9 +32,13 @@ type Model struct {
 	Thinking string `json:"thinking,omitempty"`
 	// Stream "off" asks the chat completions format for the reply whole,
 	// for a proxy that cannot stream. Anthropic replies always stream.
-	Stream  string            `json:"stream,omitempty"`
-	Price   *Price            `json:"price,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
+	Stream string `json:"stream,omitempty"`
+	// CacheTTL is how long Anthropic keeps the prompt cache: "5m" (the
+	// default) or "1h", for sessions whose commands run longer than five
+	// minutes. Only Anthropic tiers take it.
+	CacheTTL string            `json:"cache_ttl,omitempty"`
+	Price    *Price            `json:"price,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
 	// Extra is merged into every request body, for proxy-specific fields.
 	Extra map[string]json.RawMessage `json:"extra,omitempty"`
 }
@@ -45,6 +49,9 @@ type Price struct {
 	Out        float64 `json:"out"`
 	CacheRead  float64 `json:"cache_read"`
 	CacheWrite float64 `json:"cache_write"`
+	// CacheWrite1h is the cache write price with a one-hour cache. Zero
+	// means twice In.
+	CacheWrite1h float64 `json:"cache_write_1h,omitempty"`
 }
 
 // Usage counts tokens. In is input that was neither read from nor written to
@@ -80,15 +87,28 @@ var knownPrices = []struct {
 	prefix string
 	p      Price
 }{
-	{"claude-opus-5-5", Price{4, 20, 0.20, 5}},
-	{"claude-sonnet-5-5", Price{2, 10, 0.10, 2.5}},
-	{"claude-haiku-5-5", Price{0.10, 0.50, 0.01, 0.125}},
-	{"claude-fable-5-2", Price{8, 40, 0.20, 10}},
-	{"gpt-6-luna", Price{0.10, 0.50, 0.01, 0}},
+	{"claude-opus-5-5", Price{4, 20, 0.20, 5, 8}},
+	{"claude-sonnet-5-5", Price{2, 10, 0.10, 2.5, 4}},
+	{"claude-haiku-5-5", Price{0.10, 0.50, 0.01, 0.125, 0.20}},
+	{"claude-fable-5-2", Price{8, 40, 0.20, 10, 16}},
+	{"gpt-6-luna", Price{0.10, 0.50, 0.01, 0, 0}},
 }
 
-// PriceOf is the model's configured price, or the list price if known.
+// PriceOf is the model's configured price, or the list price if known. With
+// a one-hour cache, CacheWrite is the one-hour write price.
 func (m Model) PriceOf() Price {
+	p := m.basePrice()
+	if m.CacheTTL == "1h" {
+		if p.CacheWrite1h != 0 {
+			p.CacheWrite = p.CacheWrite1h
+		} else {
+			p.CacheWrite = 2 * p.In
+		}
+	}
+	return p
+}
+
+func (m Model) basePrice() Price {
 	if m.Price != nil {
 		return *m.Price
 	}
@@ -103,6 +123,21 @@ func (m Model) PriceOf() Price {
 		}
 	}
 	return Price{}
+}
+
+// CheckCacheTTL refuses a cache_ttl other than "5m" or "1h", and any
+// cache_ttl on a tier whose format has no cache marks.
+func (m Model) CheckCacheTTL(tier string) error {
+	if m.CacheTTL == "" {
+		return nil
+	}
+	if m.API != "" && m.API != "anthropic" {
+		return fmt.Errorf(`tier %s: cache_ttl applies only to "api": "anthropic" tiers (this one is %q)`, tier, m.API)
+	}
+	if m.CacheTTL != "5m" && m.CacheTTL != "1h" {
+		return fmt.Errorf(`tier %s: cache_ttl %q is not "5m" or "1h"`, tier, m.CacheTTL)
+	}
+	return nil
 }
 
 // Key reads the model's key from its environment variable.

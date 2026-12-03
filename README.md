@@ -80,7 +80,17 @@ environment variable and never stored in the file.
 Other per-tier fields: `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
-know), `headers`, and `extra` (merged into every request body).
+know; `cache_write_1h` sets the one-hour cache write price), `headers`,
+`extra` (merged into every request body), and `cache_ttl`.
+
+`cache_ttl` is how long Anthropic keeps the prompt cache: `"5m"` (the default)
+or `"1h"`. With `"1h"` both cache marks, on the system prompt and on the last
+message, ask for the one-hour lifetime, so a session whose commands run longer
+than five minutes still reads its cache on the next request. A one-hour write
+costs more: the meter counts cache writes at twice the input price, or at the
+tier's `price.cache_write_1h` when it gives one. Any other value, or
+`cache_ttl` on an `"api": "openai"` tier (which has no cache marks), is refused
+when the config is loaded.
 
 What helper calls cost is added to the session's meter.
 
