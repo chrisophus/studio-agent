@@ -73,7 +73,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `studio-agent: a coding agent driven by another program
 
   studio-agent acp                        speak the Agent Client Protocol on stdin/stdout
-  studio-agent run [-C dir] [-tier T] [-resume dir] [-json] "<task>"
+  studio-agent run [-C dir] [-tier T] [-resume dir] [-json] [-label key=value ...] "<task>"
                                           run one task and print the final reply
   studio-agent ask -tier T [-system S] "<prompt>"
                                           one reply from a model; stdin is added to the prompt
@@ -81,6 +81,7 @@ func usage() {
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
   studio-agent stats [-json] [-since 24h] [dir ...]
+                                          (-curve <session>: context size of each model call)
                                           one row per session: prompts, calls, cost, time;
                                           dir is a session or a directory of sessions
   studio-agent edit <file> [-all] [-sep M]
@@ -109,6 +110,12 @@ func taskText(args []string) (string, error) {
 	return strings.Join(args, " "), nil
 }
 
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
 func cmdRun(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	dir := fs.String("C", ".", "the directory to work in")
@@ -116,6 +123,8 @@ func cmdRun(ctx context.Context, args []string) error {
 	resume := fs.String("resume", "", "continue the session in this directory")
 	asJSON := fs.Bool("json", false, "print events as JSON lines instead of text")
 	quiet := fs.Bool("quiet", false, "print only the final reply")
+	var labelArgs stringList
+	fs.Var(&labelArgs, "label", "a label for the session, key=value (repeatable); keys: "+strings.Join(agent.LabelKeys, ", "))
 	_ = fs.Parse(args)
 	task, err := taskText(fs.Args())
 	if err != nil {
@@ -123,6 +132,10 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	if strings.TrimSpace(task) == "" {
 		return fmt.Errorf("run needs a task")
+	}
+	labels, err := agent.ParseLabels(labelArgs)
+	if err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -132,7 +145,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	if *resume != "" {
 		s, err = agent.Load(cfg, *resume)
 	} else {
-		s, err = agent.New(cfg, agent.Options{Cwd: *dir, Tier: *tier})
+		s, err = agent.New(cfg, agent.Options{Cwd: *dir, Tier: *tier, Labels: labels})
 	}
 	if err != nil {
 		return err
@@ -302,8 +315,12 @@ func cmdDecide(ctx context.Context, args []string) error {
 func cmdStats(args []string) error {
 	fs := flag.NewFlagSet("stats", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print the sessions and their totals as JSON")
+	curve := fs.String("curve", "", "print the context size of each model call of this session")
 	sinceFlag := fs.String("since", "", "only sessions active within this long, such as 24h or 7d")
 	_ = fs.Parse(args)
+	if *curve != "" {
+		return stats.WriteCurve(os.Stdout, *curve)
+	}
 	since, err := stats.Since(*sinceFlag)
 	if err != nil {
 		return err

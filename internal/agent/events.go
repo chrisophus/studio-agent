@@ -21,7 +21,7 @@ const EventsFile = "events.jsonl"
 // Event is one line of the event log. Which fields are set depends on Type.
 type Event struct {
 	Time time.Time `json:"time"`
-	// Type is "prompt", "model", "command", "edit", "tier" or "checks".
+	// Type is "prompt", "model", "command", "edit", "reread", "tier" or "checks".
 	Type string `json:"type"`
 
 	// Phase is "start" or "end" for a prompt event.
@@ -61,6 +61,27 @@ type Event struct {
 	BytesAfter     int    `json:"bytes_after,omitempty"`
 	// FirstChanged is the index of the first message an edit changed.
 	FirstChanged int `json:"first_changed,omitempty"`
+	// What an edit removed or shortened, in numbers only.
+	MessagesRemoved   int  `json:"messages_removed,omitempty"`
+	MessagesShortened int  `json:"messages_shortened,omitempty"`
+	MessagesAdded     int  `json:"messages_added,omitempty"`
+	ToolResults       int  `json:"tool_results,omitempty"`
+	ToolResultBytes   int  `json:"tool_result_bytes,omitempty"`
+	AssistantTexts    int  `json:"assistant_texts,omitempty"`
+	AssistantBytes    int  `json:"assistant_text_bytes,omitempty"`
+	UserTexts         int  `json:"user_texts,omitempty"`
+	UserBytes         int  `json:"user_text_bytes,omitempty"`
+	ImageRemoved      bool `json:"image_removed,omitempty"`
+	// ContextBefore and ContextAfter are the context sizes in tokens the
+	// model call before the edit and the first call after it reported.
+	ContextBefore int64 `json:"context_before,omitempty"`
+	ContextAfter  int64 `json:"context_after,omitempty"`
+	// PriceCacheWrite and PriceCacheRead are the tier's rates, dollars per
+	// million tokens, on an adopted edit.
+	PriceCacheWrite float64 `json:"price_cache_write,omitempty"`
+	PriceCacheRead  float64 `json:"price_cache_read,omitempty"`
+	// CallsSinceEdit is a reread event's: model calls made since the edit.
+	CallsSinceEdit int `json:"calls_since_edit,omitempty"`
 
 	// P and Threshold are a tier event's.
 	P         float64 `json:"p,omitempty"`
@@ -171,14 +192,32 @@ type editStat struct {
 	messagesBefore, messagesAfter int
 	bytesBefore, bytesAfter       int
 	firstChanged                  int
+	diff                          editDiff
+	contextBefore                 int64
 }
 
-func (s *Session) editEvent(outcome string, e editStat) {
+// editEvent records how an edit ended. reply is the first model reply after
+// it, when there was one.
+func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 	f := map[string]any{"outcome": outcome, "messages_before": e.messagesBefore,
 		"bytes_before": e.bytesBefore, "bytes_after": e.bytesAfter}
 	// An unusable edit has no messages to count.
 	if outcome != "unusable" {
+		d := e.diff
 		f["messages_after"], f["first_changed"] = e.messagesAfter, e.firstChanged
+		f["messages_removed"], f["messages_shortened"], f["messages_added"] = d.removed, d.shortened, d.added
+		f["tool_results"], f["tool_result_bytes"] = d.results, d.resultBytes
+		f["assistant_texts"], f["assistant_text_bytes"] = d.assistant, d.assistantByte
+		f["user_texts"], f["user_text_bytes"] = d.user, d.userBytes
+		f["image_removed"] = d.image
+		f["context_before"] = e.contextBefore
+		if reply != nil {
+			f["context_after"] = reply.Context()
+		}
+		if outcome == "adopted" {
+			p := s.client.Model().PriceOf()
+			f["price_cache_write"], f["price_cache_read"] = p.CacheWrite, p.CacheRead
+		}
 	}
 	s.event("edit", f)
 }

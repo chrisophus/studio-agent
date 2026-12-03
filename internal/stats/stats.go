@@ -48,11 +48,38 @@ type Row struct {
 	// LastStop is how the last prompt ended: a stop reason, "cancelled",
 	// "error", or "unfinished" when it has no end (still running, or the
 	// process died).
-	LastStop   string    `json:"last_stop,omitempty"`
-	Created    time.Time `json:"created,omitzero"`
-	LastActive time.Time `json:"last_active,omitzero"`
+	// TokensRemoved, EditCost, EditSaved and EditNet add up the session's
+	// adopted edits (see Edit). The saving counts only the model calls made
+	// so far. Nil for a session written before edits were measured.
+	TokensRemoved *int64   `json:"tokens_removed"`
+	EditCost      *float64 `json:"edit_cost"`
+	EditSaved     *float64 `json:"edit_saved"`
+	EditNet       *float64 `json:"edit_net"`
+	// Rereads counts commands that repeated one an edit had removed the
+	// result of.
+	Rereads *int `json:"rereads"`
+	// Edits are the adopted edits one by one.
+	Edits []Edit `json:"edits,omitempty"`
+	// Ticket is the session's ticket label; Labels are all of them.
+	Ticket     string            `json:"ticket,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	LastStop   string            `json:"last_stop,omitempty"`
+	Created    time.Time         `json:"created,omitzero"`
+	LastActive time.Time         `json:"last_active,omitzero"`
 
 	usage llm.Usage
+}
+
+// Edit is what one adopted transcript edit cost and saved, in dollars. Cost
+// is the first later call's cache-write tokens at the cache-write rate, less
+// reading the same tokens from the cache. Saved is the tokens removed, for
+// each later model call so far, at the cache-read rate.
+type Edit struct {
+	TokensRemoved int64   `json:"tokens_removed"`
+	LaterCalls    int     `json:"later_calls"`
+	Cost          float64 `json:"cost"`
+	Saved         float64 `json:"saved"`
+	Net           float64 `json:"net"`
 }
 
 // Report is what `studio-agent stats -json` prints.
@@ -102,7 +129,7 @@ func Read(dir string) (Row, error) {
 	final := m.Context
 	r := Row{ID: m.ID, Dir: dir, Tier: m.Tier, Cost: m.Cost + helpers, HelperCost: helpers,
 		CacheReadShare: m.Usage.CacheReadShare(), OutTokens: m.Usage.Out, FinalContext: &final,
-		Created: m.Created, usage: m.Usage}
+		Created: m.Created, usage: m.Usage, Labels: m.Labels, Ticket: m.Labels["ticket"]}
 	if c := m.TierChoice; c != nil && c.Error == "" {
 		p := c.P
 		r.TierP = &p
@@ -119,6 +146,10 @@ func Read(dir string) (Row, error) {
 	var prompts, calls, commands, edits, flagged int
 	var modelS, commandS float64
 	var peak int64
+	var rereads int
+	var lastModel llm.Usage
+	var adopted []adoptedEdit
+	oldEdit := false
 	for _, e := range events {
 		switch e.Type {
 		case "prompt":
@@ -132,6 +163,10 @@ func Read(dir string) (Row, error) {
 			calls++
 			modelS += e.Seconds
 			if e.Error == "" {
+				lastModel = e.Usage
+				for i := range adopted {
+					adopted[i].later++
+				}
 				peak = max(peak, e.Usage.In+e.Usage.CacheRead+e.Usage.CacheWrite+e.Usage.Out)
 			}
 		case "command":
@@ -140,7 +175,14 @@ func Read(dir string) (Row, error) {
 		case "edit":
 			if e.Outcome == "adopted" {
 				edits++
+				if e.ContextBefore == 0 || e.ContextAfter == 0 {
+					oldEdit = true
+				} else {
+					adopted = append(adopted, adoptedEdit{e: e, first: lastModel})
+				}
 			}
+		case "reread":
+			rereads++
 		case "checks":
 			for _, a := range e.Answers {
 				if a.Flagged {
@@ -149,6 +191,19 @@ func Read(dir string) (Row, error) {
 			}
 		}
 	}
+	if !oldEdit {
+		var removed int64
+		var cost, saved float64
+		for _, a := range adopted {
+			ed := a.edit()
+			r.Edits = append(r.Edits, ed)
+			removed += ed.TokensRemoved
+			cost += ed.Cost
+			saved += ed.Saved
+		}
+		net := saved - cost
+		r.TokensRemoved, r.EditCost, r.EditSaved, r.EditNet, r.Rereads = &removed, &cost, &saved, &net, &rereads
+	}
 	r.Prompts, r.ModelCalls, r.Commands = &prompts, &calls, &commands
 	r.ModelSeconds, r.CommandSeconds = &modelS, &commandS
 	r.PeakContext, r.EditsAdopted, r.ChecksFlagged = &peak, &edits, &flagged
@@ -156,6 +211,23 @@ func Read(dir string) (Row, error) {
 		r.LastActive = events[n-1].Time
 	}
 	return r, nil
+}
+
+// adoptedEdit is an adopted edit's event, the usage of the first model call
+// after it and the number of model calls made later.
+type adoptedEdit struct {
+	e     agent.Event
+	first llm.Usage
+	later int
+}
+
+func (a adoptedEdit) edit() Edit {
+	removed := a.e.ContextBefore - a.e.ContextAfter
+	// Writing the tokens to the cache cost the write rate instead of the
+	// read rate.
+	cost := float64(a.first.CacheWrite) * (a.e.PriceCacheWrite - a.e.PriceCacheRead) / 1e6
+	saved := float64(removed) * float64(a.later) * a.e.PriceCacheRead / 1e6
+	return Edit{TokensRemoved: removed, LaterCalls: a.later, Cost: cost, Saved: saved, Net: saved - cost}
 }
 
 // Collect reads every session under paths that was active within since (all
@@ -211,6 +283,16 @@ func total(rows []Row) Row {
 		addInt(&t.Commands, r.Commands)
 		addInt(&t.EditsAdopted, r.EditsAdopted)
 		addInt(&t.ChecksFlagged, r.ChecksFlagged)
+		addInt(&t.Rereads, r.Rereads)
+		if r.TokensRemoved != nil {
+			if t.TokensRemoved == nil {
+				t.TokensRemoved = new(int64)
+			}
+			*t.TokensRemoved += *r.TokensRemoved
+		}
+		addFloat(&t.EditCost, r.EditCost)
+		addFloat(&t.EditSaved, r.EditSaved)
+		addFloat(&t.EditNet, r.EditNet)
 		addFloat(&t.ModelSeconds, r.ModelSeconds)
 		addFloat(&t.CommandSeconds, r.CommandSeconds)
 		if r.PeakContext != nil && (t.PeakContext == nil || *r.PeakContext > *t.PeakContext) {
@@ -246,7 +328,7 @@ func Since(s string) (time.Duration, error) {
 // row. An empty cell is a number the session's files do not give.
 func WriteText(w io.Writer, rep Report) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SESSION\tTIER\tPROMPTS\tCALLS\tCMDS\tCOST\tHELPERS\tCACHED\tOUT\tMODEL_S\tCMD_S\tPEAK_CTX\tCTX\tEDITS\tFLAGGED\tLAST")
+	fmt.Fprintln(tw, "SESSION\tTIER\tPROMPTS\tCALLS\tCMDS\tCOST\tHELPERS\tCACHED\tOUT\tMODEL_S\tCMD_S\tPEAK_CTX\tCTX\tEDITS\tTOK_REMOVED\tEDIT_COST\tEDIT_SAVED\tEDIT_NET\tREREADS\tFLAGGED\tLAST\tTICKET")
 	rows := append(append([]Row(nil), rep.Sessions...), rep.Totals)
 	for i, r := range rows {
 		id, tier := r.ID, r.Tier
@@ -256,11 +338,46 @@ func WriteText(w io.Writer, rep Report) error {
 		if r.TierP != nil {
 			tier += fmt.Sprintf(" (p=%.2f)", *r.TierP)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t$%.2f\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t$%.2f\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			id, tier, intCell(r.Prompts), intCell(r.ModelCalls), intCell(r.Commands),
 			r.Cost, r.HelperCost, 100*r.CacheReadShare, r.OutTokens,
 			secCell(r.ModelSeconds), secCell(r.CommandSeconds), int64Cell(r.PeakContext), int64Cell(r.FinalContext),
-			intCell(r.EditsAdopted), intCell(r.ChecksFlagged), r.LastStop)
+			intCell(r.EditsAdopted), int64Cell(r.TokensRemoved), dollarCell(r.EditCost), dollarCell(r.EditSaved), dollarCell(r.EditNet), intCell(r.Rereads), intCell(r.ChecksFlagged), r.LastStop, r.Ticket)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(w, "Edit saving counts only the model calls made so far: tokens removed times later calls, at the cache-read rate.")
+	return err
+}
+
+func dollarCell(v *float64) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprintf("$%.4f", *v)
+}
+
+// WriteCurve prints one line for each successful model call of the session in
+// dir: turn, context tokens, share of input read from the cache, and "edit"
+// on a call that follows an adopted edit of the transcript.
+func WriteCurve(w io.Writer, dir string) error {
+	events, err := agent.ReadEvents(dir)
+	if err != nil {
+		return fmt.Errorf("%s: no event log: %w", dir, err)
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "TURN\tCONTEXT\tCACHED\tAFTER_EDIT")
+	for i, e := range events {
+		if e.Type != "model" || e.Error != "" {
+			continue
+		}
+		u := e.Usage
+		mark := ""
+		if i+1 < len(events) && events[i+1].Type == "edit" && events[i+1].Outcome == "adopted" {
+			mark = "edit"
+		}
+		fmt.Fprintf(tw, "%d\t%d\t%.0f%%\t%s\n", e.Turn, u.In+u.CacheRead+u.CacheWrite+u.Out, 100*u.CacheReadShare(), mark)
 	}
 	return tw.Flush()
 }

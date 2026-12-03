@@ -184,6 +184,8 @@ studio-agent acp                              # Agent Client Protocol on stdin/s
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
 studio-agent run -resume <session dir> "..."  # continue a session
 studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
+studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)
+studio-agent stats -curve <session dir>       # context size of each model call
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 ```
@@ -213,7 +215,11 @@ API keeps refusing, still reports what it spent: the JSON-RPC error (code -32603
 response's), `costUSD`, `promptCostUSD`, `turns` and `contextTokens`. `run
 -json` ends with a `result` event either way, with `cost` and `usage` for the
 session, `prompt_cost` and `prompt_usage` for this prompt, and on failure
-`stop` `"error"` and `error`. `session/new` accepts `_meta.tier` to choose
+`stop` `"error"` and `error`. `session/new` also copies `_meta.ticket`, `sandbox`, `project`, `repo`,
+`pullRequest` and `requester` into `meta.json` under `labels`, each when it is
+a string of at most 200 characters (`run -label key=value` sets the same keys;
+a fork keeps its parent's labels), so a session can be joined with how its
+ticket ended. `session/new` accepts `_meta.tier` to choose
 which tier runs the loop, or `"auto"` (see "Guidance"). The agent never asks
 for permission (`session/request_permission` is never sent), and says so:
 `initialize`'s response has `_meta.requestsPermission: false`, so a driver can
@@ -236,7 +242,8 @@ per event. Every line has `time` (UTC) and `type`:
 | `prompt` | a prompt starts and ends | `phase` (`start` or `end`); at the end `stop` (a stop reason, `cancelled` or `error`), `seconds`, `usage` and `cost` (this prompt's, helpers included), and `error` when it failed |
 | `model` | each request to the loop's model that got a reply or failed | `tier`, `model`, `turn`, `first_byte_s` (seconds to the first streamed byte), `seconds` (retries included), `usage` (`in` uncached, `cache_read`, `cache_write`, `out`), `cost`, `stop`, `tool_calls`, `retries`, and `error` when it failed |
 | `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled` |
-| `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after` and `first_changed` (the index of the first changed message) |
+| `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
+| `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
 | `tier` | an `auto` session picks its tier | `tier`, `p`, `threshold`, and `error` when the decision model failed |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 
@@ -411,3 +418,23 @@ go test -race ./...
 
 Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
+
+For each adopted edit, `stats` works out whether it paid off, and sums the
+edits per session (`tokens_removed`, `edit_cost`, `edit_saved`, `edit_net`,
+`rereads`; `-json` also lists each in `edits`):
+
+- tokens removed: context before the edit minus the first call after it;
+- cost: that call's cache-write tokens at the tier's cache-write rate, less
+  what reading the same tokens from the cache would have cost;
+- saved: tokens removed times the model calls made after that call, at the
+  cache-read rate;
+- net: saved less cost, in dollars.
+
+The saving counts only the calls made so far (the table says so), so a
+session that goes on keeps adding to it. `rereads` is the number of `reread`
+events. A session whose edits were logged before these numbers existed leaves
+them empty. `-json` prints all of a session's `labels`; the table shows
+`ticket`. `studio-agent stats -curve <session dir>` prints one line for each
+model call: turn, context tokens, the share of its input read from the cache,
+and `edit` on a call that follows an adopted edit, for reading or plotting
+how the context grew and where it was cut.
