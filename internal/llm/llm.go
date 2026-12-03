@@ -20,6 +20,10 @@ type Model struct {
 	// "openai" (POST {base}/chat/completions).
 	API     string `json:"api"`
 	BaseURL string `json:"base_url"`
+	// BaseURLEnv names an environment variable holding the address. When
+	// it is set and non-empty it wins over BaseURL, which is then the
+	// fallback. The address is not a secret: commands keep the variable.
+	BaseURLEnv string `json:"base_url_env,omitempty"`
 	// KeyEnv names the environment variable holding the key. The key itself
 	// is never stored in config.
 	KeyEnv string `json:"key_env"`
@@ -146,6 +150,23 @@ func (m Model) CheckCacheTTL(tier string) error {
 	}
 	if m.CacheTTL != "5m" && m.CacheTTL != "1h" {
 		return fmt.Errorf(`tier %s: cache_ttl %q is not "5m" or "1h"`, tier, m.CacheTTL)
+	}
+	return nil
+}
+
+// ResolveBaseURL takes the tier's address from BaseURLEnv when that
+// variable is set and non-empty, keeping BaseURL as the fallback. A tier
+// whose variable is unset with no BaseURL to fall back on is refused.
+func (m *Model) ResolveBaseURL(tier string) error {
+	if m.BaseURLEnv == "" {
+		return nil
+	}
+	if v := os.Getenv(m.BaseURLEnv); v != "" {
+		m.BaseURL = v
+		return nil
+	}
+	if m.BaseURL == "" {
+		return fmt.Errorf("tier %s: %s is not set (its base_url_env) and the tier has no base_url", tier, m.BaseURLEnv)
 	}
 	return nil
 }

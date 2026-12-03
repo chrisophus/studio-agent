@@ -119,9 +119,14 @@ func Load() (*Config, error) {
 		c.Tiers[name] = d
 	}
 	for _, name := range c.TierNames() {
-		if err := c.Tiers[name].CheckCacheTTL(name); err != nil {
+		m := c.Tiers[name]
+		if err := m.ResolveBaseURL(name); err != nil {
 			return nil, err
 		}
+		if err := m.CheckCacheTTL(name); err != nil {
+			return nil, err
+		}
+		c.Tiers[name] = m
 	}
 	if c.Main == "" {
 		c.Main = Strong

@@ -71,7 +71,7 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 	}
 	url := strings.TrimRight(c.m.BaseURL, "/")
 	if url == "" {
-		return nil, fmt.Errorf("model %s has no base_url", c.m.Model)
+		return nil, fmt.Errorf("model %s has no base_url (or base_url_env)", c.m.Model)
 	}
 	stream := c.m.Stream != "off"
 	if stream {
