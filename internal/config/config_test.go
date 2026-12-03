@@ -135,3 +135,53 @@ func TestOpenAITierWithOnlyBaseURLEnv(t *testing.T) {
 		t.Errorf("path = %q, reply = %+v", path, reply)
 	}
 }
+
+func TestDecisionEndpoint(t *testing.T) {
+	for _, c := range []struct{ api, url, wantAPI, wantURL string }{
+		{"", "http://r", "decisions", "http://r/v1/decisions"},
+		{"systemone", "http://r/", "systemone", "http://r/v1/systemone"},
+		{"", "http://r/v1", "decisions", "http://r/v1/decisions"},
+		{"decisions", "http://r/p/decisions", "decisions", "http://r/p/decisions"},
+		{"", "http://r/p/systemone/", "systemone", "http://r/p/systemone"},
+		{"systemone", "http://r/p/systemone", "systemone", "http://r/p/systemone"},
+		{"", "http://r/p/decisions", "decisions", "http://r/p/decisions"},
+	} {
+		api, url, err := Decision{API: c.api, URL: c.url}.Endpoint()
+		if err != nil || api != c.wantAPI || url != c.wantURL {
+			t.Errorf("%+v = %s %s %v", c, api, url, err)
+		}
+	}
+}
+
+func TestDecisionLoad(t *testing.T) {
+	if c := load(t, `{"decision": {"url": "http://r/p/systemone", "model": "m"}}`); c.Decision.URL != "http://r/p/systemone" {
+		t.Errorf("url = %s", c.Decision.URL)
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	write := func(body string) {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", p)
+	}
+	write(`{"decision": {"api": "decisions", "url": "http://r/p/systemone", "model": "m"}}`)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "disagrees") {
+		t.Errorf("mismatch err = %v", err)
+	}
+	write(`{"decision": {"url_env": "DEC_URL_T", "url": "http://fallback", "model": "m"}}`)
+	t.Setenv("DEC_URL_T", "")
+	c, err := Load()
+	if err != nil || c.Decision.URL != "http://fallback" {
+		t.Fatalf("fallback: %v %+v", err, c)
+	}
+	t.Setenv("DEC_URL_T", "http://relay/p/systemone")
+	c, err = Load()
+	if err != nil || c.Decision.URL != "http://relay/p/systemone" {
+		t.Fatalf("env: %v %+v", err, c)
+	}
+	write(`{"decision": {"url_env": "DEC_URL_T", "model": "m"}}`)
+	t.Setenv("DEC_URL_T", "")
+	if _, err := Load(); err == nil {
+		t.Error("unset url_env without url accepted")
+	}
+}

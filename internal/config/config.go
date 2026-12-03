@@ -28,8 +28,13 @@ const (
 type Decision struct {
 	// API is "decisions" (POST {url}/v1/decisions) or "systemone"
 	// (POST {url}/v1/systemone).
+	// A URL ending in /decisions or /systemone is the endpoint itself and
+	// is posted to as given (for an LLM relay); any other URL gets /v1/<api>
+	// appended. URLEnv names a variable holding the URL; when set and
+	// non-empty it wins over URL.
 	API    string `json:"api"`
 	URL    string `json:"url"`
+	URLEnv string `json:"url_env,omitempty"`
 	KeyEnv string `json:"key_env"`
 	Model  string `json:"model"`
 	// PerM is dollars per million input tokens.
@@ -128,6 +133,11 @@ func Load() (*Config, error) {
 		}
 		c.Tiers[name] = m
 	}
+	if c.Decision != nil {
+		if err := c.Decision.resolve(); err != nil {
+			return nil, err
+		}
+	}
 	if c.Main == "" {
 		c.Main = Strong
 	}
@@ -141,6 +151,45 @@ func Load() (*Config, error) {
 		c.MaxParallel = DefaultMaxParallel
 	}
 	return c, nil
+}
+
+func (d *Decision) resolve() error {
+	if d.URLEnv != "" {
+		if v := os.Getenv(d.URLEnv); v != "" {
+			d.URL = v
+		} else if d.URL == "" {
+			return fmt.Errorf("decision: url_env %s is not set and there is no url", d.URLEnv)
+		}
+	}
+	_, _, err := d.Endpoint()
+	return err
+}
+
+// Endpoint returns the API and the full address to post to. A URL ending in
+// /decisions or /systemone is the endpoint itself; it names the API when
+// none is set and must agree with one that is.
+func (d Decision) Endpoint() (api, url string, err error) {
+	u := strings.TrimRight(d.URL, "/")
+	last := u[strings.LastIndex(u, "/")+1:]
+	named := last == "decisions" || last == "systemone"
+	api = d.API
+	if named {
+		if api == "" {
+			api = last
+		} else if api != last {
+			return "", "", fmt.Errorf("decision: api %q disagrees with url %s, which ends in /%s", api, d.URL, last)
+		}
+	}
+	if api == "" {
+		api = "decisions"
+	}
+	if api != "decisions" && api != "systemone" {
+		return "", "", fmt.Errorf("unknown decision api %q (want decisions or systemone)", api)
+	}
+	if named {
+		return api, u, nil
+	}
+	return api, strings.TrimSuffix(u, "/v1") + "/v1/" + api, nil
 }
 
 // TierNames lists the configured tiers in a stable order.
