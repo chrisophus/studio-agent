@@ -1,0 +1,47 @@
+package acpserver
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+func TestAutoTierAndChecksShowAsThoughts(t *testing.T) {
+	strong := fakellm.New(t)
+	medium := fakellm.New(t, fakellm.Step{Text: "Done, tests pass."}, fakellm.Step{Text: "No tests exist."})
+	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.9, "tests_unverified": 0.95})
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: strong.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+		"medium": {API: "anthropic", BaseURL: medium.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"},
+	}, Decision: &config.Decision{URL: d.URL(), Model: "decision-3.0"}}
+	conn, rec := connectWith(t, cfg)
+	ctx := context.Background()
+	tier, _ := json.Marshal("auto")
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}, Meta: acp.Meta{"tier": tier}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("fix the typo")}}); err != nil {
+		t.Fatal(err)
+	}
+	if medium.Requests() != 2 || strong.Requests() != 0 {
+		t.Errorf("medium got %d requests, strong %d", medium.Requests(), strong.Requests())
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	lines := strings.Split(strings.TrimSpace(rec.thought.String()), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "[tier] medium") ||
+		!strings.HasPrefix(lines[1], "[checks] tests_unverified 0.95 (flagged), partial_work 0.00") {
+		t.Errorf("thoughts: %q", lines)
+	}
+}

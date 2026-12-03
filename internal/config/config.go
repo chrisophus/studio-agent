@@ -18,6 +18,9 @@ const (
 	Strong = "strong"
 	Medium = "medium"
 	Cheap  = "cheap"
+	// Auto is not a tier: a session started with it picks medium or strong
+	// when its first prompt arrives.
+	Auto = "auto"
 )
 
 // Decision is the decision model: it answers yes/no questions with a
@@ -31,6 +34,21 @@ type Decision struct {
 	Model  string `json:"model"`
 	// PerM is dollars per million input tokens.
 	PerM float64 `json:"per_m,omitempty"`
+	// Checks are asked when the model finishes a prompt. Nil means the
+	// agent's defaults; an empty list turns finish checks off.
+	Checks []Check `json:"checks"`
+	// AutoThreshold is how sure the decision model must be that a task is
+	// small and safe before a session started with tier "auto" gives it to
+	// the medium tier. Zero means 0.8.
+	AutoThreshold float64 `json:"auto_threshold,omitempty"`
+}
+
+// Check is one yes/no question about how the model ended a prompt. A yes at
+// or above Threshold sends the model back to look again.
+type Check struct {
+	Name      string  `json:"name"`
+	Ask       string  `json:"ask"`
+	Threshold float64 `json:"threshold"`
 }
 
 // Config is the agent's settings file.

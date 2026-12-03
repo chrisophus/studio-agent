@@ -83,6 +83,12 @@ func connect(t *testing.T, f *fakellm.Model) (*acp.ClientSideConnection, *record
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
 		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
 	}}
+	return connectWith(t, cfg)
+}
+
+// connectWith is connect with a config of the test's own.
+func connectWith(t *testing.T, cfg *config.Config) (*acp.ClientSideConnection, *recorder) {
+	t.Helper()
 	toAgentR, toAgentW := io.Pipe()
 	toClientR, toClientW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())

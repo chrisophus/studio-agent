@@ -287,6 +287,10 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))}),
 				acp.WithUpdateRawOutput(map[string]any{"exit": exit, "seconds": took.Seconds()})))
 		},
+		// The framework's own guidance shows as reasoning: the client sees
+		// it without it becoming part of the agent's answer.
+		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
+		Tier:   func(c agent.TierChoice) { send(acp.UpdateAgentThoughtText(c.String() + "\n")) },
 	})
 	if err != nil {
 		return acp.PromptResponse{}, err
