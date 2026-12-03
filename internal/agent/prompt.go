@@ -2,7 +2,8 @@ package agent
 
 import (
 	"fmt"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -33,6 +34,22 @@ var knownTools = []struct{ name, what string }{
 	{"gh", "GitHub's CLI"},
 }
 
+// onPath reports whether an executable file called name is in one of the
+// directories of path. exec.LookPath would search the agent's own PATH, which
+// is not the one its commands run with.
+func onPath(name, path string) bool {
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // systemPrompt builds a session's system prompt. It is built once and stored:
 // changing it mid-session would invalidate the model's earlier reasoning.
 func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDecision bool, extra ...string) string {
@@ -40,8 +57,9 @@ func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDec
 	fmt.Fprintf(&b, corePrompt, transcriptPath, imagePart)
 
 	b.WriteString("\n\nAlso on PATH in this environment:\n")
+	path := commandPath()
 	for _, t := range knownTools {
-		if _, err := exec.LookPath(t.name); err == nil {
+		if onPath(t.name, path) {
 			fmt.Fprintf(&b, "- %s: %s\n", t.name, t.what)
 		}
 	}
