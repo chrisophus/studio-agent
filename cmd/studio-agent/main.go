@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,7 +24,6 @@ import (
 	"github.com/chrisophus/studio-agent/internal/acpserver"
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
-	"github.com/chrisophus/studio-agent/internal/decide"
 	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
@@ -37,8 +37,10 @@ func main() {
 	var err error
 	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
 	case "acp":
+		guardKeys()
 		err = cmdACP(ctx)
 	case "run":
+		guardKeys()
 		err = cmdRun(ctx, args)
 	case "ask":
 		err = cmdAsk(ctx, args)
@@ -185,20 +187,29 @@ func printer(asJSON, quiet bool) agent.Events {
 	}
 }
 
-// charge records what a helper call cost in the calling session's ledger, so
-// the session's status line includes it.
-func charge(kind, model string, u llm.Usage, cost float64) {
-	dir := os.Getenv("STUDIO_AGENT_SESSION")
-	if dir == "" {
-		return
+// helper runs a helper command. Started by the agent's bash, it has no model
+// keys, so it asks the running agent to make the call; run anywhere else it
+// calls the model itself.
+func helper(ctx context.Context, req agent.HelperRequest) error {
+	var res agent.HelperResult
+	if sock := os.Getenv(agent.SocketEnv); sock != "" {
+		var err error
+		if res, err = agent.CallHelper(ctx, sock, req); err != nil {
+			return err
+		}
+	} else {
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		res = agent.RunHelper(ctx, cfg, os.Getenv(agent.SessionEnv), req)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "ledger.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
+	fmt.Print(res.Stdout)
+	fmt.Fprint(os.Stderr, res.Stderr)
+	if res.Error != "" {
+		return errors.New(res.Error)
 	}
-	defer f.Close()
-	b, _ := json.Marshal(map[string]any{"time": time.Now().UTC(), "kind": kind, "model": model, "usage": u, "cost": cost})
-	_, _ = f.Write(append(b, '\n'))
+	return nil
 }
 
 func stdinText() string {
@@ -221,24 +232,7 @@ func cmdAsk(ctx context.Context, args []string) error {
 	if strings.TrimSpace(prompt) == "" {
 		return fmt.Errorf("ask needs a prompt (as arguments, on stdin, or both)")
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	client, err := cfg.Client(*tier)
-	if err != nil {
-		return err
-	}
-	reply, err := client.Send(ctx, *system, []json.RawMessage{client.UserMessage(prompt, nil)}, false, llm.Events{})
-	if err != nil {
-		return err
-	}
-	charge("ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()))
-	fmt.Println(strings.TrimSpace(reply.Text))
-	if reply.Stop != llm.StopEnd {
-		return fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
-	}
-	return nil
+	return helper(ctx, agent.HelperRequest{Kind: "ask", Tier: *tier, System: *system, Text: prompt})
 }
 
 func cmdSub(ctx context.Context, args []string) error {
@@ -253,27 +247,11 @@ func cmdSub(ctx context.Context, args []string) error {
 	if strings.TrimSpace(task) == "" {
 		return fmt.Errorf("sub needs a task")
 	}
-	cfg, err := config.Load()
+	cwd, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
 	}
-	s, err := agent.New(cfg, agent.Options{Cwd: *dir, Tier: *tier, NoHelpers: true,
-		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."})
-	if err != nil {
-		return err
-	}
-	res, err := s.Prompt(ctx, task, nil, agent.Events{})
-	// The parent pays for the sub-agent whether or not it finished.
-	charge("sub", s.Meta.Tier, s.Meta.Usage, s.Cost())
-	if err != nil {
-		return err
-	}
-	fmt.Println(strings.TrimSpace(res.Text))
-	fmt.Fprintf(os.Stderr, "[sub-agent: %s, %d turns, $%.2f, session %s]\n", res.Stop, s.Meta.Turn, s.Cost(), s.Dir)
-	if res.Stop != llm.StopEnd {
-		return fmt.Errorf("the sub-agent did not finish: %s %s", res.Stop, res.Detail)
-	}
-	return nil
+	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Cwd: cwd, Text: task})
 }
 
 func cmdDecide(ctx context.Context, args []string) error {
@@ -282,28 +260,5 @@ func cmdDecide(ctx context.Context, args []string) error {
 	if fs.NArg() == 0 {
 		return fmt.Errorf("decide needs at least one yes/no question; the text to judge is read from stdin")
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	if cfg.Decision == nil {
-		return fmt.Errorf("no decision model is configured (add \"decision\" to %s)", config.Path())
-	}
-	var qs []decide.Question
-	for i, q := range fs.Args() {
-		qs = append(qs, decide.Question{Name: fmt.Sprintf("q%d", i+1), Ask: q})
-	}
-	answers, tokens, err := decide.Ask(ctx, *cfg.Decision, stdinText(), qs)
-	if err != nil {
-		return err
-	}
-	charge("decide", cfg.Decision.Model, llm.Usage{In: tokens}, float64(tokens)*cfg.Decision.PerM/1e6)
-	for _, q := range qs {
-		if p, ok := answers[q.Name]; ok {
-			fmt.Printf("%.2f\t%s\n", p, q.Ask)
-		} else {
-			fmt.Printf("n/a\t%s\n", q.Ask)
-		}
-	}
-	return nil
+	return helper(ctx, agent.HelperRequest{Kind: "decide", Text: stdinText(), Questions: fs.Args()})
 }

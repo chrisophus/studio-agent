@@ -81,6 +81,20 @@ million tokens, for models the built-in table does not know), `headers`, and
 
 What helper calls cost is added to the session's meter.
 
+**The commands the model runs never see a key.** Every variable named by a
+`key_env` (each tier's and the decision model's) is removed from the
+environment of bash commands. On Linux the agent also makes itself
+non-dumpable, so a command cannot read the keys from `/proc/<pid>/environ`.
+The helpers still work: while a prompt runs, the session listens on a unix
+socket, `helpers.sock` in the session directory (or in a private temporary
+directory when that path is too long for a socket), and gives commands its
+path in `STUDIO_AGENT_SOCKET`. `ask`, `sub` and `decide` started from bash send
+their request there; the agent makes the model call with its keys, records
+the cost in the ledger, and hands back the output. A sub-agent runs inside
+the agent's process, so its commands get no keys either. Run outside a
+session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
+model themselves.
+
 ## Guidance
 
 Two uses of the decision model, each a few cheap yes/no questions. Both do
@@ -148,8 +162,8 @@ the loop, or `"auto"` (see "Guidance"). The agent never asks for permission.
 
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
-(helper and decision-model costs, and decision-model errors) and `out/` (each
-command's full output).
+(helper and decision-model costs, and decision-model errors), `out/` (each
+command's full output) and, while a prompt runs, `helpers.sock`.
 
 ## Building
 

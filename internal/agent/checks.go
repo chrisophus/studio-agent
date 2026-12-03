@@ -179,12 +179,22 @@ func cut(s string, n int) string {
 // ledger records a framework call to the decision model in ledger.jsonl, so
 // the status line counts its cost. A failed call is recorded with its error.
 func (s *Session) ledger(kind string, u llm.Usage, cost float64, callErr error) {
-	entry := map[string]any{"time": time.Now().UTC(), "kind": kind, "model": s.cfg.Decision.Model, "usage": u, "cost": cost}
+	Charge(s.Dir, kind, s.cfg.Decision.Model, u, cost, callErr)
+}
+
+// Charge appends what a call to another model cost to the ledger.jsonl of the
+// session in dir, so the session's status line and cost include it. A failed
+// call is recorded with its error. With no dir nothing is recorded.
+func Charge(dir, kind, model string, u llm.Usage, cost float64, callErr error) {
+	entry := map[string]any{"time": time.Now().UTC(), "kind": kind, "model": model, "usage": u, "cost": cost}
 	if callErr != nil {
 		entry["error"] = callErr.Error()
 	}
+	if dir == "" {
+		return
+	}
 	b, _ := json.Marshal(entry)
-	f, err := os.OpenFile(filepath.Join(s.Dir, "ledger.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, "ledger.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "studio-agent: %s: %s\n", kind, b)
 		return

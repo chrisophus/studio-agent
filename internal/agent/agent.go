@@ -69,6 +69,8 @@ type Session struct {
 	// written is transcript.json as the framework last wrote it. A file that
 	// differs was edited by the model.
 	written []byte
+	// socket is where helper commands reach the session while a prompt runs.
+	socket string
 }
 
 // Result is how a prompt ended.
@@ -315,16 +317,32 @@ func (s *Session) footer() string {
 		s.Cost(), float64(s.Meta.ActiveMS)/60000)
 }
 
+// env is the environment of the commands the model runs: the agent's own,
+// without any model key, with this binary first on PATH and the session's
+// directory and helper socket named.
 func (s *Session) env() []string {
-	env := os.Environ()
-	if exe, err := os.Executable(); err == nil {
-		for i, kv := range env {
-			if strings.HasPrefix(kv, "PATH=") {
-				env[i] = "PATH=" + filepath.Dir(exe) + string(os.PathListSeparator) + kv[5:]
+	keys := map[string]bool{SocketEnv: true, SessionEnv: true}
+	for _, k := range s.cfg.KeyEnvs() {
+		keys[k] = true
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if keys[name] {
+			continue
+		}
+		if name == "PATH" {
+			if exe, err := os.Executable(); err == nil {
+				kv = "PATH=" + filepath.Dir(exe) + string(os.PathListSeparator) + kv[5:]
 			}
 		}
+		env = append(env, kv)
 	}
-	return append(env, "STUDIO_AGENT_SESSION="+s.Dir)
+	env = append(env, SessionEnv+"="+s.Dir)
+	if s.socket != "" {
+		env = append(env, SocketEnv+"="+s.socket)
+	}
+	return env
 }
 
 // Prompt gives the session a user message and runs the loop until the model
@@ -343,6 +361,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			return Result{}, err
 		}
 	}
+	stopHelpers, err := s.serveHelpers(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer stopHelpers()
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err

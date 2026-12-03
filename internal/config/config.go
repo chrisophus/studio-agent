@@ -141,3 +141,24 @@ func (c *Config) Client(tier string) (llm.Client, error) {
 	}
 	return llm.New(m)
 }
+
+// KeyEnvs names every environment variable that holds a model key: each
+// tier's and the decision model's. The commands the model runs get none of
+// them.
+func (c *Config) KeyEnvs() []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(n string) {
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, n := range c.TierNames() {
+		add(c.Tiers[n].KeyEnv)
+	}
+	if c.Decision != nil {
+		add(c.Decision.KeyEnv)
+	}
+	return names
+}

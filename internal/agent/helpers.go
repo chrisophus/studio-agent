@@ -1,0 +1,256 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/decide"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// The commands the model runs get no model keys. The helper commands (`ask`,
+// `sub`, `decide`) still need a model, so while a prompt runs the session
+// serves them on a unix socket: a helper started from bash sends its request
+// there, and the agent, which holds the keys, makes the call and records its
+// cost.
+
+// SocketEnv names the variable that tells a helper where the socket is.
+const SocketEnv = "STUDIO_AGENT_SOCKET"
+
+// SessionEnv names the variable that holds the session directory.
+const SessionEnv = "STUDIO_AGENT_SESSION"
+
+// HelperRequest is one helper command, as a helper sends it to the agent.
+type HelperRequest struct {
+	// Kind is "ask", "sub" or "decide".
+	Kind string `json:"kind"`
+	Tier string `json:"tier,omitempty"`
+	// System is ask's system prompt.
+	System string `json:"system,omitempty"`
+	// Text is ask's prompt, sub's task, or the text decide judges.
+	Text string `json:"text"`
+	// Cwd is where a sub-agent works.
+	Cwd       string   `json:"cwd,omitempty"`
+	Questions []string `json:"questions,omitempty"`
+}
+
+// HelperResult is what the helper prints and whether it failed.
+type HelperResult struct {
+	Stdout string `json:"stdout,omitempty"`
+	Stderr string `json:"stderr,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// RunHelper does what a helper command asks and records what it cost in the
+// ledger of the session in dir (nothing is recorded when dir is empty).
+func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) HelperResult {
+	var res HelperResult
+	var err error
+	switch req.Kind {
+	case "ask":
+		res, err = helperAsk(ctx, cfg, dir, req)
+	case "sub":
+		res, err = helperSub(ctx, cfg, dir, req)
+	case "decide":
+		res, err = helperDecide(ctx, cfg, dir, req)
+	default:
+		err = fmt.Errorf("unknown helper %q", req.Kind)
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
+}
+
+func helperAsk(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
+	tier := req.Tier
+	if tier == "" {
+		tier = config.Cheap
+	}
+	client, err := cfg.Client(tier)
+	if err != nil {
+		return HelperResult{}, err
+	}
+	reply, err := client.Send(ctx, req.System, []json.RawMessage{client.UserMessage(req.Text, nil)}, false, llm.Events{})
+	if err != nil {
+		return HelperResult{}, err
+	}
+	Charge(dir, "ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()), nil)
+	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
+	if reply.Stop != llm.StopEnd {
+		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
+	}
+	return res, nil
+}
+
+func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
+	tier := req.Tier
+	if tier == "" {
+		tier = config.Medium
+	}
+	cwd := req.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	s, err := New(cfg, Options{Cwd: cwd, Tier: tier, NoHelpers: true,
+		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."})
+	if err != nil {
+		return HelperResult{}, err
+	}
+	res, err := s.Prompt(ctx, req.Text, nil, Events{})
+	// The parent pays for the sub-agent whether or not it finished.
+	Charge(dir, "sub", s.Meta.Tier, s.Meta.Usage, s.Cost(), nil)
+	if err != nil {
+		return HelperResult{}, err
+	}
+	out := HelperResult{
+		Stdout: strings.TrimSpace(res.Text) + "\n",
+		Stderr: fmt.Sprintf("[sub-agent: %s, %d turns, $%.2f, session %s]\n", res.Stop, s.Meta.Turn, s.Cost(), s.Dir),
+	}
+	if res.Stop != llm.StopEnd {
+		return out, fmt.Errorf("the sub-agent did not finish: %s %s", res.Stop, res.Detail)
+	}
+	return out, nil
+}
+
+func helperDecide(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
+	if cfg.Decision == nil {
+		return HelperResult{}, fmt.Errorf("no decision model is configured (add \"decision\" to %s)", config.Path())
+	}
+	var qs []decide.Question
+	for i, q := range req.Questions {
+		qs = append(qs, decide.Question{Name: fmt.Sprintf("q%d", i+1), Ask: q})
+	}
+	answers, tokens, err := decide.Ask(ctx, *cfg.Decision, req.Text, qs)
+	if err != nil {
+		return HelperResult{}, err
+	}
+	Charge(dir, "decide", cfg.Decision.Model, llm.Usage{In: tokens}, float64(tokens)*cfg.Decision.PerM/1e6, nil)
+	var b strings.Builder
+	for _, q := range qs {
+		if p, ok := answers[q.Name]; ok {
+			fmt.Fprintf(&b, "%.2f\t%s\n", p, q.Ask)
+		} else {
+			fmt.Fprintf(&b, "n/a\t%s\n", q.Ask)
+		}
+	}
+	return HelperResult{Stdout: b.String()}, nil
+}
+
+// CallHelper sends req to the agent serving the socket and waits for the
+// result. Closing the connection (the helper was killed) cancels the call.
+func CallHelper(ctx context.Context, socket string, req HelperRequest) (HelperResult, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return HelperResult{}, fmt.Errorf("reaching the agent at %s: %w", socket, err)
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	b, _ := json.Marshal(req)
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return HelperResult{}, fmt.Errorf("sending to the agent: %w", err)
+	}
+	var res HelperResult
+	if err := json.NewDecoder(conn).Decode(&res); err != nil {
+		if ctx.Err() != nil {
+			return HelperResult{}, ctx.Err()
+		}
+		return HelperResult{}, fmt.Errorf("reading the agent's answer: %w", err)
+	}
+	return res, nil
+}
+
+// maxSocketPath is the longest unix socket path every supported system takes
+// (macOS allows 104 bytes with the terminating zero, Linux 108).
+const maxSocketPath = 103
+
+// serveHelpers listens on the session's socket until stop is called, and
+// answers each helper request with ctx's lifetime. The socket is
+// helpers.sock in the session directory, or in a private temporary directory
+// when that path is too long for a socket.
+func (s *Session) serveHelpers(ctx context.Context) (stop func(), err error) {
+	path := filepath.Join(s.Dir, "helpers.sock")
+	tmp := ""
+	if len(path) > maxSocketPath {
+		if tmp, err = os.MkdirTemp("", "studio-agent-"); err != nil {
+			return nil, err
+		}
+		path = filepath.Join(tmp, "helpers.sock")
+	}
+	// A socket left by a process that died would block the listen.
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		if tmp != "" {
+			_ = os.RemoveAll(tmp)
+		}
+		return nil, fmt.Errorf("serving helper commands: %w", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				s.answerHelper(ctx, conn)
+			}()
+		}
+	}()
+	s.socket = path
+	return func() {
+		s.socket = ""
+		cancel()
+		ln.Close()
+		wg.Wait()
+		_ = os.Remove(path)
+		if tmp != "" {
+			_ = os.RemoveAll(tmp)
+		}
+	}, nil
+}
+
+// answerHelper runs one helper request. The call is cancelled when the
+// helper goes away, so a killed command does not leave a model call running.
+func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	rd := bufio.NewReader(conn)
+	line, err := rd.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	go func() {
+		// The helper sends nothing more; a read ends when it hangs up.
+		_, _ = rd.ReadByte()
+		cancel()
+	}()
+	var req HelperRequest
+	var res HelperResult
+	if err := json.Unmarshal(line, &req); err != nil {
+		res.Error = "bad helper request: " + err.Error()
+	} else {
+		res = RunHelper(ctx, s.cfg, s.Dir, req)
+	}
+	b, _ := json.Marshal(res)
+	_, _ = conn.Write(append(b, '\n'))
+}
