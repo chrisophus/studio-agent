@@ -124,12 +124,16 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(os.Stderr, "session:", s.Dir)
 	res, err := s.Prompt(ctx, task, nil, printer(*asJSON, *quiet))
-	if err != nil {
-		return err
-	}
 	if *asJSON {
-		emit(map[string]any{"type": "result", "stop": res.Stop, "text": res.Text, "detail": res.Detail,
-			"session": s.Dir, "cost": s.Cost(), "turns": s.Meta.Turn, "usage": s.Meta.Usage})
+		// The final event comes on failure too, with what was spent.
+		final := map[string]any{"type": "result", "stop": res.Stop, "text": res.Text, "detail": res.Detail,
+			"session": s.Dir, "cost": s.Cost(), "turns": s.Meta.Turn, "usage": s.Meta.Usage}
+		if err != nil {
+			final["stop"], final["error"] = "error", err.Error()
+		}
+		emit(final)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "\nfailed after %d turns, $%.2f, session %s\n", s.Meta.Turn, s.Cost(), s.Dir)
 	} else {
 		if *quiet {
 			fmt.Println(res.Text)
@@ -137,6 +141,9 @@ func cmdRun(ctx context.Context, args []string) error {
 			fmt.Println()
 		}
 		fmt.Fprintf(os.Stderr, "\n%s: %d turns, $%.2f, session %s\n", res.Stop, s.Meta.Turn, s.Cost(), s.Dir)
+	}
+	if err != nil {
+		return err
 	}
 	if res.Stop != llm.StopEnd {
 		return fmt.Errorf("the task did not finish: %s %s", res.Stop, res.Detail)

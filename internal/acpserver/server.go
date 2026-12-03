@@ -268,6 +268,20 @@ func title(command string) string {
 	return line
 }
 
+// promptUsage is a prompt's token counts in ACP's terms, where input
+// includes the tokens read from and written to the cache.
+func promptUsage(u llm.Usage) *acp.Usage {
+	read, write := u.CacheRead, u.CacheWrite
+	usage := &acp.Usage{
+		InputTokens:       u.In + read + write,
+		OutputTokens:      u.Out,
+		CachedReadTokens:  &read,
+		CachedWriteTokens: &write,
+	}
+	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	return usage
+}
+
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	sess, err := s.get(p.SessionId)
 	if err != nil {
@@ -291,7 +305,6 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	send := func(u acp.SessionUpdate) {
 		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
 	}
-	before := sess.Meta.Usage
 	text, images := promptParts(p.Prompt)
 	res, err := sess.Prompt(ctx, text, images, agent.Events{
 		Text:    func(d string) { send(acp.UpdateAgentMessageText(d)) },
@@ -317,20 +330,16 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
 		Tier:   func(c agent.TierChoice) { send(acp.UpdateAgentThoughtText(c.String() + "\n")) },
 	})
+	usage := promptUsage(res.Usage)
+	numbers := map[string]any{"costUSD": sess.Cost(), "turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context}
 	if err != nil {
-		return acp.PromptResponse{}, err
+		// What the prompt spent before it failed goes with the error, so
+		// the client can still count it.
+		numbers["error"], numbers["usage"] = err.Error(), usage
+		return acp.PromptResponse{}, acp.NewRequestError(-32603, err.Error(), numbers)
 	}
-	u := sess.Meta.Usage
-	read, write := u.CacheRead-before.CacheRead, u.CacheWrite-before.CacheWrite
-	usage := &acp.Usage{
-		InputTokens:       u.In - before.In + read + write,
-		OutputTokens:      u.Out - before.Out,
-		CachedReadTokens:  &read,
-		CachedWriteTokens: &write,
-	}
-	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
-	resp := acp.PromptResponse{Usage: usage, Meta: meta(map[string]any{
-		"costUSD": sess.Cost(), "turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context, "detail": res.Detail})}
+	numbers["detail"] = res.Detail
+	resp := acp.PromptResponse{Usage: usage, Meta: meta(numbers)}
 	switch res.Stop {
 	case "cancelled":
 		resp.StopReason = acp.StopReasonCancelled

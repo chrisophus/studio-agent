@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 func TestJSONPrinterReportsGuidance(t *testing.T) {
@@ -41,4 +45,63 @@ func TestJSONPrinterReportsGuidance(t *testing.T) {
 	if json.Unmarshal([]byte(lines[1]), &checks) != nil || checks.Type != "checks" || !checks.Answers[0].Flagged {
 		t.Errorf("checks line: %s", lines[1])
 	}
+}
+
+// run -json ends with a result event even when the model API fails, so the
+// driver learns what was spent.
+func TestRunJSONReportsSpendOnFailure(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"true"}},
+		fakellm.Step{Status: 400, Body: `{"error":"no"}`},
+	)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"tiers": {"strong": {"api": "anthropic", "base_url": "` + f.URL() + `", "key_env": "TEST_KEY", "model": "claude-opus-5-5"}}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	out := captureStdout(t, func() {
+		if err := cmdRun(context.Background(), []string{"-C", t.TempDir(), "-json", "go"}); err == nil {
+			t.Error("run did not fail")
+		}
+	})
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var final struct {
+		Type  string
+		Stop  string
+		Error string
+		Cost  float64
+		Turns int
+		Usage llm.Usage
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil {
+		t.Fatalf("last line %q: %v", lines[len(lines)-1], err)
+	}
+	if final.Type != "result" || final.Stop != "error" || !strings.Contains(final.Error, "400") ||
+		final.Cost <= 0 || final.Turns != 1 || final.Usage.Out != 20 {
+		t.Errorf("final event: %s", lines[len(lines)-1])
+	}
+}
+
+// captureStdout returns what fn prints on stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	done := make(chan []byte)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- b
+	}()
+	fn()
+	os.Stdout = stdout
+	w.Close()
+	return string(<-done)
 }

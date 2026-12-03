@@ -78,6 +78,11 @@ type Result struct {
 	Text   string
 	Stop   string // llm.Stop* or "cancelled"
 	Detail string
+	// Usage is the tokens the loop's model used during this prompt, and
+	// Cost what the prompt cost, helper and decision-model calls included.
+	// Both are set when the prompt fails too.
+	Usage llm.Usage
+	Cost  float64
 }
 
 // Home is where sessions are kept.
@@ -348,7 +353,12 @@ func (s *Session) env() []string {
 // Prompt gives the session a user message and runs the loop until the model
 // replies without calling a tool. A cancelled context stops it at once and
 // leaves the conversation in a state the next prompt can continue from.
-func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (Result, error) {
+func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (res Result, err error) {
+	usageBefore, costBefore := s.Meta.Usage, s.Cost()
+	defer func() {
+		res.Usage = s.Meta.Usage.Minus(usageBefore)
+		res.Cost = s.Cost() - costBefore
+	}()
 	started := time.Now()
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }

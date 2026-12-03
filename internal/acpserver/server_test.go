@@ -2,6 +2,8 @@ package acpserver
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -180,5 +182,37 @@ func TestOverrideSystemPromptIsRefused(t *testing.T) {
 		SystemPrompt: &acp.SystemPrompt{Mode: acp.SystemPromptModeOverride, Content: []acp.ContentBlock{acp.TextBlock("x")}}})
 	if err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A prompt the model API fails in the middle of still reports what it spent,
+// in the JSON-RPC error's data.
+func TestFailedPromptReportsSpend(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"true"}},
+		fakellm.Step{Status: 400, Body: `{"error":"no"}`},
+	)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+	var re *acp.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("err = %v", err)
+	}
+	var data struct {
+		Error   string    `json:"error"`
+		Usage   acp.Usage `json:"usage"`
+		CostUSD float64   `json:"costUSD"`
+		Turns   int       `json:"turns"`
+	}
+	if err := json.Unmarshal(re.Data, &data); err != nil {
+		t.Fatalf("data %s: %v", re.Data, err)
+	}
+	if !strings.Contains(data.Error, "400") || data.Usage.InputTokens != 115 || data.Usage.OutputTokens != 20 || data.CostUSD <= 0 || data.Turns != 1 {
+		t.Errorf("data = %s", re.Data)
 	}
 }

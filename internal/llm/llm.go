@@ -60,6 +60,11 @@ func (u *Usage) Add(o Usage) {
 	u.CacheWrite += o.CacheWrite
 }
 
+// Minus is what u counts beyond o.
+func (u Usage) Minus(o Usage) Usage {
+	return Usage{In: u.In - o.In, Out: u.Out - o.Out, CacheRead: u.CacheRead - o.CacheRead, CacheWrite: u.CacheWrite - o.CacheWrite}
+}
+
 // Cost is the price of u in dollars.
 func (u Usage) Cost(p Price) float64 {
 	return (float64(u.In)*p.In + float64(u.Out)*p.Out +
