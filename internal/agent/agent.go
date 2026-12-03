@@ -72,6 +72,8 @@ type Session struct {
 	written []byte
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
+	// eventErr is set once writing the event log has failed and been reported.
+	eventErr bool
 }
 
 // Result is how a prompt ended.
@@ -84,6 +86,12 @@ type Result struct {
 	// Both are set when the prompt fails too.
 	Usage llm.Usage
 	Cost  float64
+	// ModelSeconds is the time this prompt spent waiting for the loop's
+	// model, and CommandSeconds the time running commands.
+	ModelSeconds   float64
+	CommandSeconds float64
+	// ChecksFlagged names the finish checks this prompt flagged.
+	ChecksFlagged []string
 }
 
 // Home is where sessions are kept.
@@ -156,10 +164,13 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 		return nil, err
 	}
 	// The fork starts with what the original has spent on helpers, so its
-	// cost stays the cost of the whole conversation.
-	if ledger, err := os.ReadFile(filepath.Join(dir, "ledger.jsonl")); err == nil {
-		if err := os.WriteFile(filepath.Join(s.Dir, "ledger.jsonl"), ledger, 0o600); err != nil {
-			return nil, err
+	// cost stays the cost of the whole conversation, and with its event log,
+	// so its numbers add up to that cost.
+	for _, name := range []string{"ledger.jsonl", EventsFile} {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			if err := os.WriteFile(filepath.Join(s.Dir, name), data, 0o600); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return s, s.save()
@@ -290,27 +301,31 @@ func parseTranscript(raw []byte) ([]json.RawMessage, error) {
 }
 
 // readEdit returns the model's version of the conversation if it changed the
-// transcript file since the framework wrote it, and the index of the first
-// message that differs from before.
-func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, firstDiff int, err error) {
+// transcript file since the framework wrote it, and how it differs from
+// before: stat.firstChanged is the index of the first message that differs.
+func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, stat editStat, err error) {
+	stat = editStat{messagesBefore: len(before), bytesBefore: len(s.written)}
 	raw, rerr := os.ReadFile(s.transcriptPath())
 	if rerr != nil {
-		return nil, 0, fmt.Errorf("transcript.json could not be read (%v); the framework's copy was restored", rerr)
+		return nil, stat, fmt.Errorf("transcript.json could not be read (%v); the framework's copy was restored", rerr)
 	}
+	stat.bytesAfter = len(raw)
 	if bytes.Equal(raw, s.written) {
-		return nil, 0, nil
+		return nil, stat, nil
 	}
 	edited, perr := parseTranscript(raw)
 	if perr != nil {
-		return nil, 0, fmt.Errorf("your edit of transcript.json was not used: %v. The framework's copy was restored", perr)
+		return nil, stat, fmt.Errorf("your edit of transcript.json was not used: %v. The framework's copy was restored", perr)
 	}
+	firstDiff := 0
 	for firstDiff < len(edited) && firstDiff < len(before) && bytes.Equal(compact(before[firstDiff]), edited[firstDiff]) {
 		firstDiff++
 	}
 	if firstDiff == len(edited) && firstDiff == len(before) {
-		return nil, 0, nil // only whitespace changed
+		return nil, stat, nil // only whitespace changed
 	}
-	return edited, firstDiff, nil
+	stat.messagesAfter, stat.firstChanged = len(edited), firstDiff
+	return edited, stat, nil
 }
 
 func compact(m json.RawMessage) []byte {
@@ -321,10 +336,14 @@ func compact(m json.RawMessage) []byte {
 	return c.Bytes()
 }
 
-// helperCost sums what the other models cost this session. `ask`, `sub` and
-// `decide` each append a line to ledger.jsonl.
-func (s *Session) helperCost() float64 {
-	f, err := os.Open(filepath.Join(s.Dir, "ledger.jsonl"))
+// helperCost sums what the other models cost this session.
+func (s *Session) helperCost() float64 { return LedgerCost(s.Dir) }
+
+// LedgerCost sums what the other models cost the session in dir. `ask`,
+// `sub` and `decide`, the finish checks and the tier choice each append a
+// line to ledger.jsonl.
+func LedgerCost(dir string) float64 {
+	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
 	if err != nil {
 		return 0
 	}
@@ -415,6 +434,8 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	}
 	// limit workers take the calls in order, so with a limit of 1 they run
 	// one after another as written.
+	took := make([]time.Duration, len(calls))
+	runs := make([]bashRun, len(calls))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for w := 0; w < min(limit, len(started)); w++ {
@@ -428,7 +449,8 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				// A cancel while the call waited its turn means it never runs.
 				if ctx.Err() == nil {
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit = runBash(ctx, call.Command, s.Meta.Cwd, s.timeout(call), env, log)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, s.timeout(call), env, log)
+					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
 				outputs[i] = out
@@ -443,6 +465,12 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	}
 	close(jobs)
 	wg.Wait()
+	// The event log gets the commands in call order, from this goroutine.
+	for i, call := range calls {
+		if exits[i] != nil {
+			s.commandEvent(call.Command, took[i], *exits[i], runs[i])
+		}
+	}
 	return outputs, exits
 }
 
@@ -459,11 +487,22 @@ func (s *Session) timeout(call llm.ToolCall) int {
 // leaves the conversation in a state the next prompt can continue from.
 func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (res Result, err error) {
 	usageBefore, costBefore := s.Meta.Usage, s.Cost()
+	started := time.Now()
+	var modelTime, commandTime time.Duration
+	flagged := []string{}
+	s.event("prompt", map[string]any{"phase": "start"})
 	defer func() {
 		res.Usage = s.Meta.Usage.Minus(usageBefore)
 		res.Cost = s.Cost() - costBefore
+		res.ModelSeconds, res.CommandSeconds = modelTime.Seconds(), commandTime.Seconds()
+		res.ChecksFlagged = flagged
+		end := map[string]any{"phase": "end", "stop": res.Stop, "seconds": time.Since(started).Seconds(),
+			"usage": res.Usage, "cost": res.Cost}
+		if err != nil {
+			end["stop"], end["error"] = "error", err.Error()
+		}
+		s.event("prompt", end)
 	}()
-	started := time.Now()
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
 
@@ -492,10 +531,26 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	// fallback is the conversation to return to if the API refuses one the
 	// model edited.
 	var fallback []json.RawMessage
+	// edit describes the edit fallback undoes, for the event log.
+	var edit editStat
 	strippedAll := false
 	for {
-		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, llm.Events{Text: ev.Text, Thought: ev.Thought})
+		call := &modelCall{start: time.Now()}
+		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought))
+		took := time.Since(call.start)
+		modelTime += took
 		tick()
+		s.modelEvent(call, took, reply, err)
+		if fallback != nil {
+			// The request after an edit settles it: refused when the API
+			// answers 400, adopted otherwise.
+			var apiErr *llm.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil {
+				s.editEvent("refused", edit)
+			} else {
+				s.editEvent("adopted", edit)
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				_ = s.save()
@@ -539,7 +594,8 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 			if !checked && reply.Stop == llm.StopEnd {
 				checked = true
-				note := s.finishChecks(ctx, reply.Text, cmds, ev)
+				note, names := s.finishChecks(ctx, reply.Text, cmds, ev)
+				flagged = append(flagged, names...)
 				tick()
 				if note != "" {
 					s.messages = append(s.messages, s.client.UserMessage(note, nil))
@@ -553,7 +609,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}
 
+		// The calls run at the same time, so their time is the wall time of
+		// the whole batch.
+		t0 := time.Now()
 		outputs, exits := s.runCalls(ctx, reply.Calls, ev)
+		commandTime += time.Since(t0)
 		for i, call := range reply.Calls {
 			if exits[i] != nil {
 				cmds = append(cmds, ran{call.Command, *exits[i]})
@@ -563,18 +623,20 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		tick()
 
 		note := ""
-		edited, firstDiff, editErr := s.readEdit(before)
+		edited, stat, editErr := s.readEdit(before)
 		if editErr != nil {
 			note = "[harness] " + editErr.Error() + ".\n"
+			s.editEvent("unusable", stat)
 		}
 		if edited != nil {
+			edit = stat
 			// Keep the unedited conversation in case the API refuses this one.
 			fallback = append(append([]json.RawMessage(nil), s.messages...),
 				s.client.ToolResults(reply.Calls, outputs, "")...)
 			withReply := append(edited, reply.Message)
 			// Reasoning written after the first changed message was tied to
 			// the old history and would be refused.
-			s.messages = s.client.StripThinking(withReply, firstDiff)
+			s.messages = s.client.StripThinking(withReply, stat.firstChanged)
 		}
 		footer := s.footer()
 		s.messages = append(s.messages, s.client.ToolResults(reply.Calls, outputs, note+footer)...)

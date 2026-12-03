@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +43,25 @@ func TestMaxParallel(t *testing.T) {
 	}
 	if c := load(t, `{"max_parallel": 1}`); c.MaxParallel != 1 {
 		t.Errorf("max_parallel = %d", c.MaxParallel)
+	}
+}
+
+func TestCacheTTL(t *testing.T) {
+	c := load(t, `{"tiers": {"strong": {"api": "anthropic", "model": "claude-opus-5-5", "cache_ttl": "1h"}}}`)
+	if c.Tiers["strong"].CacheTTL != "1h" {
+		t.Errorf("strong = %+v", c.Tiers["strong"])
+	}
+	for _, tc := range []struct{ body, want string }{
+		{`{"tiers": {"medium": {"api": "anthropic", "model": "m", "cache_ttl": "10m"}}}`, `tier medium: cache_ttl "10m" is not "5m" or "1h"`},
+		{`{"tiers": {"cheap": {"api": "openai", "model": "m", "cache_ttl": "1h"}}}`, `tier cheap: cache_ttl applies only to "api": "anthropic" tiers`},
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", p)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.body, err, tc.want)
+		}
 	}
 }

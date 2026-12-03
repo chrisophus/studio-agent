@@ -67,12 +67,13 @@ func (s *Session) checks() []config.Check {
 }
 
 // finishChecks asks the decision model about a final reply. It returns the
-// note to send the model back with, or "" to let the prompt end. Any failure
-// lets the prompt end: these checks are guidance, not a gate.
-func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev Events) string {
+// note to send the model back with, or "" to let the prompt end, and the
+// names of the flagged checks. Any failure lets the prompt end: these checks
+// are guidance, not a gate.
+func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev Events) (note string, names []string) {
 	checks := s.checks()
 	if len(checks) == 0 || ctx.Err() != nil {
-		return ""
+		return "", nil
 	}
 	qs := make([]decide.Question, len(checks))
 	for i, c := range checks {
@@ -83,7 +84,7 @@ func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, s.evidence(reply, cmds), qs)
 	if err != nil {
 		s.ledger("check", llm.Usage{}, 0, err)
-		return ""
+		return "", nil
 	}
 	s.ledger("check", llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, nil)
 
@@ -98,18 +99,20 @@ func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev
 		answers[i] = CheckAnswer{Name: c.Name, P: p, Threshold: th, Flagged: ok && p >= th}
 		if answers[i].Flagged {
 			flagged = append(flagged, fmt.Sprintf("- %s (p=%.2f): %s", c.Name, p, c.Ask))
+			names = append(names, c.Name)
 		}
 	}
+	s.event("checks", map[string]any{"answers": answers})
 	if ev.Checks != nil {
 		ev.Checks(answers)
 	}
 	if len(flagged) == 0 {
-		return ""
+		return "", nil
 	}
 	return "[harness] Before this prompt ends, cheap automatic checks on your final reply flagged:\n" +
 		strings.Join(flagged, "\n") +
 		"\nThese checks are a small decision model reading your reply and the commands you ran, and they can be wrong. " +
-		"Either fix the problem, or say briefly why the check is wrong and finish. You will not be checked again this prompt."
+		"Either fix the problem, or say briefly why the check is wrong and finish. You will not be checked again this prompt.", names
 }
 
 // Evidence limits keep the decision model's input small and its cost

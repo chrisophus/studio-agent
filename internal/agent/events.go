@@ -1,0 +1,184 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// The event log, events.jsonl in the session directory, records where a
+// session's time and money went: one JSON line per model call, command,
+// transcript edit, tier choice, finish check and prompt start and end.
+
+// EventsFile is the event log's name in a session directory.
+const EventsFile = "events.jsonl"
+
+// Event is one line of the event log. Which fields are set depends on Type.
+type Event struct {
+	Time time.Time `json:"time"`
+	// Type is "prompt", "model", "command", "edit", "tier" or "checks".
+	Type string `json:"type"`
+
+	// Phase is "start" or "end" for a prompt event.
+	Phase string `json:"phase,omitempty"`
+	// Turn is the turn a model call or command belongs to.
+	Turn int `json:"turn,omitempty"`
+	// Tier and Model name the model of a model call; Tier is also the tier
+	// a tier event chose.
+	Tier  string `json:"tier,omitempty"`
+	Model string `json:"model,omitempty"`
+	// FirstByteS is the seconds from a model request to the first byte of
+	// its reply.
+	FirstByteS float64 `json:"first_byte_s,omitempty"`
+	// Seconds is how long a model call, a command or a whole prompt took.
+	Seconds float64   `json:"seconds,omitempty"`
+	Usage   llm.Usage `json:"usage"`
+	Cost    float64   `json:"cost,omitempty"`
+	// Stop is how a model reply or a prompt ended.
+	Stop      string `json:"stop,omitempty"`
+	ToolCalls int    `json:"tool_calls,omitempty"`
+	Retries   int    `json:"retries,omitempty"`
+	Error     string `json:"error,omitempty"`
+
+	// Command is a command's first 200 bytes.
+	Command     string `json:"command,omitempty"`
+	Exit        int    `json:"exit,omitempty"`
+	OutputBytes int64  `json:"output_bytes,omitempty"`
+	Cut         bool   `json:"cut,omitempty"`
+	TimedOut    bool   `json:"timed_out,omitempty"`
+	Cancelled   bool   `json:"cancelled,omitempty"`
+
+	// Outcome is "adopted", "refused" or "unusable" for an edit.
+	Outcome        string `json:"outcome,omitempty"`
+	MessagesBefore int    `json:"messages_before,omitempty"`
+	MessagesAfter  int    `json:"messages_after,omitempty"`
+	BytesBefore    int    `json:"bytes_before,omitempty"`
+	BytesAfter     int    `json:"bytes_after,omitempty"`
+	// FirstChanged is the index of the first message an edit changed.
+	FirstChanged int `json:"first_changed,omitempty"`
+
+	// P and Threshold are a tier event's.
+	P         float64 `json:"p,omitempty"`
+	Threshold float64 `json:"threshold,omitempty"`
+	// Answers are a checks event's.
+	Answers []CheckAnswer `json:"answers,omitempty"`
+}
+
+// ReadEvents reads the event log of the session in dir. A session from
+// before the log existed has none, and lines that cannot be read are
+// skipped.
+func ReadEvents(dir string) ([]Event, error) {
+	data, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	if err != nil {
+		return nil, err
+	}
+	var events []Event
+	for _, line := range strings.Split(string(data), "\n") {
+		var e Event
+		if strings.TrimSpace(line) != "" && json.Unmarshal([]byte(line), &e) == nil {
+			events = append(events, e)
+		}
+	}
+	return events, nil
+}
+
+// maxEventCommand is how much of a command the event log keeps.
+const maxEventCommand = 200
+
+// event appends one line to the event log. fields are the type's own; every
+// line starts with the time and the type. Writing never fails a prompt: the
+// first error is reported on stderr and the rest are dropped silently.
+func (s *Session) event(typ string, fields map[string]any) {
+	head := fmt.Sprintf(`{"time":%q,"type":%q`, time.Now().UTC().Format(time.RFC3339Nano), typ)
+	body, err := json.Marshal(fields)
+	if err == nil {
+		line := head + "}\n"
+		if len(fields) > 0 {
+			line = head + "," + string(body[1:]) + "\n"
+		}
+		err = appendLine(filepath.Join(s.Dir, EventsFile), line)
+	}
+	if err != nil && !s.eventErr {
+		s.eventErr = true
+		fmt.Fprintf(os.Stderr, "studio-agent: could not write to the event log, going on without it: %v\n", err)
+	}
+}
+
+func appendLine(path, line string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// modelCall measures one request to the loop's model.
+type modelCall struct {
+	start     time.Time
+	firstByte time.Duration
+	retries   int
+}
+
+// events wraps the streaming callbacks so the call's first byte and retries
+// are counted.
+func (c *modelCall) events(text, thought func(string)) llm.Events {
+	return llm.Events{Text: text, Thought: thought,
+		FirstByte: func() {
+			if c.firstByte == 0 {
+				c.firstByte = time.Since(c.start)
+			}
+		},
+		Retry: func(error) { c.retries++ },
+	}
+}
+
+// modelEvent records a model call that got a reply (reply set) or failed.
+func (s *Session) modelEvent(c *modelCall, took time.Duration, reply *llm.Reply, err error) {
+	f := map[string]any{"tier": s.Meta.Tier, "model": s.client.Model().Model, "turn": s.Meta.Turn + 1,
+		"first_byte_s": c.firstByte.Seconds(), "seconds": took.Seconds(), "retries": c.retries}
+	if reply != nil {
+		f["usage"], f["cost"] = reply.Usage, reply.Usage.Cost(s.client.Model().PriceOf())
+		f["stop"], f["tool_calls"] = reply.Stop, len(reply.Calls)
+	} else {
+		f["usage"], f["cost"] = llm.Usage{}, 0.0
+	}
+	if err != nil {
+		f["error"] = err.Error()
+	}
+	s.event("model", f)
+}
+
+// commandEvent records one bash call.
+func (s *Session) commandEvent(command string, took time.Duration, exit int, run bashRun) {
+	if len(command) > maxEventCommand {
+		command = strings.ToValidUTF8(command[:maxEventCommand], "")
+	}
+	s.event("command", map[string]any{"turn": s.Meta.Turn, "command": command, "seconds": took.Seconds(),
+		"exit": exit, "output_bytes": run.OutputBytes, "cut": run.Cut, "timed_out": run.TimedOut, "cancelled": run.Cancelled})
+}
+
+// editStat describes an edit of transcript.json for the event log.
+type editStat struct {
+	messagesBefore, messagesAfter int
+	bytesBefore, bytesAfter       int
+	firstChanged                  int
+}
+
+func (s *Session) editEvent(outcome string, e editStat) {
+	f := map[string]any{"outcome": outcome, "messages_before": e.messagesBefore,
+		"bytes_before": e.bytesBefore, "bytes_after": e.bytesAfter}
+	// An unusable edit has no messages to count.
+	if outcome != "unusable" {
+		f["messages_after"], f["first_changed"] = e.messagesAfter, e.firstChanged
+	}
+	s.event("edit", f)
+}

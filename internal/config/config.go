@@ -118,6 +118,11 @@ func Load() (*Config, error) {
 		d.API, d.BaseURL, d.KeyEnv, d.Auth = "anthropic", base, keyEnv, auth
 		c.Tiers[name] = d
 	}
+	for _, name := range c.TierNames() {
+		if err := c.Tiers[name].CheckCacheTTL(name); err != nil {
+			return nil, err
+		}
+	}
 	if c.Main == "" {
 		c.Main = Strong
 	}

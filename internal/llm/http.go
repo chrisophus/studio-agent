@@ -29,7 +29,7 @@ func retryable(status int) bool {
 // post sends body and hands the response to read. It retries rate limits,
 // server errors and network errors, including ones that happen while read is
 // consuming the stream.
-func post(ctx context.Context, m Model, url string, body any, read func(*http.Response) error) error {
+func post(ctx context.Context, m Model, url string, body any, ev Events, read func(*http.Response) error) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -89,6 +89,9 @@ func post(ctx context.Context, m Model, url string, body any, read func(*http.Re
 				}
 				return apiErr
 			}
+			if ev.FirstByte != nil {
+				resp.Body = &firstByteReader{ReadCloser: resp.Body, first: ev.FirstByte}
+			}
 			return read(resp)
 		}()
 		var re *retryError
@@ -100,6 +103,9 @@ func post(ctx context.Context, m Model, url string, body any, read func(*http.Re
 		}
 		if try >= Retries {
 			return re.err
+		}
+		if ev.Retry != nil {
+			ev.Retry(re.err)
 		}
 		d := wait
 		if re.after > d {
@@ -124,3 +130,18 @@ type retryError struct {
 
 func (e *retryError) Error() string { return e.err.Error() }
 func (e *retryError) Unwrap() error { return e.err }
+
+// firstByteReader calls first when the first byte has been read.
+type firstByteReader struct {
+	io.ReadCloser
+	first func()
+}
+
+func (r *firstByteReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 && r.first != nil {
+		r.first()
+		r.first = nil
+	}
+	return n, err
+}
