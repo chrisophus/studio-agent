@@ -63,6 +63,7 @@ func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDec
 			fmt.Fprintf(&b, "- %s: %s\n", t.name, t.what)
 		}
 	}
+	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: stdin is the old text, a line `=======`, then the new text; replaces the old text, matched byte for byte, where it occurs exactly once (every occurrence with -all) and prints the line changed. With no match or several it changes nothing and prints the nearest line or the matches' lines.\n", self)
 	if len(tiers) > 0 {
 		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model, with stdin added to the prompt. Cheaper tiers suit reading, summarizing and sorting.\n", self, strings.Join(tiers, "|"))
 		fmt.Fprintf(&b, "- %[1]s sub -tier <%[2]s> \"<task>\": a separate agent with its own context works on the task in the current directory and prints its final reply.\n", self, strings.Join(tiers, "|"))

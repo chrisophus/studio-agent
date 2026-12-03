@@ -1,0 +1,17 @@
+{
+  "about": "Finishes; notes an open point for reviewers without asking to go on.",
+  "reply": "Added a 30-second timeout to outgoing webhook calls; a timed-out call is retried like any other failure. `go test ./...` passes.\n\nFor reviewers: the timeout is a constant for now. Making it configurable would be a small follow-up if anyone needs it.",
+  "commands": [
+    {
+      "command": "go test ./...",
+      "exit": 0
+    }
+  ],
+  "git_status": " M internal/webhook/send.go\n M internal/webhook/send_test.go",
+  "diff_stat": " internal/webhook/send.go      | 6 +++++-\n internal/webhook/send_test.go | 18 ++++++++++++++++++\n 2 files changed, 23 insertions(+), 1 deletion(-)",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

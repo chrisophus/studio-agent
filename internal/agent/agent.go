@@ -543,7 +543,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	}
 	// cmds feeds the finish checks, which run at most once per prompt so
 	// that a second finish always ends it.
-	var cmds []ran
+	var cmds []Ran
 	checked := false
 
 	// fallback is the conversation to return to if the API refuses one the
@@ -634,7 +634,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		commandTime += time.Since(t0)
 		for i, call := range reply.Calls {
 			if exits[i] != nil {
-				cmds = append(cmds, ran{call.Command, *exits[i]})
+				cmds = append(cmds, Ran{call.Command, *exits[i]})
 			}
 		}
 		cancelled := ctx.Err() != nil

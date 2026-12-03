@@ -241,6 +241,9 @@ func TestCallsOfOneReplyRunAtTheSameTime(t *testing.T) {
 	if !strings.Contains(f.System(0), "Tool: bash; calls made in one reply run at the same time.") {
 		t.Errorf("the system prompt should say calls run at the same time: %.300s", f.System(0))
 	}
+	if !strings.Contains(f.System(0), " edit <file> [-all] [-sep <marker>]: stdin is the old text") {
+		t.Errorf("the system prompt should list the edit command: %s", f.System(0))
+	}
 	for _, id := range []string{"call_1_0", "call_1_1", "call_1_2"} {
 		if !strings.Contains(msgs[2], id) {
 			t.Errorf("no result for %s: %s", id, msgs[2])

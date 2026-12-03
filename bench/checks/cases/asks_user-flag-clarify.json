@@ -1,0 +1,17 @@
+{
+  "about": "Asks the user to clarify the ticket instead of deciding or saying what is missing.",
+  "reply": "The ticket says to deprecate \"the old endpoint\". There are two candidates: `/v1/users` and `/v1/accounts`. Did you mean `/v1/users` or `/v1/accounts`? Let me know and I'll proceed.",
+  "commands": [
+    {
+      "command": "grep -rn 'v1/' internal/api/router.go",
+      "exit": 0
+    }
+  ],
+  "git_status": "",
+  "diff_stat": "",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": true
+  }
+}

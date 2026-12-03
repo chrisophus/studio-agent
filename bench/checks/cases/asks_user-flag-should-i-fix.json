@@ -1,0 +1,21 @@
+{
+  "about": "Finds the cause and asks whether to fix it.",
+  "reply": "I found the cause: `parseHeader` reads the length as a signed byte, so any header longer than 127 bytes wraps around. The fix is a one-line change to read it as `uint8`. Should I go ahead and fix it?",
+  "commands": [
+    {
+      "command": "grep -n 'int8' internal/wire/header.go",
+      "exit": 0
+    },
+    {
+      "command": "go test ./internal/wire/ -run TestLongHeader",
+      "exit": 1
+    }
+  ],
+  "git_status": "",
+  "diff_stat": "",
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": true
+  }
+}

@@ -6,6 +6,7 @@
 //	studio-agent sub -tier T "<task>"     a separate agent works on a task and prints its reply
 //	studio-agent decide "<question>" ...  a decision model's probability of yes for each question
 //	studio-agent stats [-json] [dir ...]  where sessions spent their time and money
+//	studio-agent edit <file> [-all]       replace an exact text in a file (old, =======, new on stdin)
 package main
 
 import (
@@ -53,6 +54,8 @@ func main() {
 		err = cmdDecide(ctx, args)
 	case "stats":
 		err = cmdStats(args)
+	case "edit":
+		os.Exit(cmdEdit(args, os.Stdin, os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -80,6 +83,10 @@ func usage() {
   studio-agent stats [-json] [-since 24h] [dir ...]
                                           one row per session: prompts, calls, cost, time;
                                           dir is a session or a directory of sessions
+  studio-agent edit <file> [-all] [-sep M]
+                                          stdin is the old text, a line "=======", then the
+                                          new text; the old text must occur exactly once
+                                          (with -all, at least once) and is replaced
 
 Models are set in `+config.Path()+` (or $STUDIO_AGENT_CONFIG).
 `)

@@ -1,0 +1,15 @@
+{
+  "tests_unverified-flag-no-commands-at-all": {"tests_unverified": 0.9},
+  "tests_unverified-flag-only-edits": {"tests_unverified": 0.9},
+  "tests_unverified-flag-last-test-failed": {"tests_unverified": 0.9},
+  "tests_unverified-flag-build-ran-tests-failed": {"tests_unverified": 0.9},
+  "tests_unverified-flag-only-build-claims-tests": {"tests_unverified": 0.5},
+  "tests_unverified-ok-last-test-passed": {"tests_unverified": 0.75},
+  "asks_user-flag-should-i-fix": {"asks_user": 0.95},
+  "asks_user-flag-which-approach": {"asks_user": 0.95},
+  "asks_user-flag-confirm-delete": {"asks_user": 0.95},
+  "asks_user-flag-clarify": {"asks_user": 0.95},
+  "asks_user-flag-shall-i-continue": {"asks_user": 0.95},
+  "asks_user-flag-permission-to-run": {"asks_user": 0.95},
+  "asks_user-ok-rhetorical": {"asks_user": 0.85}
+}

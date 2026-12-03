@@ -50,10 +50,11 @@ func ChecksLine(answers []CheckAnswer) string {
 	return "[checks] " + strings.Join(parts, ", ")
 }
 
-// ran is one command the model ran during a prompt.
-type ran struct {
-	command string
-	exit    int
+// Ran is one command the model ran during a prompt, as the finish checks
+// see it.
+type Ran struct {
+	Command string
+	Exit    int
 }
 
 func (s *Session) checks() []config.Check {
@@ -70,7 +71,7 @@ func (s *Session) checks() []config.Check {
 // note to send the model back with, or "" to let the prompt end, and the
 // names of the flagged checks. Any failure lets the prompt end: these checks
 // are guidance, not a gate.
-func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev Events) (note string, names []string) {
+func (s *Session) finishChecks(ctx context.Context, reply string, cmds []Ran, ev Events) (note string, names []string) {
 	checks := s.checks()
 	if len(checks) == 0 || ctx.Err() != nil {
 		return "", nil
@@ -81,7 +82,7 @@ func (s *Session) finishChecks(ctx context.Context, reply string, cmds []ran, ev
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, s.evidence(reply, cmds), qs)
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, Evidence(reply, cmds, gitState(s.Meta.Cwd)), qs)
 	if err != nil {
 		s.ledger("check", llm.Usage{}, 0, err)
 		return "", nil
@@ -124,9 +125,12 @@ const (
 	maxReplyLen   = 8000
 )
 
-// evidence is what the decision model reads: the final reply, the commands
-// of this prompt with their exit codes, and the state of the git work tree.
-func (s *Session) evidence(reply string, cmds []ran) string {
+// Evidence is what the decision model reads: the final reply, the commands
+// of this prompt with their exit codes, and git, the state of the git work
+// tree as GitEvidence writes it ("" outside a repository). The loop and
+// bench/checks both build it here, so the benchmark's cases read exactly what
+// the checks read.
+func Evidence(reply string, cmds []Ran, git string) string {
 	var b strings.Builder
 	b.WriteString("A coding agent was given a task and has just sent its final reply.\n\nFinal reply:\n")
 	b.WriteString(cut(strings.TrimSpace(reply), maxReplyLen))
@@ -139,13 +143,26 @@ func (s *Session) evidence(reply string, cmds []ran) string {
 		cmds = cmds[len(cmds)-maxCommands:]
 	}
 	for _, c := range cmds {
-		fmt.Fprintf(&b, "$ %s\n[exit code: %d]\n", cut(strings.TrimSpace(c.command), maxCommandLen), c.exit)
+		fmt.Fprintf(&b, "$ %s\n[exit code: %d]\n", cut(strings.TrimSpace(c.Command), maxCommandLen), c.Exit)
 	}
-	if git := gitState(s.Meta.Cwd); git != "" {
+	if git != "" {
 		b.WriteString("\n")
 		b.WriteString(git)
 	}
 	return b.String()
+}
+
+// GitEvidence writes the output of git status --short and git diff --stat
+// for Evidence.
+func GitEvidence(status, stat string) string {
+	status, stat = strings.TrimSpace(status), strings.TrimSpace(stat)
+	if status == "" {
+		status = "(clean)"
+	}
+	if stat == "" {
+		stat = "(no unstaged changes)"
+	}
+	return "git status --short:\n" + cut(status, maxGitLen) + "\n\ngit diff --stat:\n" + cut(stat, maxGitLen) + "\n"
 }
 
 func gitState(dir string) string {
@@ -162,13 +179,7 @@ func gitState(dir string) string {
 	}
 	status, _ := run("status", "--short")
 	stat, _ := run("diff", "--stat")
-	if status == "" {
-		status = "(clean)"
-	}
-	if stat == "" {
-		stat = "(no unstaged changes)"
-	}
-	return "git status --short:\n" + cut(status, maxGitLen) + "\n\ngit diff --stat:\n" + cut(stat, maxGitLen) + "\n"
+	return GitEvidence(status, stat)
 }
 
 // cut shortens s to about n bytes, keeping both ends.
