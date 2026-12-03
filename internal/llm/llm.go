@@ -179,6 +179,9 @@ type Client interface {
 	// ImagePart describes, for the system prompt, the block that shows the
 	// model an image when added to the transcript.
 	ImagePart() string
+	// History reads messages, stored in this client's wire format, back as
+	// Parts, so the conversation can be shown again.
+	History(messages []json.RawMessage) []Part
 }
 
 // APIError is a non-2xx answer from a model API.

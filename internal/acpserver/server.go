@@ -156,14 +156,94 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	return sess, nil
 }
 
-// LoadSession reopens a session kept on disk. The conversation is not
-// replayed to the client: the client that drives this agent keeps its own
-// record of what it was sent.
-func (s *server) LoadSession(_ context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
-	_, err := s.get(p.SessionId)
-	return acp.LoadSessionResponse{}, err
+// LoadSession reopens a session kept on disk and, as the protocol asks,
+// replays the conversation to the client before answering.
+func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	sess, err := s.get(p.SessionId)
+	if err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
+	// The conversation must not change while it is read.
+	s.mu.Lock()
+	if s.busy[p.SessionId] {
+		s.mu.Unlock()
+		return acp.LoadSessionResponse{}, invalid("session %s is working on a prompt; load it between prompts", p.SessionId)
+	}
+	s.busy[p.SessionId] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, p.SessionId)
+		s.mu.Unlock()
+	}()
+	for _, u := range replay(sess.History()) {
+		if err := s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
+			return acp.LoadSessionResponse{}, err
+		}
+	}
+	return acp.LoadSessionResponse{}, nil
 }
 
+// replay is the updates that show a stored conversation again: user and
+// agent message chunks, thought chunks for reasoning with text and for the
+// framework's notes, and each bash call with its output.
+func replay(parts []llm.Part) []acp.SessionUpdate {
+	var updates []acp.SessionUpdate
+	for _, p := range parts {
+		switch p.Kind {
+		case llm.PartUser:
+			for _, im := range p.Images {
+				updates = append(updates, acp.UpdateUserMessage(acp.ImageBlock(im.Data, im.MediaType)))
+			}
+			if p.Text != "" {
+				updates = append(updates, acp.UpdateUserMessageText(p.Text))
+			}
+		case llm.PartNote, llm.PartThought:
+			updates = append(updates, acp.UpdateAgentThoughtText(p.Text))
+		case llm.PartText:
+			updates = append(updates, acp.UpdateAgentMessageText(p.Text))
+		case llm.PartCall:
+			input := map[string]any{"command": p.Call.Command}
+			if p.Call.TimeoutS > 0 {
+				input["timeout_s"] = p.Call.TimeoutS
+			}
+			command := p.Call.Command
+			if p.Call.Bad != "" {
+				command = p.Call.Bad
+			}
+			updates = append(updates, acp.StartToolCall(acp.ToolCallId(p.Call.ID), title(command),
+				acp.WithStartKind(acp.ToolKindExecute),
+				acp.WithStartStatus(acp.ToolCallStatusInProgress),
+				acp.WithStartRawInput(input)))
+		case llm.PartResult:
+			status := acp.ToolCallStatusCompleted
+			if exit, ok := exitCode(p.Text); p.Error || !ok || exit != 0 {
+				status = acp.ToolCallStatusFailed
+			}
+			updates = append(updates, acp.UpdateToolCall(acp.ToolCallId(p.ID),
+				acp.WithUpdateStatus(status),
+				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(p.Text))})))
+		}
+	}
+	return updates
+}
+
+// exitCode reads the exit code from a stored command output: the last
+// "[exit code: N]" line. A command that timed out, was stopped or could not
+// run has none.
+func exitCode(output string) (int, bool) {
+	i := strings.LastIndex(output, "[exit code: ")
+	if i < 0 {
+		return 0, false
+	}
+	var exit int
+	if _, err := fmt.Sscanf(output[i:], "[exit code: %d]", &exit); err != nil {
+		return 0, false
+	}
+	return exit, true
+}
+
+// ResumeSession reopens a session without replaying it.
 func (s *server) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	_, err := s.get(p.SessionId)
 	return acp.ResumeSessionResponse{}, err

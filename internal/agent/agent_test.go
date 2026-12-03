@@ -243,3 +243,18 @@ func TestForkContinuesFromTheSamePoint(t *testing.T) {
 		t.Errorf("the system prompt should be the same for every session")
 	}
 }
+
+// The turn footer is cut from replayed text, wherever the wire format put it.
+func TestWithoutFooter(t *testing.T) {
+	for in, want := range map[string]string{
+		"[harness] turn 3 | context 1 tokens":                       "",
+		"out\n[exit code: 0]\n\n[harness] turn 3 | context 1":       "out\n[exit code: 0]",
+		"note\n[harness] turn 3 | context":                          "note",
+		"out\n[exit code: 0]":                                       "out\n[exit code: 0]",
+		"[harness] turn 2 is mentioned\nbut the footer is not last": "[harness] turn 2 is mentioned\nbut the footer is not last",
+	} {
+		if got := withoutFooter(in); got != want {
+			t.Errorf("withoutFooter(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -66,6 +66,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | --- | --- |
 | its own instructions for the ticket | `systemPrompt`, mode append, on `session/new` |
 | live progress | `session/update`: message chunks, thought chunks, `tool_call` |
+| a past conversation, shown again | `session/load` replays it as `session/update` before answering; `session/resume` does not |
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
 | spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |

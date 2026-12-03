@@ -25,12 +25,14 @@ type recorder struct {
 	thought strings.Builder
 	started []string
 	ended   []acp.ToolCallStatus
+	updates []acp.SessionUpdate
 }
 
 func (r *recorder) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	u := n.Update
+	r.updates = append(r.updates, u)
 	switch {
 	case u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil:
 		r.text.WriteString(u.AgentMessageChunk.Content.Text.Text)
@@ -257,5 +259,94 @@ func TestPromptCost(t *testing.T) {
 	}
 	if math.Abs(totals[1]-(prompts[0]+prompts[1])) > 1e-9 {
 		t.Errorf("session cost %v, prompts %v", totals[1], prompts)
+	}
+}
+
+// describe is an update in a line, for comparing the order of updates.
+func describe(u acp.SessionUpdate) string {
+	text := func(c acp.ContentBlock) string {
+		switch {
+		case c.Text != nil:
+			return c.Text.Text
+		case c.Image != nil:
+			return "image " + c.Image.MimeType
+		}
+		return "?"
+	}
+	switch {
+	case u.UserMessageChunk != nil:
+		return "user: " + text(u.UserMessageChunk.Content)
+	case u.AgentMessageChunk != nil:
+		return "agent: " + text(u.AgentMessageChunk.Content)
+	case u.AgentThoughtChunk != nil:
+		return "thought: " + text(u.AgentThoughtChunk.Content)
+	case u.ToolCall != nil:
+		return "call " + string(u.ToolCall.ToolCallId) + ": " + u.ToolCall.Title
+	case u.ToolCallUpdate != nil:
+		st, _ := u.ToolCallUpdate.Status.Value()
+		out := ""
+		if c, ok := u.ToolCallUpdate.Content.Value(); ok && len(c) > 0 && c[0].Content != nil {
+			out = text(c[0].Content.Content)
+		}
+		return "result " + string(u.ToolCallUpdate.ToolCallId) + " " + string(st) + ": " + strings.SplitN(out, "\n", 2)[0]
+	}
+	return "other"
+}
+
+// session/load replays the conversation before it answers; session/resume
+// sends nothing.
+func TestLoadReplaysResumeDoesNot(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Thinking: "let me look", Text: "Looking.", Commands: []string{"echo hi", "exit 3"}},
+		fakellm.Step{Text: "Done."},
+	)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{
+		acp.ImageBlock("aW1n", "image/png"), acp.TextBlock("look around")}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new process, as the studio starts one per turn.
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	conn2, rec2 := connectWith(t, cfg)
+	if _, err := conn2.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir(), McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	rec2.mu.Lock()
+	var got []string
+	for _, u := range rec2.updates {
+		got = append(got, describe(u))
+	}
+	rec2.mu.Unlock()
+	want := []string{
+		"user: image image/png",
+		"user: look around",
+		"thought: let me look",
+		"agent: Looking.",
+		"call call_1_0: echo hi",
+		"call call_1_1: exit 3",
+		"result call_1_0 completed: hi",
+		"result call_1_1 failed: [exit code: 3]",
+		"agent: Done.",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("replay:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	conn3, rec3 := connectWith(t, cfg)
+	if _, err := conn3.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	rec3.mu.Lock()
+	defer rec3.mu.Unlock()
+	if len(rec3.updates) != 0 {
+		t.Errorf("resume sent %d updates", len(rec3.updates))
 	}
 }

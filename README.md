@@ -155,7 +155,13 @@ studio-agent run -tier auto "<task>"          # let the decision model pick medi
 `session/new` (with `systemPrompt` in append mode), `session/prompt`,
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
-thought chunks, and each bash call is a `tool_call` of kind `execute`. The
+thought chunks, and each bash call is a `tool_call` of kind `execute`.
+`session/load` first replays the stored conversation as `session/update`
+notifications, as the protocol asks: user message chunks (with images), agent
+message chunks, thought chunks for reasoning that has text and for the
+framework's notes, and each bash call as a `tool_call` followed by an update
+with its output and a status of `completed` or `failed`. The turn footer the
+model sees is left out. `session/resume` reopens a session without a word. The
 prompt response carries this prompt's token usage, and `_meta` has `costUSD`
 (the session's running total, helpers included), `promptCostUSD` (this
 prompt's cost alone, with the helper and decision-model calls made during

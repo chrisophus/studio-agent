@@ -197,6 +197,35 @@ func (s *Session) transcriptPath() string { return filepath.Join(s.Dir, "transcr
 // Messages is the conversation in the API's own format.
 func (s *Session) Messages() []json.RawMessage { return s.messages }
 
+// History is the conversation as wire-format-free parts, for showing it again.
+func (s *Session) History() []llm.Part {
+	if s.client == nil {
+		return nil
+	}
+	// The turn footer is left out: it was for the model, and the client was
+	// never shown it.
+	var parts []llm.Part
+	for _, p := range s.client.History(s.messages) {
+		if p.Kind == llm.PartNote || p.Kind == llm.PartResult {
+			p.Text = withoutFooter(p.Text)
+			if p.Kind == llm.PartNote && p.Text == "" {
+				continue
+			}
+		}
+		parts = append(parts, p)
+	}
+	return parts
+}
+
+// withoutFooter is text without a turn footer as its last line.
+func withoutFooter(text string) string {
+	i := strings.LastIndex(text, "\n") + 1
+	if !strings.HasPrefix(text[i:], footerMark) {
+		return text
+	}
+	return strings.TrimRight(text[:i], "\n")
+}
+
 func selfName() string {
 	if exe, err := os.Executable(); err == nil {
 		return filepath.Base(exe)
@@ -315,9 +344,12 @@ func (s *Session) helperCost() float64 {
 // Cost is everything the session has spent, helpers included.
 func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
 
+// footerMark starts the footer.
+const footerMark = "[harness] turn "
+
 func (s *Session) footer() string {
 	u := s.Meta.Usage
-	return fmt.Sprintf("[harness] turn %d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed",
+	return fmt.Sprintf(footerMark+"%d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed",
 		s.Meta.Turn, s.Meta.Context, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.Cost(), float64(s.Meta.ActiveMS)/60000)
 }
