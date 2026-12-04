@@ -46,6 +46,9 @@ func (c *clock) note(now time.Time) string {
 	}
 	c.noted = true
 	n := minutesLeft(c.left(now))
+	if n == 0 {
+		return "[harness] the time limit for this turn has been reached: stop starting new work, leave the work in a state the next turn can continue from, and say where you are.\n"
+	}
 	unit := "minutes"
 	if n == 1 {
 		unit = "minute"
