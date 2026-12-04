@@ -81,7 +81,7 @@ func usage() {
                                           run one task and print the final reply
   studio-agent ask -tier T [-system S] "<prompt>"
                                           one reply from a model; stdin is added to the prompt
-  studio-agent sub -tier T "<task>"       a separate agent works on a task and prints its reply
+  studio-agent sub [-tier T [-why R]] "<task>"  a separate agent works on a task and prints its reply
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
   studio-agent version [-json]
@@ -140,6 +140,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	resume := fs.String("resume", "", "continue the session in this directory")
 	asJSON := fs.Bool("json", false, "print events as JSON lines instead of text")
 	quiet := fs.Bool("quiet", false, "print only the final reply")
+	timeLimit := fs.Duration("time-limit", 0, "the time the driver gives this prompt, such as 15m; the model is told how much is left, and nothing is cut")
 	var labelArgs stringList
 	fs.Var(&labelArgs, "label", "a label for the session, key=value (repeatable); keys: "+strings.Join(agent.LabelKeys, ", "))
 	_ = fs.Parse(args)
@@ -149,6 +150,9 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	if strings.TrimSpace(task) == "" {
 		return fmt.Errorf("run needs a task")
+	}
+	if *timeLimit < 0 {
+		return fmt.Errorf("-time-limit must be above 0")
 	}
 	labels, err := agent.ParseLabels(labelArgs)
 	if err != nil {
@@ -174,7 +178,11 @@ func cmdRun(ctx context.Context, args []string) error {
 	if *asJSON {
 		emit(map[string]any{"type": "start", "session": s.Dir, "commit": version.Get().Commit})
 	}
-	res, err := s.Prompt(ctx, task, nil, printer(*asJSON, *quiet))
+	ev := printer(*asJSON, *quiet)
+	if *timeLimit > 0 {
+		ev.Deadline = time.Now().Add(*timeLimit)
+	}
+	res, err := s.Prompt(ctx, task, nil, ev)
 	if *asJSON {
 		// The final event comes on failure too, with what was spent.
 		final := map[string]any{"type": "result", "stop": res.Stop, "text": res.Text, "detail": res.Detail,
@@ -311,8 +319,12 @@ func cmdAsk(ctx context.Context, args []string) error {
 func cmdSub(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("sub", flag.ExitOnError)
 	tier := fs.String("tier", config.Medium, "which model runs the sub-agent")
+	why := fs.String("why", "", "why the strong tier is needed (required with -tier strong)")
 	dir := fs.String("C", ".", "the directory to work in")
 	_ = fs.Parse(args)
+	if err := agent.CheckSubTier(*tier, *why); err != nil {
+		return err
+	}
 	task, err := taskText(fs.Args())
 	if err != nil {
 		return err
@@ -324,7 +336,7 @@ func cmdSub(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Cwd: cwd, Text: task})
+	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Why: *why, Cwd: cwd, Text: task})
 }
 
 func cmdDecide(ctx context.Context, args []string) error {

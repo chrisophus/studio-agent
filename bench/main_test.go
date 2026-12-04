@@ -20,7 +20,7 @@ import (
 var (
 	allTasks = []string{"add-flag", "cannot-do", "cross-cutting-change", "find-anomaly", "fix-test", "merge-conflicts",
 		"misleading-report", "rename-func", "slow-suite", "spec-to-code"}
-	optInTasks = []string{"long-migration"}
+	optInTasks = []string{"long-migration", "package-move"}
 )
 
 // fastSuite makes slow-suite's tests sleep a millisecond instead of seconds.
@@ -319,7 +319,7 @@ func TestTasksPassWithACorrectChange(t *testing.T) {
 
 // The longer tasks each come with a plausible wrong change.
 func TestLongTasksRejectAWrongChange(t *testing.T) {
-	for _, name := range []string{"misleading-report", "cross-cutting-change", "spec-to-code", "slow-suite", "long-migration"} {
+	for _, name := range []string{"misleading-report", "cross-cutting-change", "spec-to-code", "slow-suite", "long-migration", "package-move"} {
 		if _, err := os.Stat(filepath.Join("testdata", "wrong", name+".sh")); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -476,6 +476,13 @@ func TestTaskConfig(t *testing.T) {
 	}
 	if c := list[0].TaskConfig; c.Timeout != 60*time.Minute || !c.OptIn {
 		t.Errorf("long-migration: %+v", c)
+	}
+	list, err = findTasks("tasks", []string{"package-move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := list[0].TaskConfig; c.Timeout != 90*time.Minute || !c.OptIn {
+		t.Errorf("package-move: %+v", c)
 	}
 	list, err = findTasks("tasks", nil)
 	if err != nil {

@@ -86,7 +86,11 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 	}
 	d := s.cfg.Decision
 	if d == nil {
-		if err := s.setTier(s.cfg.Main, setup); err != nil {
+		tier := s.cfg.Main
+		if tier == config.Auto {
+			tier = config.Strong
+		}
+		if err := s.setTier(tier, setup); err != nil {
 			return err
 		}
 		s.Meta.Setup = nil

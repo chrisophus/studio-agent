@@ -1,0 +1,81 @@
+package core
+
+import (
+	"sort"
+	"strings"
+)
+
+// Book keeps a running balance per key.
+type Book struct {
+	entries map[string]int
+	order   []string
+}
+
+// NewBook returns an empty book.
+func NewBook() *Book { return &Book{entries: map[string]int{}} }
+
+// post adds amt to the balance under key and returns the new balance.
+func (b *Book) post(key string, amt int) int {
+	if _, ok := b.entries[key]; !ok {
+		b.order = append(b.order, key)
+	}
+	b.entries[key] += amt
+	return b.entries[key]
+}
+
+// Balance is the balance under key.
+func (b *Book) Balance(key string) int { return b.entries[key] }
+
+// Keys are the keys posted to, in the order they first were.
+func (b *Book) Keys() []string { return append([]string(nil), b.order...) }
+
+// Engine counts and remembers what the services tell it.
+type Engine struct {
+	count int
+	log   []string
+}
+
+// NewEngine returns an engine with an empty log.
+func NewEngine() *Engine { return &Engine{} }
+
+// record remembers one line.
+func (e *Engine) record(s string) {
+	e.count++
+	e.log = append(e.log, s)
+}
+
+// Report renders a book as text, one line per key, sorted.
+type Report struct {
+	Title string
+}
+
+// Render writes the title and one line per key of b.
+func (r Report) Render(b *Book) string {
+	keys := b.Keys()
+	sort.Strings(keys)
+	var sb strings.Builder
+	sb.WriteString(r.Title + "\n")
+	for _, k := range keys {
+		sb.WriteString(k + " " + strings.Repeat("+", 1) + " ")
+		sb.WriteString(itoa(b.Balance(k)) + "\n")
+	}
+	return sb.String()
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var d []byte
+	for ; n > 0; n /= 10 {
+		d = append([]byte{byte('0' + n%10)}, d...)
+	}
+	if neg {
+		d = append([]byte{'-'}, d...)
+	}
+	return string(d)
+}

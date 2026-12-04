@@ -1,0 +1,29 @@
+package model_test
+
+import (
+	"fmt"
+	"testing"
+
+	"example.com/books/model"
+)
+{{range .Recs}}
+func TestHidden{{.Name}}(t *testing.T) {
+	r := model.New{{.Name}}(9, "Nine", 6, 7)
+	if r.ID != 9 || r.Name != "Nine" || r.Amount != 6 || r.Qty != 7 || r.Tags != nil {
+		t.Errorf("model.New{{.Name}} = %+v", r)
+	}
+	if got, want := r.Total(), 42+{{.K}}; got != want {
+		t.Errorf("Total = %d, want %d", got, want)
+	}
+	if got := r.Label(); got != "{{.Lower}}-9-nine" {
+		t.Errorf("Label = %q", got)
+	}
+	if got, want := r.String(), fmt.Sprintf("{{.Lower}}-9-nine(%d)", 42+{{.K}}); got != want {
+		t.Errorf("String = %q, want %q", got, want)
+	}
+	lit := model.{{.Name}}{ID: 1, Name: "x", Amount: 2, Qty: 3, Tags: []string{"t"}}
+	if got, want := lit.Total(), 6+{{.K}}; got != want || lit.Label() != "{{.Lower}}-1-" {
+		t.Errorf("literal: Total %d (want %d), Label %q", got, want, lit.Label())
+	}
+}
+{{end}}

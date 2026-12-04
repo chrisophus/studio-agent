@@ -196,3 +196,9 @@ func TestDecisionLoad(t *testing.T) {
 		t.Error("unset url_env without url accepted")
 	}
 }
+
+func TestMainAutoLoads(t *testing.T) {
+	if c := load(t, `{"main": "auto"}`); c.Main != Auto {
+		t.Errorf("main = %q", c.Main)
+	}
+}

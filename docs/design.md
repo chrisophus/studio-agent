@@ -25,7 +25,10 @@ Three consequences for this agent:
   commands on PATH. The strong model chooses when reading a log is worth
   cheap tokens. Nothing in the framework schedules them.
 - **Guidance is evidence, not rules.** The status line reports cost and never
-  says what to do. The finish checks send the model back once with what was
+  says what to do. The one exception is a limit set by the driver: the
+  line then counts down, and a single note asks the model to leave its work
+  where the next turn can continue. The agent does not enforce the limit; the
+  driver cancels. The finish checks send the model back once with what was
   flagged and its probability, and say the check can be wrong.
 
 The numbers in the paper are the authors' own, on task sets of 63 to 600, and
@@ -109,7 +112,7 @@ the agent, and what is still the studio's to build:
 | Server-first agent with a typed protocol | ACP. |
 | Multiplayer: several people prompt one session | The studio's. A prompt can carry its author in `_meta`. |
 | Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
-| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time, cache use, peak context and adopted transcript edits; an eleventh, `long-migration`, run only when named, gives each of 40 packages its own change request beside a logging migration, so that no one script does the work and it takes 60 to 120 turns, and context handling over a long run can be measured; and `bench/checks` scores the finish checks against recorded endings (README, "Measuring a change"). |
+| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time, cache use, peak context and adopted transcript edits; an eleventh, `long-migration`, run only when named, gives each of 40 packages its own change request beside a logging migration, so that no one script does the work and it takes 60 to 120 turns, and context handling over a long run can be measured; a twelfth, `package-move`, also run only when named, recreates a real ticket (moving two groups of types out of a 120-file, 30k-line Go package, which took the agent past 147k tokens) on generated code, so that peak context and transcript edits can be compared at that size; and `bench/checks` scores the finish checks against recorded endings (README, "Measuring a change"). |
 
 ## Not built yet
 

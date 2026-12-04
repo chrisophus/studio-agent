@@ -1,0 +1,46 @@
+package core
+
+import "fmt"
+
+// {{.Name}} is the {{.Lower}} configuration.
+type {{.Name}} struct {
+	Enabled bool
+	Max     int
+	Name    string
+	ratio   int
+	label   string
+}
+
+// Default{{.Name}} is the configuration used when none is given.
+func Default{{.Name}}() {{.Name}} {
+	return {{.Name}}{Enabled: true, Max: {{.Max}}, Name: "{{.Lower}}", ratio: {{.Ratio}}, label: "{{.Lower}}-cfg"}
+}
+
+// Validate says whether the configuration can be used.
+func (c {{.Name}}) Validate() error {
+	if c.Max <= 0 {
+		return fmt.Errorf("{{.Lower}}: max %d is not positive", c.Max)
+	}
+	if c.ratio < 1 {
+		return fmt.Errorf("{{.Lower}}: ratio %d is below 1", c.ratio)
+	}
+	return nil
+}
+
+// Describe is the configuration as one line of text.
+func (c {{.Name}}) Describe() string {
+	return fmt.Sprintf("%s[%s max=%d ratio=%d]", c.Name, c.label, c.Max, c.ratio)
+}
+
+// limit is the number of times a record may be used under this
+// configuration.
+func (c {{.Name}}) limit() int { return c.Max * c.ratio }
+
+// tune moves the ratio by n.
+func (c *{{.Name}}) tune(n int) { c.ratio += n }
+
+// Apply posts the limit to b and returns the balance.
+func (c {{.Name}}) Apply(b *Book) int { return b.post("config/{{.Lower}}", c.limit()) }
+
+// Mark tells the engine about the configuration.
+func (c {{.Name}}) Mark(e *Engine) { e.record(c.Describe()) }

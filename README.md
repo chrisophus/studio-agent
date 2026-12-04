@@ -27,7 +27,8 @@ runs the loop, and the cheaper models are commands it can call.
   shorten anything, and its version is what gets sent next. There is no
   automatic compaction.
 - **A meter.** After each turn the framework appends one line: turn number,
-  context size, tokens and dollars so far, minutes elapsed.
+  context size, tokens and dollars so far, minutes elapsed, and the time left
+  when the driver has set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
   each tool installed in the environment. No workflow and no rules.
 
@@ -140,6 +141,10 @@ the agent's process, so its commands get no keys either. Run outside a
 session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
 
+`sub` runs on the medium tier. `sub -tier strong` fails unless it has
+`-why "<reason>"`; the reason is written to the helper's line in
+`ledger.jsonl` beside its tier and cost (`ask` lines carry their tier too).
+
 ## Guidance
 
 Two uses of the decision model, each a few cheap yes/no questions. Both do
@@ -178,7 +183,13 @@ to the strong one on evidence. When its first prompt arrives, the decision
 model is asked whether the task is large, open-ended or high-risk; at or above
 `decision.auto_strong_threshold` (default 0.7) the session starts on strong.
 If the decision model fails, it starts on medium. Without a decision model,
-`auto` is the main tier and never moves.
+`auto` is the main tier (the strong tier when the main tier is itself `auto`)
+and never moves.
+
+Setting `"main": "auto"` in the config file makes this the default for every
+session that names no tier: `run` without `-tier`, and ACP clients that send no
+`_meta.tier` (Toad, Zed). A tier the driver names still wins. `ask` and `sub`
+keep their own defaults (cheap, medium) and are not affected.
 
 During the session it moves to strong, once, when either holds:
 
@@ -213,6 +224,7 @@ studio-agent acp                              # Agent Client Protocol on stdin/s
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
 studio-agent run -resume <session dir> "..."  # continue a session
 studio-agent run -tier auto "<task>"          # start on medium, move to strong on evidence
+studio-agent run -time-limit 15m "<task>"     # tell the model how long this prompt has (see "The status line")
 studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)
 studio-agent stats -curve <session dir>       # context size of each model call
 studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
@@ -268,6 +280,29 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `helpers.sock`. A fork starts with copies of the original's ledger and event
 log.
 
+### The status line
+
+The line the model reads after each command round is
+`[harness] turn N | context … | total in … out … | $… | X min elapsed`.
+
+A driver may cut a turn at a time limit. It can tell the agent, so the model
+does not learn of the limit by being cut in the middle of a test run: a
+`session/prompt` request takes `_meta.deadline` (an RFC 3339 time) or
+`_meta.timeLimitS` (seconds, from when the prompt arrives; with both, the
+earlier counts), and `run` takes `-time-limit <duration>`. Both apply to that
+prompt only. With a limit the line ends `| N min left` (rounded up; `0` once
+the limit has passed). Once, when the time left is down to 20% of the limit or
+3 minutes, whichever is more, the results also carry
+
+    [harness] about N minutes left in this turn: leave the work in a state the next turn can continue from, and say where you are.
+
+A command whose `timeout_s` would run past the deadline is still started; its
+result ends with a line saying how long it took and how much of the limit the
+turn had used. The agent never cuts anything: the driver still cancels. The
+prompt response's `_meta` has `timeLimitNoteShown` (`true` when the note was
+shown, `false` when it was not or no limit was set). Without a limit the line
+is as above, with no field and no note.
+
 ### The event log
 
 `events.jsonl` records where a session's time and money went, one JSON line
@@ -311,7 +346,9 @@ finish checks flagged, how the last prompt ended (`unfinished` when it
 has no end), and the commit that ran it when the log has it. `-since 24h` (or `7d`) keeps the sessions active within that
 time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. A session from before the event log shows what `meta.json` and
-`ledger.jsonl` give and leaves the rest empty (`null` in JSON).
+`ledger.jsonl` give and leaves the rest empty (`null` in JSON). Below the
+table, a line gives the helper cost by tier (`ask` and `sub`; `-json` has it
+as `helper_cost_by_tier`).
 
 ### Editing files
 
@@ -458,6 +495,34 @@ lines, and that five more wrong changes fail (`logx` left for one package, a
 format verb left in a message or in a slog call, one package's request not
 made, one made with another package's numbers, the program's output
 changed).
+
+The other opt-in task, `package-move`, is the same kind of measurement on the
+shape of a real ticket (a move of two groups of types out of a 180-file Go
+package took the agent to 147k tokens in one turn, where it removed 140k by
+editing its transcript, and to 150k in the next). Its `setup.sh` generates,
+deterministically from the templates in `gen/`, one Go package, `core`, of
+about 120 files and 30k lines, in which 25 record types and 20 configuration
+types are used at about 3,000 places: with unexported fields and methods used
+across files, methods that reach into types that must stay behind (`Book`,
+`Engine`), and tests that build values of the types. The task is to move the
+record types to a new package `model` and the configuration types to
+`config`, neither importing `core`, with no change in behaviour. Its
+`check.sh` wants both packages, each type declared only in its package and
+not as an alias (a small Go program in `declcheck/` reads the declarations),
+neither package depending on `core`, `go vet` and the tests of `core` passing
+with every original test still there, hidden tests that use the types through
+`model` and `config`, and the `books` command printing what it printed before.
+Its `task.json` is `{"timeout": "90m", "opt_in": true}`. The correct change is
+made by `bench/testdata/solve/package-move/`, a program that type-checks
+`core` and rewrites every use; the tests also check the size of the generated
+package and that a type left behind (in `model` or in `config`), a type alias
+or a copy left in `core`, an import of `core` from `model`, and a dropped
+original test each fail the check.
+
+Run it as `go run ./bench -settings a.json -tasks package-move`. It costs
+more than `long-migration` per run, so run it on the strong tier and on the
+medium tier, one run each at first, and read the peak context and the adopted
+transcript edits in the table.
 
 ### The finish checks
 
