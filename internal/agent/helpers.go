@@ -106,7 +106,7 @@ func CheckSubTier(tier, why string) error {
 }
 
 func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
-	tier := strings.ToLower(strings.TrimSpace(req.Tier))
+	tier := strings.TrimSpace(req.Tier)
 	if tier == "" {
 		tier = config.Medium
 	}
@@ -125,7 +125,12 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	}
 	res, err := s.Prompt(ctx, req.Text, nil, Events{})
 	// The parent pays for the sub-agent whether or not it finished.
-	extra := map[string]any{"tier": tier}
+	// Record the tier that ran, which for auto is the one the decision model picked.
+	ran := s.Meta.Tier
+	if ran == "" {
+		ran = tier
+	}
+	extra := map[string]any{"tier": ran}
 	if why != "" {
 		extra["why"] = why
 	}
