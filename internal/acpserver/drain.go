@@ -12,12 +12,12 @@ import (
 // so that end of input does not end the agent before they are answered.
 type pending struct {
 	mu   sync.Mutex
-	ids  map[string]bool
+	ids  map[string]int
 	idle *sync.Cond
 }
 
 func newPending() *pending {
-	p := &pending{ids: map[string]bool{}}
+	p := &pending{ids: map[string]int{}}
 	p.idle = sync.NewCond(&p.mu)
 	return p
 }
@@ -27,13 +27,26 @@ type envelope struct {
 	Method string          `json:"method"`
 }
 
+// idKey canonicalises a request id, so a reply that re-encodes it still matches.
+func idKey(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(raw)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
+}
+
 func (p *pending) seen(line []byte) {
 	var e envelope
 	if json.Unmarshal(line, &e) != nil || len(e.ID) == 0 || e.Method == "" {
 		return
 	}
 	p.mu.Lock()
-	p.ids[string(e.ID)] = true
+	p.ids[idKey(e.ID)]++
 	p.mu.Unlock()
 }
 
@@ -43,7 +56,12 @@ func (p *pending) answered(line []byte) {
 		return
 	}
 	p.mu.Lock()
-	delete(p.ids, string(e.ID))
+	k := idKey(e.ID)
+	if p.ids[k] > 1 {
+		p.ids[k]--
+	} else {
+		delete(p.ids, k)
+	}
 	p.idle.Broadcast()
 	p.mu.Unlock()
 }
@@ -56,7 +74,7 @@ func (p *pending) wait(done <-chan struct{}) {
 		select {
 		case <-done:
 			p.mu.Lock()
-			p.ids = map[string]bool{}
+			p.ids = map[string]int{}
 			p.idle.Broadcast()
 			p.mu.Unlock()
 		case <-stop:
