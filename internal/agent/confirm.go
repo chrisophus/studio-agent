@@ -202,11 +202,19 @@ func flagBuiltin(command, cwd string) string {
 	return ""
 }
 
+// shellKeywords begin a sub-command without being the command: the body of a
+// loop or branch starts with one after the split at ";" or a newline.
+var shellKeywords = map[string]bool{
+	"do": true, "then": true, "else": true, "elif": true, "if": true,
+	"while": true, "until": true, "{": true, "(": true, "!": true,
+}
+
 func flagWords(w []string, cwd string) string {
 	// Skip what only decorates the command.
 	for len(w) > 0 {
 		switch {
 		case w[0] == "sudo" || w[0] == "command" || w[0] == "time" || w[0] == "nohup" || w[0] == "env" || w[0] == "exec":
+		case shellKeywords[w[0]]:
 		case strings.Contains(w[0], "=") && !strings.HasPrefix(w[0], "-"):
 		default:
 			goto done
