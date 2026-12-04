@@ -178,19 +178,39 @@ A check without a threshold uses 0.7.
 ```
 
 **Tier choice.** A session started with tier `auto` (`run -tier auto`, or
-`session/new` with `_meta.tier` `"auto"`) picks its tier when its first prompt
-arrives: the decision model is asked whether the task is small, fully
-specified and low risk. At or above `auto_threshold` (default 0.8) the medium
-tier runs the loop, otherwise the strong one, which is also the choice when
-the decision model fails. Without a decision model, `auto` is the main tier (the strong tier when
-the main tier is itself `auto`), and the event log says why.
+`session/new` with `_meta.tier` `"auto"`) starts on the medium tier and moves
+to the strong one on evidence. When its first prompt arrives, the decision
+model is asked whether the task is large, open-ended or high-risk; at or above
+`decision.auto_strong_threshold` (default 0.7) the session starts on strong.
+If the decision model fails, it starts on medium. Without a decision model,
+`auto` is the main tier (the strong tier when the main tier is itself `auto`)
+and never moves.
+
 Setting `"main": "auto"` in the config file makes this the default for every
 session that names no tier: `run` without `-tier`, and ACP clients that send no
 `_meta.tier` (Toad, Zed). A tier the driver names still wins. `ask` and `sub`
 keep their own defaults (cheap, medium) and are not affected.
-The choice is fixed for the session and saved in `meta.json` (`tier` and
-`tier_choice`). The system prompt is written at that moment, for the chosen
-tier, and never changes after the first request.
+
+During the session it moves to strong, once, when either holds:
+
+- the same command (same command text) has exited non-zero three times in the
+  prompt, or
+- the prompt has taken `decision.auto_escalate_turns` model turns (default 60)
+  without ending.
+
+The move happens between two model calls. The conversation carries over, with
+reasoning blocks removed as for any change of model, and the system prompt is
+written again for the strong tier. It never moves down, and a session started
+with a named tier never moves. It also stays put when there is no strong tier
+or when the two tiers use different `api` formats, since the saved conversation
+could not be read by the other client. `auto_threshold` is no longer used; a config
+that sets it gets one line on stderr saying so.
+
+`meta.json` keeps `tier` (the tier now running), `tier_choice` (the start) and
+`escalated` (the reason, when it moved). Each choice is a `tier` event in
+`events.jsonl` with its reason (`start`, `escalate: check failed 3 times`,
+`escalate: 60 turns`), `stats` shows the reason beside the tier, and the ACP
+`_meta.tier` of the prompt response names the tier that finished it.
 
 Both report to the driver: `run` prints a `[checks]` or `[tier]` line on
 stderr (with `-json`, events of type `checks` and `tier`), and the ACP server
@@ -203,7 +223,7 @@ with the other helper calls, so the status line includes it.
 studio-agent acp                              # Agent Client Protocol on stdin/stdout
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
 studio-agent run -resume <session dir> "..."  # continue a session
-studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
+studio-agent run -tier auto "<task>"          # start on medium, move to strong on evidence
 studio-agent run -time-limit 15m "<task>"     # tell the model how long this prompt has (see "The status line")
 studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)
 studio-agent stats -curve <session dir>       # context size of each model call
@@ -295,7 +315,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled` |
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone), `unsettled` (the next request failed for another reason, such as a network or server error or a cancel; the edit stays in the transcript but is not measured or watched) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported), `results_tokens` (an estimate of the tokens of the command results that followed the edit, from their bytes at the conversation's tokens per byte) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
-| `tier` | an `auto` session picks its tier | `tier`, `p`, `threshold`, and `error` when the decision model failed |
+| `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 
 Writing an event never fails a prompt: on a write error the agent says so once

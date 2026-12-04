@@ -531,7 +531,7 @@ func tierCalls(d *fakellm.Decisions) int {
 	n := 0
 	for _, q := range names {
 		for _, name := range q {
-			if name == "small_task" {
+			if name == "large_task" {
 				n++
 			}
 		}
@@ -551,7 +551,7 @@ func sessionFile(t *testing.T, id acp.SessionId, name string) string {
 func TestMainAutoChoosesByDecisionModel(t *testing.T) {
 	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
 	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
-	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.95})
+	d := fakellm.NewDecisions(t, map[string]float64{"large_task": 0.1})
 	conn, _ := connectWith(t, autoConfig(t, strong, medium, d))
 	id := promptOnce(t, conn, nil)
 	if n := tierCalls(d); n != 1 {
@@ -568,7 +568,7 @@ func TestMainAutoChoosesByDecisionModel(t *testing.T) {
 func TestMetaTierWinsOverMainAuto(t *testing.T) {
 	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
 	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
-	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.95})
+	d := fakellm.NewDecisions(t, map[string]float64{"large_task": 0.1})
 	conn, _ := connectWith(t, autoConfig(t, strong, medium, d))
 	promptOnce(t, conn, acp.Meta{"tier": json.RawMessage(`"strong"`)})
 	if n := tierCalls(d); n != 0 {

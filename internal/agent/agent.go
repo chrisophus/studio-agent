@@ -39,7 +39,8 @@ type Events struct {
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
-	// Tier is called when a session started with tier "auto" picks its tier.
+	// Tier is called when a session started with tier "auto" picks its tier,
+	// and when it moves to the strong tier.
 	Tier func(choice TierChoice)
 	// Deadline, when not zero, is when the driver may cut this prompt. The
 	// agent does not cut it itself; the model is told how much time is left.
@@ -60,10 +61,13 @@ type Meta struct {
 	Context int64 `json:"context"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
-	// Setup is kept while Tier is "auto", until the first prompt settles it.
+	// Setup is kept by a session started with tier "auto": until the first
+	// prompt settles the tier, and after it for the move to strong.
 	Setup *Setup `json:"setup,omitempty"`
-	// TierChoice is how an "auto" session picked its tier.
+	// TierChoice is how an "auto" session picked its starting tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
+	// Escalated is why an "auto" session moved to the strong tier, when it did.
+	Escalated string `json:"escalated,omitempty"`
 	// Labels say what the session was for (see LabelKeys), so it can be
 	// joined with how its ticket ended.
 	Labels map[string]string `json:"labels,omitempty"`
@@ -132,8 +136,9 @@ func newID() string {
 // Options are the choices made when a session starts.
 type Options struct {
 	Cwd string
-	// Tier runs the loop. Empty means the config's main tier; "auto" lets
-	// the decision model pick medium or strong from the first prompt.
+	// Tier runs the loop. Empty means the config's main tier; "auto" starts
+	// on medium (or strong, when the decision model says the first prompt is
+	// large or risky) and moves to strong on evidence.
 	Tier string
 	// Instructions from whoever is driving the agent, added to the system prompt.
 	Instructions string
@@ -630,7 +635,19 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	// they are watched once the edit is adopted.
 	var editCommands []string
 	strippedAll := false
+	// What an auto session moves to the strong tier on, counted per prompt.
+	failures := map[string]int{}
+	promptTurns := 0
 	for {
+		if reason := s.escalation(failures, promptTurns); reason != "" {
+			if err := s.escalate(reason, ev); err != nil {
+				return Result{}, err
+			}
+			if fallback != nil {
+				// The fallback holds the medium model's reasoning blocks too.
+				fallback = s.client.StripThinking(fallback, 0)
+			}
+		}
 		call := &modelCall{start: time.Now()}
 		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
 		took := time.Since(call.start)
@@ -681,6 +698,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		fallback = nil
 		s.Meta.Turn++
+		promptTurns++
 		s.Meta.Usage.Add(reply.Usage)
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
@@ -720,6 +738,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		for i, call := range reply.Calls {
 			if exits[i] != nil {
 				cmds = append(cmds, Ran{call.Command, *exits[i]})
+				if *exits[i] != 0 {
+					failures[call.Command]++
+				}
 			}
 		}
 		cancelled := ctx.Err() != nil
