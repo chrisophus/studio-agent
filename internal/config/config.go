@@ -18,8 +18,8 @@ const (
 	Strong = "strong"
 	Medium = "medium"
 	Cheap  = "cheap"
-	// Auto is not a tier: a session started with it picks medium or strong
-	// when its first prompt arrives.
+	// Auto is not a tier: a session started with it starts on medium, or strong
+	// when its first prompt says so, and moves to strong on evidence.
 	Auto = "auto"
 )
 
@@ -42,10 +42,39 @@ type Decision struct {
 	// Checks are asked when the model finishes a prompt. Nil means the
 	// agent's defaults; an empty list turns finish checks off.
 	Checks []Check `json:"checks"`
-	// AutoThreshold is how sure the decision model must be that a task is
-	// small and safe before a session started with tier "auto" gives it to
-	// the medium tier. Zero means 0.8.
+	// AutoThreshold is no longer used: an "auto" session starts on the medium
+	// tier. It is still read so that an old config loads; Load says so on stderr.
 	AutoThreshold float64 `json:"auto_threshold,omitempty"`
+	// AutoStrongThreshold is how sure the decision model must be that a task
+	// is large, open-ended or high-risk before a session started with tier
+	// "auto" starts on the strong tier. Zero means 0.7.
+	AutoStrongThreshold float64 `json:"auto_strong_threshold,omitempty"`
+	// AutoEscalateTurns is how many model turns one prompt of an "auto"
+	// session may take on the medium tier before it moves to strong. Zero
+	// means 60.
+	AutoEscalateTurns int `json:"auto_escalate_turns,omitempty"`
+}
+
+// Defaults of the "auto" tier's settings.
+const (
+	DefaultAutoStrongThreshold = 0.7
+	DefaultAutoEscalateTurns   = 60
+)
+
+// StrongThreshold is AutoStrongThreshold or its default.
+func (d Decision) StrongThreshold() float64 {
+	if d.AutoStrongThreshold == 0 {
+		return DefaultAutoStrongThreshold
+	}
+	return d.AutoStrongThreshold
+}
+
+// EscalateTurns is AutoEscalateTurns or its default.
+func (d Decision) EscalateTurns() int {
+	if d.AutoEscalateTurns <= 0 {
+		return DefaultAutoEscalateTurns
+	}
+	return d.AutoEscalateTurns
 }
 
 // Check is one yes/no question about how the model ended a prompt. A yes at
@@ -136,6 +165,9 @@ func Load() (*Config, error) {
 	if c.Decision != nil {
 		if err := c.Decision.resolve(); err != nil {
 			return nil, err
+		}
+		if c.Decision.AutoThreshold != 0 {
+			fmt.Fprintln(os.Stderr, "studio-agent: decision.auto_threshold is no longer used: an auto session starts on the medium tier (see decision.auto_strong_threshold and decision.auto_escalate_turns)")
 		}
 	}
 	if c.Main == "" {

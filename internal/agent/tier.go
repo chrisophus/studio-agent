@@ -10,39 +10,55 @@ import (
 	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
-// Setup is what the system prompt is built from. A session whose tier is
-// still open keeps it in meta.json, because the prompt names the tier's image
-// block and so cannot be written until the tier is known.
+// Setup is what the system prompt is built from. A session started with tier
+// "auto" keeps it in meta.json: the prompt names the tier's image block, so it
+// cannot be written until the tier is known, and is written again when the
+// session moves to the strong tier.
 type Setup struct {
 	Instructions string `json:"instructions,omitempty"`
 	NoHelpers    bool   `json:"no_helpers,omitempty"`
 }
 
-// TierChoice is how a session started with tier "auto" picked its tier.
+// ReasonStart is the reason of a session's first tier choice.
+const ReasonStart = "start"
+
+// TierChoice is a choice of tier made for a session started with tier "auto":
+// where it starts, and the move to strong.
 type TierChoice struct {
 	Tier string `json:"tier"`
-	// P is the decision model's probability that the task is small, fully
-	// specified and low risk.
+	// From is the tier a move left; empty for the start.
+	From string `json:"from,omitempty"`
+	// Reason is "start", or "escalate: ..." for a move.
+	Reason string `json:"reason,omitempty"`
+	// P is the decision model's probability that the task is large,
+	// open-ended or high risk.
 	P         float64 `json:"p"`
 	Threshold float64 `json:"threshold"`
-	// Error is set when the decision model failed and the strong tier was
-	// taken as the safe default.
+	// Error is set when the decision model failed and the session started on
+	// the medium tier without its answer.
 	Error string `json:"error,omitempty"`
 }
 
 // String puts the choice on one line for a driver to show.
 func (c TierChoice) String() string {
-	if c.Error != "" {
+	switch {
+	case c.From != "":
+		return fmt.Sprintf("[tier] %s -> %s (%s)", c.From, c.Tier, c.Reason)
+	case c.Error != "":
 		return fmt.Sprintf("[tier] %s (the decision model failed: %s)", c.Tier, c.Error)
 	}
-	return fmt.Sprintf("[tier] %s (small, specified, low-risk task: p=%.2f, threshold %.2f)", c.Tier, c.P, c.Threshold)
+	return fmt.Sprintf("[tier] %s (large, open-ended or high-risk task: p=%.2f, threshold %.2f)", c.Tier, c.P, c.Threshold)
 }
 
-const smallTaskQuestion = "This is a task given to a coding agent. Is the task small, fully specified and low risk: a contained change with no open design choices, nothing hard to undo, and nothing that needs deep investigation?"
+const largeTaskQuestion = "This is a task given to a coding agent. Is the task large, open-ended or high risk: a change that spans many files or places, has open design choices, is hard to undo, or needs deep investigation?"
+
+// failuresToEscalate is how many times one command may fail in a prompt before
+// an auto session moves to the strong tier.
+const failuresToEscalate = 3
 
 // setTier fixes the tier that runs the loop and writes the system prompt for
-// it. It is called once per session, before the first request, so the system
-// prompt never changes after the model has seen it.
+// it. It is called when the session starts or, for an auto session, when it
+// picks its first tier and again when it moves to strong.
 func (s *Session) setTier(tier string, setup Setup) error {
 	client, err := s.cfg.Client(tier)
 	if err != nil {
@@ -54,15 +70,15 @@ func (s *Session) setTier(tier string, setup Setup) error {
 	}
 	s.client = client
 	s.Meta.Tier = tier
-	s.Meta.Setup = nil
 	s.Meta.System = systemPrompt(transcriptRef, client.ImagePart(), selfName(), tiers,
 		s.cfg.Decision != nil && !setup.NoHelpers, s.cfg.Instructions, setup.Instructions)
 	return nil
 }
 
-// chooseTier settles a session started with tier "auto" from its first task.
-// Without a decision model (say the config changed since the session began)
-// the main tier runs it.
+// chooseTier settles where a session started with tier "auto" begins, from
+// its first task: on the medium tier, unless the decision model says the task
+// is plainly large or risky. Without a decision model (say the config changed
+// since the session began) the main tier runs it.
 func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error {
 	setup := Setup{}
 	if s.Meta.Setup != nil {
@@ -70,14 +86,15 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 	}
 	d := s.cfg.Decision
 	if d == nil {
-		return s.setTier(s.cfg.Main, setup)
+		if err := s.setTier(s.cfg.Main, setup); err != nil {
+			return err
+		}
+		s.Meta.Setup = nil
+		return nil
 	}
-	choice := TierChoice{Tier: config.Strong, Threshold: d.AutoThreshold}
-	if choice.Threshold == 0 {
-		choice.Threshold = 0.8
-	}
+	choice := TierChoice{Tier: config.Medium, Reason: ReasonStart, Threshold: d.StrongThreshold()}
 	dctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	probs, tokens, err := decide.Ask(dctx, *d, task, []decide.Question{{Name: "small_task", Ask: smallTaskQuestion}})
+	probs, tokens, err := decide.Ask(dctx, *d, task, []decide.Question{{Name: "large_task", Ask: largeTaskQuestion}})
 	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -87,16 +104,16 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 		s.ledger("tier", llm.Usage{}, 0, err)
 	} else {
 		s.ledger("tier", llm.Usage{In: tokens}, float64(tokens)*d.PerM/1e6, nil)
-		choice.P = probs["small_task"]
+		choice.P = probs["large_task"]
 		if choice.P >= choice.Threshold {
-			choice.Tier = config.Medium
+			choice.Tier = config.Strong
 		}
 	}
 	if err := s.setTier(choice.Tier, setup); err != nil {
 		return err
 	}
 	s.Meta.TierChoice = &choice
-	f := map[string]any{"tier": choice.Tier, "p": choice.P, "threshold": choice.Threshold}
+	f := map[string]any{"tier": choice.Tier, "reason": choice.Reason, "p": choice.P, "threshold": choice.Threshold}
 	if choice.Error != "" {
 		f["error"] = choice.Error
 	}
@@ -105,4 +122,44 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 		ev.Tier(choice)
 	}
 	return nil
+}
+
+// escalation decides, between two model calls of a prompt, whether an auto
+// session on the medium tier moves to strong: because one command has failed
+// three times (failures counts them by command text) or because the prompt has
+// taken the configured number of model turns. It returns the reason, or "".
+func (s *Session) escalation(failures map[string]int, promptTurns int) string {
+	// Only a session that picked its tier itself moves, and only up.
+	if s.Meta.TierChoice == nil || s.Meta.Tier == config.Strong || s.cfg.Decision == nil {
+		return ""
+	}
+	for _, n := range failures {
+		if n >= failuresToEscalate {
+			return fmt.Sprintf("escalate: check failed %d times", failuresToEscalate)
+		}
+	}
+	if turns := s.cfg.Decision.EscalateTurns(); promptTurns >= turns {
+		return fmt.Sprintf("escalate: %d turns", turns)
+	}
+	return ""
+}
+
+// escalate moves the session to the strong tier. The conversation carries
+// over; reasoning blocks are dropped, as they belong to the other model.
+func (s *Session) escalate(reason string, ev Events) error {
+	setup := Setup{}
+	if s.Meta.Setup != nil {
+		setup = *s.Meta.Setup
+	}
+	from := s.Meta.Tier
+	if err := s.setTier(config.Strong, setup); err != nil {
+		return err
+	}
+	s.messages = s.client.StripThinking(s.messages, 0)
+	s.Meta.Escalated = reason
+	s.event("tier", map[string]any{"tier": config.Strong, "from": from, "reason": reason})
+	if ev.Tier != nil {
+		ev.Tier(TierChoice{Tier: config.Strong, From: from, Reason: reason})
+	}
+	return s.save()
 }

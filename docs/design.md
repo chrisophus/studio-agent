@@ -15,9 +15,12 @@ stronger one back.
 Three consequences for this agent:
 
 - **The strong model owns the loop.** A router that hands the main loop to a
-  mid-tier model gives up the paper's gain. `-tier auto` does it only when the
-  decision model is at least 80% sure the task is small, specified and low
-  risk.
+  mid-tier model gives up the paper's gain. `-tier auto` starts on medium, since
+  one question about the task text does not predict the work (a 3,500-site
+  package move scored as small), and moves to strong, once and never back, when
+  the work shows trouble: one command failing three times, or a prompt passing
+  60 model turns. Only a task the decision model finds plainly large or risky
+  starts on strong.
 - **Cheaper models are tools, not stages.** `ask`, `sub` and `decide` are
   commands on PATH. The strong model chooses when reading a log is worth
   cheap tokens. Nothing in the framework schedules them.

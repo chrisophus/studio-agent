@@ -27,10 +27,13 @@ type Row struct {
 	Sessions int    `json:"sessions,omitempty"`
 	Tier     string `json:"tier,omitempty"`
 	// TierP is the decision model's probability when it chose the tier.
-	TierP      *float64 `json:"tier_p,omitempty"`
-	Prompts    *int     `json:"prompts"`
-	ModelCalls *int     `json:"model_calls"`
-	Commands   *int     `json:"commands"`
+	TierP *float64 `json:"tier_p,omitempty"`
+	// Escalated is why an auto session moved to the strong tier, when it did;
+	// Tier is then the tier it finished on.
+	Escalated  string `json:"escalated,omitempty"`
+	Prompts    *int   `json:"prompts"`
+	ModelCalls *int   `json:"model_calls"`
+	Commands   *int   `json:"commands"`
 	// Cost is everything spent, helpers included; HelperCost is the
 	// helpers' and the decision model's part of it.
 	Cost           float64 `json:"cost"`
@@ -131,7 +134,7 @@ func Read(dir string) (Row, error) {
 	final := m.Context
 	r := Row{ID: m.ID, Dir: dir, Tier: m.Tier, Cost: m.Cost + helpers, HelperCost: helpers,
 		CacheReadShare: m.Usage.CacheReadShare(), OutTokens: m.Usage.Out, FinalContext: &final,
-		Created: m.Created, usage: m.Usage, Labels: m.Labels, Ticket: m.Labels["ticket"]}
+		Created: m.Created, usage: m.Usage, Labels: m.Labels, Ticket: m.Labels["ticket"], Escalated: m.Escalated}
 	if c := m.TierChoice; c != nil && c.Error == "" {
 		p := c.P
 		r.TierP = &p
@@ -346,6 +349,9 @@ func WriteText(w io.Writer, rep Report) error {
 		}
 		if r.TierP != nil {
 			tier += fmt.Sprintf(" (p=%.2f)", *r.TierP)
+		}
+		if r.Escalated != "" {
+			tier += " [" + r.Escalated + "]"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t$%.2f\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			id, tier, intCell(r.Prompts), intCell(r.ModelCalls), intCell(r.Commands),

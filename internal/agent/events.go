@@ -88,9 +88,13 @@ type Event struct {
 	// CallsSinceEdit is a reread event's: model calls made since the edit.
 	CallsSinceEdit int `json:"calls_since_edit,omitempty"`
 
-	// P and Threshold are a tier event's.
+	// P and Threshold are a tier event's: the decision model's probability
+	// that the task is large or risky, and the threshold for it. Reason is
+	// "start" or "escalate: ..."; From is the tier a move left.
 	P         float64 `json:"p,omitempty"`
 	Threshold float64 `json:"threshold,omitempty"`
+	Reason    string  `json:"reason,omitempty"`
+	From      string  `json:"from,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }
