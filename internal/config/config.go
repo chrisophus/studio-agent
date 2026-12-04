@@ -141,8 +141,8 @@ func Load() (*Config, error) {
 	if c.Main == "" {
 		c.Main = Strong
 	}
-	if _, ok := c.Tiers[c.Main]; !ok {
-		return nil, fmt.Errorf("main tier %q is not one of the tiers (%s)", c.Main, strings.Join(c.TierNames(), ", "))
+	if _, ok := c.Tiers[c.Main]; !ok && c.Main != Auto {
+		return nil, fmt.Errorf("main tier %q is not one of the tiers (%s) or auto", c.Main, strings.Join(c.TierNames(), ", "))
 	}
 	if c.DefaultTimeoutS == 0 {
 		c.DefaultTimeoutS = 120

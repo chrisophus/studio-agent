@@ -17,7 +17,7 @@ Tool: bash; calls made in one reply run at the same time.
 
 Your editable context is stored in %[1]s. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as %[2]s to %[1]s; you will see it on the next turn.
 
-After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`
+After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time, and the time left when the driver has set a limit for the turn. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`
 
 // transcriptRef is how the system prompt names the transcript file. It goes
 // through the environment variable every command is given, not the session's
@@ -64,13 +64,13 @@ func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDec
 			fmt.Fprintf(&b, "- %s: %s\n", t.name, t.what)
 		}
 	}
-	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: replace one exact block of text; for a small change to one file. Stdin: old text, a line `=======`, new text; old must occur once (-all: each).\n", self)
+	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: replace one exact block of text; for a small change to one file. Stdin: old, a line `=======`, new; old must occur once (-all: each).\n", self)
 	if len(tiers) > 0 {
 		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model; stdin is added.\n", self, strings.Join(tiers, "|"))
-		fmt.Fprintf(&b, "- %[1]s sub -tier <%[2]s> \"<task>\": a separate agent does the task, prints its reply.\n", self, strings.Join(tiers, "|"))
+		fmt.Fprintf(&b, "- %[1]s sub [-tier <%[2]s>] \"<task>\": a separate agent does the task. Medium model unless -tier strong -why \"<reason>\".\n", self, strings.Join(tiers, "|"))
 	}
 	if hasDecision {
-		fmt.Fprintf(&b, "- %s decide \"<yes/no question>\" ...: probability of yes for each question, about stdin.\n", self)
+		fmt.Fprintf(&b, "- %s decide \"<yes/no question>\" ...: probability of yes per question, about stdin.\n", self)
 	}
 	b.WriteString("What these calls cost is included in the line the framework appends.")
 

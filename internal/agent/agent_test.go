@@ -496,3 +496,25 @@ func TestCommandTextReachesBashUnchanged(t *testing.T) {
 		t.Errorf("the failing command's exit code is not reported: %s", got)
 	}
 }
+
+func TestAutoWithoutDecisionModelRunsStrongAndSaysWhy(t *testing.T) {
+	f := fakellm.New(t)
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: config.Auto, DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.Tier != config.Strong {
+		t.Errorf("tier = %q", s.Meta.Tier)
+	}
+	for _, e := range readEvents(t, s) {
+		if e.Type == "tier" {
+			return
+		}
+	}
+	t.Error("no tier event")
+}

@@ -34,10 +34,13 @@ type Row struct {
 	Commands   *int     `json:"commands"`
 	// Cost is everything spent, helpers included; HelperCost is the
 	// helpers' and the decision model's part of it.
-	Cost           float64 `json:"cost"`
-	HelperCost     float64 `json:"helper_cost"`
-	CacheReadShare float64 `json:"cache_read_share"`
-	OutTokens      int64   `json:"out_tokens"`
+	Cost       float64 `json:"cost"`
+	HelperCost float64 `json:"helper_cost"`
+	// HelperTiers is the `ask` and `sub` part of HelperCost by the tier the
+	// helper ran on.
+	HelperTiers    map[string]float64 `json:"helper_cost_by_tier,omitempty"`
+	CacheReadShare float64            `json:"cache_read_share"`
+	OutTokens      int64              `json:"out_tokens"`
 	// ModelSeconds is the time spent waiting for the loop's model, and
 	// CommandSeconds the time spent running commands.
 	ModelSeconds   *float64 `json:"model_seconds"`
@@ -133,7 +136,7 @@ func Read(dir string) (Row, error) {
 	}
 	helpers := agent.LedgerCost(dir)
 	final := m.Context
-	r := Row{ID: m.ID, Dir: dir, Tier: m.Tier, Cost: m.Cost + helpers, HelperCost: helpers,
+	r := Row{ID: m.ID, Dir: dir, Tier: m.Tier, Cost: m.Cost + helpers, HelperCost: helpers, HelperTiers: agent.LedgerTiers(dir),
 		CacheReadShare: m.Usage.CacheReadShare(), OutTokens: m.Usage.Out, FinalContext: &final,
 		Created: m.Created, usage: m.Usage, Labels: m.Labels, Ticket: m.Labels["ticket"]}
 	if c := m.TierChoice; c != nil && c.Error == "" {
@@ -297,6 +300,12 @@ func total(rows []Row) Row {
 	for _, r := range rows {
 		t.Cost += r.Cost
 		t.HelperCost += r.HelperCost
+		for k, v := range r.HelperTiers {
+			if t.HelperTiers == nil {
+				t.HelperTiers = map[string]float64{}
+			}
+			t.HelperTiers[k] += v
+		}
 		t.OutTokens += r.OutTokens
 		t.usage.Add(r.usage)
 		addInt(&t.Prompts, r.Prompts)
@@ -376,6 +385,20 @@ func WriteText(w io.Writer, rep Report) error {
 	}
 	if len(rep.Totals.ToolUse) > 0 {
 		if _, err := fmt.Fprintf(w, "Tool use by name (commands): %s\n", toolUseText(rep.Totals.ToolUse)); err != nil {
+			return err
+		}
+	}
+	if by := rep.Totals.HelperTiers; len(by) > 0 {
+		tiers := make([]string, 0, len(by))
+		for k := range by {
+			tiers = append(tiers, k)
+		}
+		sort.Strings(tiers)
+		parts := make([]string, len(tiers))
+		for i, k := range tiers {
+			parts[i] = fmt.Sprintf("%s $%.2f", k, by[k])
+		}
+		if _, err := fmt.Fprintln(w, "Helper cost by tier: "+strings.Join(parts, ", ")); err != nil {
 			return err
 		}
 	}

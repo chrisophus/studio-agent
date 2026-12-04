@@ -1,0 +1,77 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestNew{{.Name}}(t *testing.T) {
+	r := New{{.Name}}(7, "Seven", 3, 4)
+	if r.ID != 7 || r.Name != "Seven" || r.Amount != 3 || r.Qty != 4 || r.note != "seven" || r.seq != 0 {
+		t.Errorf("New{{.Name}} = %+v", r)
+	}
+}
+
+func Test{{.Name}}Total(t *testing.T) {
+	r := {{.Name}}{Amount: 3, Qty: 4}
+	if got, want := r.Total(), 12+{{.K}}; got != want {
+		t.Errorf("Total = %d, want %d", got, want)
+	}
+}
+
+func Test{{.Name}}Label(t *testing.T) {
+	r := {{.Name}}{ID: 5, note: "x"}
+	if got := r.Label(); got != "{{.Lower}}-5-x" {
+		t.Errorf("Label = %q", got)
+	}
+	var zero {{.Name}}
+	if got := zero.Label(); got != "{{.Lower}}-0-" {
+		t.Errorf("zero Label = %q", got)
+	}
+}
+
+func Test{{.Name}}String(t *testing.T) {
+	r := New{{.Name}}(5, "X", 1, 1)
+	if got, want := r.String(), fmt.Sprintf("{{.Lower}}-5-x(%d)", 1+{{.K}}); got != want {
+		t.Errorf("String = %q, want %q", got, want)
+	}
+}
+
+func Test{{.Name}}Key(t *testing.T) {
+	r := {{.Name}}{ID: 5, note: "x"}
+	if got := r.key(); got != "{{.Lower}}/5/x" {
+		t.Errorf("key = %q", got)
+	}
+}
+
+func Test{{.Name}}Bump(t *testing.T) {
+	var r {{.Name}}
+	if r.bump() != 1 || r.bump() != 2 || r.seq != 2 {
+		t.Errorf("seq = %d after two bumps", r.seq)
+	}
+}
+
+func Test{{.Name}}Settle(t *testing.T) {
+	b := NewBook()
+	r := New{{.Name}}(1, "a", 2, 3)
+	want := 6 + {{.K}}
+	if got := r.Settle(b); got != want {
+		t.Errorf("Settle = %d, want %d", got, want)
+	}
+	if got := r.Settle(b); got != 2*want {
+		t.Errorf("second Settle = %d, want %d", got, 2*want)
+	}
+	if got := b.Balance(r.key()); got != 2*want {
+		t.Errorf("Balance = %d, want %d", got, 2*want)
+	}
+}
+
+func Test{{.Name}}Attach(t *testing.T) {
+	e := NewEngine()
+	r := New{{.Name}}(1, "a", 2, 3)
+	r.Attach(e, "tagged")
+	if len(r.Tags) != 1 || r.Tags[0] != "tagged" || e.count != 1 || !strings.Contains(e.log[0], "tagged") {
+		t.Errorf("Attach: tags %v, engine %+v", r.Tags, e)
+	}
+}
