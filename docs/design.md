@@ -51,7 +51,9 @@ What the sandbox needs:
   toolchain;
 - `redline`, `gorefactor` and `tsrefactor` on PATH, or in the directory of
   the `studio-agent` binary, when the project uses them (commands run with
-  that directory first on PATH, and the prompt lists only what they can run);
+  that directory first on PATH, put back in front after the login shell's
+  profile has run, so a host's own copies on the profile's path never win;
+  the prompt lists only what they can run);
 - nothing more for file edits: `studio-agent edit`, an exact-match replace,
   is part of the binary;
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a

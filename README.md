@@ -15,8 +15,10 @@ runs the loop, and the cheaper models are commands it can call.
 - **One loop.** Send the conversation, run the bash calls the model makes,
   append the results, repeat until it replies without a call.
 - **One tool.** `bash(command, timeout_s?)`, run with `bash -lc` in the working
-  directory. The timeout defaults to 120 seconds and the model may set it up to
-  24 hours. A timeout or a stop kills the command and everything it started.
+  directory. Once the login profile has run, the directory of the agent's own
+  binary is put first on `PATH` again, so `studio-agent` and the tools beside
+  it win over any copies the profile puts in front. The timeout defaults to
+  120 seconds and the model may set it up to 24 hours. A timeout or a stop kills the command and everything it started.
   The calls of one model reply run at the same time, at most 8 at once
   (`max_parallel` in the config; `1` runs them one after another), and their
   results go back in the order of the calls.

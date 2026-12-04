@@ -383,14 +383,25 @@ var executable = os.Executable
 // too. The agent's own environment is left as it is.
 func commandPath() string {
 	path := os.Getenv("PATH")
-	exe, err := executable()
-	if err != nil {
+	dir := agentDir()
+	if dir == "" {
 		return path
 	}
 	if path == "" {
-		return filepath.Dir(exe)
+		return dir
 	}
-	return filepath.Dir(exe) + string(os.PathListSeparator) + path
+	return dir + string(os.PathListSeparator) + path
+}
+
+// agentDir is the directory of the agent's own binary, or "" when it cannot
+// be found. Commands get it first on PATH even after the login shell's
+// profile has put its own directories in front.
+func agentDir() string {
+	exe, err := executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(exe)
 }
 
 // env is the environment of the commands the model runs: the agent's own,
@@ -436,6 +447,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 		limit = config.DefaultMaxParallel
 	}
 	env := s.env()
+	first := agentDir()
 	var started []int
 	for i, call := range calls {
 		switch {
@@ -467,7 +479,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				// A cancel while the call waited its turn means it never runs.
 				if ctx.Err() == nil {
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, s.timeout(call), env, log)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
