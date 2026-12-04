@@ -157,13 +157,26 @@ func watchOutput(logPath string, progress func(string)) (stop func()) {
 			last = size
 			out, _ = capOutput(out, size, logPath)
 			// A write may have ended inside a character.
-			for i := 0; i < utf8.UTFMax && out != "" && !utf8.ValidString(out); i++ {
-				out = out[:len(out)-1]
-			}
-			progress(out)
+			progress(trimPartialRune(out))
 		}
 	}()
 	return func() { close(done); <-finished }
+}
+
+// trimPartialRune drops a character cut off at the end of s, and nothing else:
+// invalid bytes elsewhere stay.
+func trimPartialRune(s string) string {
+	for i := 1; i < utf8.UTFMax && i <= len(s); i++ {
+		b := s[len(s)-i]
+		if !utf8.RuneStart(b) {
+			continue
+		}
+		if !utf8.FullRuneInString(s[len(s)-i:]) {
+			return s[:len(s)-i]
+		}
+		break
+	}
+	return s
 }
 
 // readCapped returns the file's text, or its first and last halves joined
