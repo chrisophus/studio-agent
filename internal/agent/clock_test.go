@@ -47,6 +47,18 @@ func TestClockCountsDownAndNotesOnce(t *testing.T) {
 	}
 }
 
+func TestUsageReportsTheClampedTimeout(t *testing.T) {
+	t0 := time.Now()
+	c := clock{start: t0, deadline: t0.Add(time.Hour)}
+	got := c.usage(t0, 1<<62, t0.Add(time.Second))
+	if !strings.Contains(got, "timeout_s 86400 reached") {
+		t.Errorf("a huge timeout should report the cap, got %q", got)
+	}
+	if c.usage(t0, 0, t0.Add(time.Second)) != "" {
+		t.Error("a timeout of 0 runs as 1 second and ends before the limit")
+	}
+}
+
 func TestFooterWithoutLimitIsUnchanged(t *testing.T) {
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"echo a"}},

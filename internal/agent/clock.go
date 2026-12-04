@@ -56,6 +56,9 @@ func (c *clock) note(now time.Time) string {
 // usage is the line added to the result of a command whose timeout reaches
 // past the deadline, or "" when it does not.
 func (c *clock) usage(began time.Time, timeoutS int, now time.Time) string {
+	// Report the timeout runBash applies, not the one asked for; the clamp also
+	// keeps the Duration below from overflowing.
+	timeoutS = min(max(timeoutS, 1), MaxTimeoutS)
 	if !c.known() || !began.Add(time.Duration(timeoutS)*time.Second).After(c.deadline) {
 		return ""
 	}
