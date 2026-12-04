@@ -15,7 +15,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -30,12 +29,9 @@ type Question struct {
 // Ask puts qs to the decision model about text. It returns each answered
 // question's probability of yes and the input tokens charged.
 func Ask(ctx context.Context, d config.Decision, text string, qs []Question) (map[string]float64, int64, error) {
-	api := d.API
-	if api == "" {
-		api = "decisions"
-	}
-	if api != "decisions" && api != "systemone" {
-		return nil, 0, fmt.Errorf("unknown decision api %q (want decisions or systemone)", api)
+	api, url, err := d.Endpoint()
+	if err != nil {
+		return nil, 0, err
 	}
 	var body []byte
 	if api == "systemone" {
@@ -51,8 +47,6 @@ func Ask(ctx context.Context, d config.Decision, text string, qs []Question) (ma
 		}
 		body, _ = json.Marshal(map[string]any{"model": d.Model, "input": text, "questions": questions})
 	}
-	base := strings.TrimSuffix(strings.TrimRight(d.URL, "/"), "/v1")
-	url := base + "/v1/" + api
 	key := ""
 	if d.KeyEnv != "" {
 		if key = os.Getenv(d.KeyEnv); key == "" {

@@ -98,7 +98,15 @@ base URL; `base_url`, if also given, is the fallback when it is unset or
 empty. A tier with `base_url_env`, no `base_url` and the variable unset is
 refused when the config is loaded. An `"api": "openai"` tier needs an address
 from one of the two. The address is not a secret, so the variable stays in
-the commands' environment. Two providers behind one relay:
+the commands' environment. The decision model's address works the same way: `decision.url_env` names a
+variable that, when set and non-empty, replaces `decision.url`. A `url`
+ending in `/decisions` or `/systemone` is the endpoint itself and is posted
+to as given (for a relay that serves `http://relay/<provider>/systemone`); any
+other value gets `/v1/<api>` appended. With such a URL and no `api`, the API
+is the URL's last segment; an `api` that disagrees with it is refused when the
+config is loaded.
+
+Two providers behind one relay:
 
 ```json
 {"tiers": {
