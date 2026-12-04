@@ -30,7 +30,8 @@ func main() {
 		r.Tags = append(r.Tags, "shown")
 		fmt.Println(core.{{.Fn}}(cfg, r), r)
 {{- else}}
-		fmt.Println(core.{{.Fn}}(e, cfg, &r), r.Tags)
+		out := core.{{.Fn}}(e, cfg, &r)
+		fmt.Println(out, r.Tags)
 {{- end}}
 	}
 {{- end}}
