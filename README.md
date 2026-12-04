@@ -186,6 +186,7 @@ studio-agent acp                              # Agent Client Protocol on stdin/s
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
 studio-agent run -resume <session dir> "..."  # continue a session
 studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
+studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 ```
@@ -251,6 +252,18 @@ per event. Every line has `time` (UTC) and `type`:
 Writing an event never fails a prompt: on a write error the agent says so once
 on stderr and goes on without the log.
 
+### Version
+
+`studio-agent version` prints one line: the module version (`devel` unless
+built from a tagged module), the commit (12 characters) and `clean` or
+`modified`, the commit's time, and the Go version, all from the build info Go
+embeds (`go build` inside the git checkout; `go run` and `-buildvcs=false`
+leave the commit `unknown`). `-json` prints the same as an object (`version`,
+`commit`, `modified`, `time`, `go_version`). ACP `initialize` reports the line
+in `agentInfo.version` and `_meta.commit` and `_meta.modified`. `run -json`
+starts with a `start` event that has the commit, and each `prompt` start event
+in `events.jsonl` has it too.
+
 ### Stats
 
 `studio-agent stats` reads every session under `$STUDIO_AGENT_HOME/sessions`,
@@ -260,8 +273,8 @@ the decision model's probability when it chose), prompts, model calls,
 commands, cost (helpers included) and the helpers' part of it, the share of
 input read from the cache, output tokens, seconds waiting for the model and
 running commands, peak and final context size, transcript edits adopted,
-finish checks flagged, and how the last prompt ended (`unfinished` when it
-has no end). `-since 24h` (or `7d`) keeps the sessions active within that
+finish checks flagged, how the last prompt ended (`unfinished` when it
+has no end), and the commit that ran it when the log has it. `-since 24h` (or `7d`) keeps the sessions active within that
 time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON).

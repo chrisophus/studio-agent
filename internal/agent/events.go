@@ -26,6 +26,8 @@ type Event struct {
 
 	// Phase is "start" or "end" for a prompt event.
 	Phase string `json:"phase,omitempty"`
+	// Commit is the build that ran a prompt, on its start event.
+	Commit string `json:"commit,omitempty"`
 	// Turn is the turn a model call or command belongs to.
 	Turn int `json:"turn,omitempty"`
 	// Tier and Model name the model of a model call; Tier is also the tier

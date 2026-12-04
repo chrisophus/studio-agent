@@ -19,6 +19,7 @@ import (
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 // Events reports a turn's progress to whoever is driving the agent. Any field
@@ -524,7 +525,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	started := time.Now()
 	var modelTime, commandTime time.Duration
 	flagged := []string{}
-	s.event("prompt", map[string]any{"phase": "start"})
+	s.event("prompt", map[string]any{"phase": "start", "commit": version.Get().Commit})
 	defer func() {
 		res.Usage = s.Meta.Usage.Minus(usageBefore)
 		res.Cost = s.Cost() - costBefore

@@ -76,6 +76,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
 | spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |
+| which build runs | `studio-agent version`; `agentInfo.version` and `_meta.commit`, `modified` in `initialize`; `commit` on `run -json`'s first event and the `prompt` start event |
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission: false` on `initialize`: none ever comes |

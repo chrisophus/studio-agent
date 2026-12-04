@@ -5,6 +5,7 @@
 //	studio-agent ask -tier T "<prompt>"   one reply from a model (stdin is added to the prompt)
 //	studio-agent sub -tier T "<task>"     a separate agent works on a task and prints its reply
 //	studio-agent decide "<question>" ...  a decision model's probability of yes for each question
+//	studio-agent version [-json]          which build is running
 //	studio-agent stats [-json] [dir ...]  where sessions spent their time and money
 //	studio-agent edit <file> [-all]       replace an exact text in a file (old, =======, new on stdin)
 package main
@@ -29,6 +30,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
 	"github.com/chrisophus/studio-agent/internal/stats"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 func main() {
@@ -54,6 +56,8 @@ func main() {
 		err = cmdDecide(ctx, args)
 	case "stats":
 		err = cmdStats(args)
+	case "version":
+		err = cmdVersion(args)
 	case "edit":
 		os.Exit(cmdEdit(args, os.Stdin, os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
@@ -80,6 +84,7 @@ func usage() {
   studio-agent sub -tier T "<task>"       a separate agent works on a task and prints its reply
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
+  studio-agent version [-json]
   studio-agent stats [-json] [-since 24h] [dir ...]
                                           one row per session: prompts, calls, cost, time;
                                           dir is a session or a directory of sessions
@@ -107,6 +112,18 @@ func taskText(args []string) (string, error) {
 		return string(b), err
 	}
 	return strings.Join(args, " "), nil
+}
+
+func cmdVersion(args []string) error {
+	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print the build as a JSON object")
+	_ = fs.Parse(args)
+	if *asJSON {
+		fmt.Println(version.Get().JSON())
+	} else {
+		fmt.Println(version.Get())
+	}
+	return nil
 }
 
 func cmdRun(ctx context.Context, args []string) error {
@@ -138,6 +155,9 @@ func cmdRun(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "session:", s.Dir)
+	if *asJSON {
+		emit(map[string]any{"type": "start", "session": s.Dir, "commit": version.Get().Commit})
+	}
 	res, err := s.Prompt(ctx, task, nil, printer(*asJSON, *quiet))
 	if *asJSON {
 		// The final event comes on failure too, with what was spent.
