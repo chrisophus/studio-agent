@@ -61,6 +61,11 @@ What the sandbox needs:
 - a config file naming each tier's base URL (or the variable that holds it,
   `base_url_env`, so one file serves every slot of a relay) and key variable.
 
+A client that is watching gets progress too, without the model seeing any of
+it: a running command's output so far as `tool_call_update`s (whole text each
+time, once a second at most), and a `usage_update` with the running cost after
+each model call.
+
 ## How the studio drives it
 
 The studio starts `studio-agent acp` once per turn, the way it runs

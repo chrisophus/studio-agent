@@ -34,6 +34,14 @@ type Events struct {
 	Discard   func(chars int)
 	ToolStart func(id, command string, timeoutS int)
 	ToolEnd   func(id, output string, exit int, took time.Duration)
+	// ToolOutput is called while a command runs, at most once a second and
+	// only when its output has grown, with all the output so far (capped as
+	// the final output is, without the status line). It is not called after
+	// the command's ToolEnd. Calls for different commands may overlap.
+	ToolOutput func(id, output string)
+	// Usage is called after each model call that succeeded, with what the
+	// session has used and spent so far, helpers included.
+	Usage func(u SessionUsage)
 	// Step is called after each model reply's tool calls, with the status line.
 	Step func(footer string)
 	// Checks is called when the decision model has answered the finish
@@ -41,6 +49,19 @@ type Events struct {
 	Checks func(answers []CheckAnswer)
 	// Tier is called when a session started with tier "auto" picks its tier.
 	Tier func(choice TierChoice)
+}
+
+// SessionUsage is what a session has used and spent, at the end of a model
+// call.
+type SessionUsage struct {
+	// Cost is in US dollars, helper and decision-model calls included.
+	Cost float64
+	// Total is the tokens of all the session's model calls.
+	Total llm.Usage
+	// Context is the conversation's size in tokens after the last reply.
+	Context int64
+	// Turns is the number of model replies.
+	Turns int
 }
 
 // Meta is what a session remembers besides the conversation.
@@ -491,8 +512,12 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				out, exit := notRun, -1
 				// A cancel while the call waited its turn means it never runs.
 				if ctx.Err() == nil {
+					var progress func(string)
+					if ev.ToolOutput != nil {
+						progress = func(out string) { ev.ToolOutput(call.ID, out) }
+					}
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log, progress)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
@@ -634,6 +659,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.Meta.Usage.Add(reply.Usage)
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
+		if ev.Usage != nil {
+			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Turns: s.Meta.Turn})
+		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // outputCap is how much of a command's output goes into the conversation. The
@@ -47,7 +48,12 @@ func bashArgs(command, first string) []string {
 // runBash runs command with bash -lc in cwd, with first (when not empty) first
 // on PATH after the login profile, and returns what the model reads: combined
 // stdout and stderr, then the exit code.
-func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env []string, logPath string) (text string, exit int, run bashRun) {
+//
+// While it runs, progress (when not nil) is called with the output so far,
+// capped as the final output is and without the status line, at most once per
+// progressEvery and only when the output has grown. It is not called after
+// runBash has returned.
+func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env []string, logPath string, progress func(string)) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
 		timeoutS = 1
 	}
@@ -77,7 +83,9 @@ func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env 
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 5 * time.Second
+	stopProgress := watchOutput(logPath, progress)
 	runErr := cmd.Run()
+	stopProgress()
 
 	status := ""
 	switch {
@@ -101,16 +109,61 @@ func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env 
 
 	out, size := readCapped(logPath)
 	run.OutputBytes = size
-	if size > int64(len(out)) {
-		run.Cut = true
-		half := outputCap / 2
-		out = fmt.Sprintf("%s\n\n[… %d bytes left out; the whole output is in %s …]\n\n%s",
-			out[:half], size-int64(outputCap), logPath, out[len(out)-half:])
-	}
+	out, run.Cut = capOutput(out, size, logPath)
 	if out != "" && out[len(out)-1] != '\n' {
 		out += "\n"
 	}
 	return out + status, exit, run
+}
+
+// capOutput is what the model reads of an output of size bytes whose first
+// and last halves (or all of it, when it fits) are in out: the output itself,
+// or the two ends around a note saying where the whole is.
+func capOutput(out string, size int64, logPath string) (string, bool) {
+	if size <= int64(len(out)) {
+		return out, false
+	}
+	half := outputCap / 2
+	return fmt.Sprintf("%s\n\n[… %d bytes left out; the whole output is in %s …]\n\n%s",
+		out[:half], size-int64(outputCap), logPath, out[len(out)-half:]), true
+}
+
+// progressEvery is how often a running command's output so far is reported.
+var progressEvery = time.Second
+
+// watchOutput reports the log file's text so far to progress every
+// progressEvery while it keeps growing. The returned function stops it and
+// waits until no report is in flight.
+func watchOutput(logPath string, progress func(string)) (stop func()) {
+	if progress == nil {
+		return func() {}
+	}
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(progressEvery)
+		defer t.Stop()
+		var last int64
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+			}
+			out, size := readCapped(logPath)
+			if size == last {
+				continue
+			}
+			last = size
+			out, _ = capOutput(out, size, logPath)
+			// A write may have ended inside a character.
+			for i := 0; i < utf8.UTFMax && out != "" && !utf8.ValidString(out); i++ {
+				out = out[:len(out)-1]
+			}
+			progress(out)
+		}
+	}()
+	return func() { close(done); <-finished }
 }
 
 // readCapped returns the file's text, or its first and last halves joined

@@ -206,6 +206,18 @@ studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, ====
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+While a command runs, a `tool_call_update` with its output so far goes out at
+most once a second, and only when the output has grown. Each carries the whole
+text so far, not what was added, because ACP says an update's content replaces
+the content before it. The text is capped as the final output is, without the
+status line, and the final update is unchanged; a silent command sends none.
+After each model call a `usage_update` carries the session's running cost
+(`cost`, in USD, helpers included) and `used`, the conversation's size in
+tokens; `size` is 0 because the agent does not know the window, and `_meta` has
+`turns` and the session's token `usage`. The prompt response `_meta` keeps its
+numbers. What the model reads does not change. A client shows these only if it
+renders tool call content updates and `usage_update`; this was not checked in
+any particular client (Toad included), so say so in an issue if one does not.
 A failed streamed try is retried; its text and reasoning are held back for up to
 2 seconds, or until it has delivered its first complete content block, so a try
 that fails early shows nothing. When a try fails after its output was released,

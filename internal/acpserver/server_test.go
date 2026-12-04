@@ -426,3 +426,124 @@ func TestLabelsFromNewSessionMetaSurviveAFork(t *testing.T) {
 		}
 	}
 }
+
+// prompt runs one prompt in a new session and returns the updates it sent.
+func promptUpdates(t *testing.T, conn *acp.ClientSideConnection, rec *recorder, text string) (acp.PromptResponse, []acp.SessionUpdate) {
+	t.Helper()
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return resp, append([]acp.SessionUpdate(nil), rec.updates...)
+}
+
+// toolText is the text of a tool call update's content, and whether it has
+// a status (the final update does, a progress update does not).
+func toolText(u acp.SessionUpdate) (text string, final bool) {
+	c, ok := u.ToolCallUpdate.Content.Value()
+	if ok && len(c) > 0 && c[0].Content != nil && c[0].Content.Content.Text != nil {
+		text = c[0].Content.Content.Text.Text
+	}
+	_, final = u.ToolCallUpdate.Status.Value()
+	return text, final
+}
+
+func TestCommandOutputStreamsWhileItRuns(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"for i in 1 2 3 4 5; do echo line$i; sleep 1; done"}},
+		fakellm.Step{Text: "done"},
+	)
+	conn, rec := connect(t, f)
+	_, updates := promptUpdates(t, conn, rec, "go")
+	var progress []string
+	final, finalSeen := "", false
+	for _, u := range updates {
+		if u.ToolCallUpdate == nil {
+			continue
+		}
+		text, isFinal := toolText(u)
+		if finalSeen {
+			t.Errorf("an update after the final one: %q", text)
+		}
+		if isFinal {
+			final, finalSeen = text, true
+		} else {
+			progress = append(progress, text)
+		}
+	}
+	if !finalSeen || final != "line1\nline2\nline3\nline4\nline5\n[exit code: 0]" {
+		t.Fatalf("final output %q", final)
+	}
+	if len(progress) < 3 {
+		t.Fatalf("%d progress updates, want several: %q", len(progress), progress)
+	}
+	// Each update has all the output so far: the one before it, extended,
+	// and never more than the final output.
+	prev := ""
+	for _, p := range progress {
+		if p == "" || len(p) <= len(prev) || !strings.HasPrefix(p, prev) || !strings.HasPrefix(final, p) {
+			t.Errorf("progress %q after %q (final %q)", p, prev, final)
+		}
+		prev = p
+	}
+}
+
+func TestSilentCommandSendsNoProgress(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 2.5"}}, fakellm.Step{Text: "done"})
+	conn, rec := connect(t, f)
+	_, updates := promptUpdates(t, conn, rec, "go")
+	n := 0
+	for _, u := range updates {
+		if u.ToolCallUpdate != nil {
+			n++
+			if _, final := toolText(u); !final {
+				t.Errorf("a progress update from a silent command")
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d tool call updates, want only the final one", n)
+	}
+}
+
+func TestUsageUpdateAfterEachModelCall(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"true"}}, fakellm.Step{Text: "done"})
+	conn, rec := connect(t, f)
+	resp, updates := promptUpdates(t, conn, rec, "go")
+	var costs []float64
+	var kinds []string
+	for _, u := range updates {
+		switch {
+		case u.UsageUpdate != nil:
+			c := u.UsageUpdate.Cost
+			if c == nil || c.Currency != "USD" || u.UsageUpdate.Used <= 0 {
+				t.Fatalf("usage update %+v", u.UsageUpdate)
+			}
+			costs = append(costs, c.Amount)
+			kinds = append(kinds, "usage")
+		case u.ToolCall != nil:
+			kinds = append(kinds, "call")
+		case u.ToolCallUpdate != nil:
+			kinds = append(kinds, "result")
+		}
+	}
+	// One after the reply that called the command, one after the answer.
+	if got := strings.Join(kinds, " "); got != "call usage result usage" && got != "usage call result usage" {
+		t.Errorf("updates: %s", got)
+	}
+	if len(costs) != 2 || costs[0] <= 0 || costs[1] <= costs[0] {
+		t.Fatalf("costs %v", costs)
+	}
+	var total float64
+	_ = json.Unmarshal(resp.Meta["costUSD"], &total)
+	if math.Abs(total-costs[1]) > 1e-9 {
+		t.Errorf("response costUSD %v, last update %v", total, costs[1])
+	}
+}

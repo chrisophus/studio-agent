@@ -365,6 +365,19 @@ func promptUsage(u llm.Usage) *acp.Usage {
 	return usage
 }
 
+// usageUpdate is the session's running cost and token use after a model
+// call, as ACP's usage update. The window size is not known to the agent, so
+// it is 0; `used` is the conversation's size and _meta has the token counts
+// of all the session's calls, in the terms of promptUsage.
+func usageUpdate(u agent.SessionUsage) acp.SessionUpdate {
+	total := promptUsage(u.Total)
+	return acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{
+		Used: u.Context,
+		Cost: &acp.Cost{Amount: u.Cost, Currency: "USD"},
+		Meta: meta(map[string]any{"turns": u.Turns, "usage": total}),
+	}}
+}
+
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	sess, err := s.get(p.SessionId)
 	if err != nil {
@@ -406,6 +419,13 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 				acp.WithStartStatus(acp.ToolCallStatusInProgress),
 				acp.WithStartRawInput(map[string]any{"command": command, "timeout_s": timeoutS})))
 		},
+		// Each update carries all the output so far: a tool call update's
+		// content replaces the content before it.
+		ToolOutput: func(id, output string) {
+			send(acp.UpdateToolCall(acp.ToolCallId(id),
+				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))})))
+		},
+		Usage: func(u agent.SessionUsage) { send(usageUpdate(u)) },
 		ToolEnd: func(id, output string, exit int, took time.Duration) {
 			status := acp.ToolCallStatusCompleted
 			if exit != 0 {
