@@ -59,7 +59,8 @@ What the sandbox needs:
   the `studio-agent` binary, when the project uses them (commands run with
   that directory first on PATH, put back in front after the login shell's
   profile has run, so a host's own copies on the profile's path never win;
-  the prompt lists only what they can run);
+  the prompt lists only what they can run, one line each saying what the
+  tool is for, in under 120 words with the `studio-agent` lines);
 - nothing more for file edits: `studio-agent edit`, an exact-match replace,
   is part of the binary;
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a

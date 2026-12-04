@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +65,9 @@ type Row struct {
 	// Rereads counts commands that repeated one an edit had removed the
 	// result of.
 	Rereads *int `json:"rereads"`
+	// ToolUse counts commands by the known tool they ran (see ToolNames).
+	// Nil for a session written before the event log.
+	ToolUse map[string]int `json:"tool_use,omitempty"`
 	// Edits are the adopted edits one by one.
 	Edits []Edit `json:"edits,omitempty"`
 	// Ticket is the session's ticket label; Labels are all of them.
@@ -155,6 +159,7 @@ func Read(dir string) (Row, error) {
 	var modelS, commandS float64
 	var peak int64
 	var rereads int
+	var toolUse map[string]int
 	var lastModel llm.Usage
 	var adopted []adoptedEdit
 	oldEdit := false
@@ -183,6 +188,12 @@ func Read(dir string) (Row, error) {
 		case "command":
 			commands++
 			commandS += e.Seconds
+			for _, name := range ToolNames(e.Command) {
+				if toolUse == nil {
+					toolUse = map[string]int{}
+				}
+				toolUse[name]++
+			}
 		case "edit":
 			if e.Outcome == "adopted" {
 				edits++
@@ -215,6 +226,7 @@ func Read(dir string) (Row, error) {
 		net := saved - cost
 		r.TokensRemoved, r.EditCost, r.EditSaved, r.EditNet, r.Rereads = &removed, &cost, &saved, &net, &rereads
 	}
+	r.ToolUse = toolUse
 	r.Prompts, r.ModelCalls, r.Commands = &prompts, &calls, &commands
 	r.ModelSeconds, r.CommandSeconds = &modelS, &commandS
 	r.PeakContext, r.EditsAdopted, r.ChecksFlagged = &peak, &edits, &flagged
@@ -305,6 +317,12 @@ func total(rows []Row) Row {
 		addInt(&t.EditsAdopted, r.EditsAdopted)
 		addInt(&t.ChecksFlagged, r.ChecksFlagged)
 		addInt(&t.Rereads, r.Rereads)
+		for name, n := range r.ToolUse {
+			if t.ToolUse == nil {
+				t.ToolUse = map[string]int{}
+			}
+			t.ToolUse[name] += n
+		}
 		if r.TokensRemoved != nil {
 			if t.TokensRemoved == nil {
 				t.TokensRemoved = new(int64)
@@ -370,6 +388,11 @@ func WriteText(w io.Writer, rep Report) error {
 	}
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	if len(rep.Totals.ToolUse) > 0 {
+		if _, err := fmt.Fprintf(w, "Tool use by name (commands): %s\n", toolUseText(rep.Totals.ToolUse)); err != nil {
+			return err
+		}
 	}
 	if by := rep.Totals.HelperTiers; len(by) > 0 {
 		tiers := make([]string, 0, len(by))
@@ -439,4 +462,167 @@ func secCell(v *float64) string {
 		return ""
 	}
 	return strconv.FormatFloat(*v, 'f', 1, 64)
+}
+
+// toolNames are the tools whose commands are counted. A subcommand of
+// studio-agent counts under its own name: "studio-agent edit".
+var toolNames = []string{"gorefactor", "tsrefactor", "redline", "gh"}
+
+var selfSubs = []string{"edit", "sub", "ask", "decide"}
+
+// ToolNames lists the known tools a command runs, one entry per use. A tool
+// is the first word of a command, where commands are split at ; & | ( ) { } a
+// backquote or a newline outside quotes. Quoted text and heredoc bodies are
+// skipped; a leading path, VAR=value words, shell keywords (do, then, ...) and
+// wrappers (sudo, xargs, time, ...) with their flags are ignored. The event
+// log keeps a command's first 200 bytes, so a use later in a long command is missed.
+func ToolNames(command string) []string {
+	var out []string
+	for _, f := range shellCommands(command) {
+		for len(f) > 0 && strings.Contains(f[0], "=") && !strings.HasPrefix(f[0], "-") {
+			f = f[1:]
+		}
+		for len(f) > 0 && slices.Contains(wrapperWords, f[0]) {
+			f = f[1:]
+			for len(f) > 0 && strings.HasPrefix(f[0], "-") {
+				f = f[1:]
+			}
+		}
+		if len(f) == 0 {
+			continue
+		}
+		name := filepath.Base(f[0])
+		if name == "studio-agent" {
+			if len(f) > 1 && slices.Contains(selfSubs, f[1]) {
+				out = append(out, name+" "+f[1])
+			}
+			continue
+		}
+		if slices.Contains(toolNames, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// wrapperWords start a command without being the tool: shell keywords and
+// commands that run their argument.
+var wrapperWords = []string{"do", "then", "else", "elif", "if", "while", "until", "!",
+	"time", "sudo", "xargs", "env", "exec", "nohup", "command", "nice"}
+
+// shellCommands splits a shell command line into commands of words. It
+// understands single and double quotes, backslashes and heredocs well enough
+// to not read their text as commands; it does not expand anything.
+func shellCommands(s string) [][]string {
+	var cmds [][]string
+	var cur []string
+	var word strings.Builder
+	inWord := false
+	var pending []string // heredoc delimiters waiting for the next newline
+	endWord := func() {
+		if inWord {
+			cur = append(cur, word.String())
+			word.Reset()
+			inWord = false
+		}
+	}
+	endCmd := func() {
+		endWord()
+		if len(cur) > 0 {
+			cmds = append(cmds, cur)
+			cur = nil
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s) && s[i+1] == '\n':
+			i++ // line continuation
+		case c == '\\' && i+1 < len(s):
+			i++
+			word.WriteByte(s[i])
+			inWord = true
+		case c == '\'' || c == '"':
+			inWord = true
+			j := i + 1
+			for j < len(s) && s[j] != c {
+				if c == '"' && s[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			if j > len(s) {
+				j = len(s)
+			}
+			word.WriteString(s[i+1 : j])
+			i = j
+		case c == '\n':
+			endCmd()
+			for _, d := range pending {
+				i = skipHeredoc(s, i+1, d) - 1
+			}
+			pending = nil
+		case c == '<' && strings.HasPrefix(s[i:], "<<<"):
+			endWord() // here-string: its operand is an ordinary word
+			i += 2
+		case c == '<' && i+1 < len(s) && s[i+1] == '<':
+			endWord()
+			i += 2
+			if i < len(s) && s[i] == '-' {
+				i++
+			}
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+				i++
+			}
+			var d strings.Builder
+			for ; i < len(s) && !strings.ContainsRune(" \t\n;&|()<>", rune(s[i])); i++ {
+				if s[i] != '\'' && s[i] != '"' && s[i] != '\\' {
+					d.WriteByte(s[i])
+				}
+			}
+			i--
+			pending = append(pending, d.String())
+		case strings.ContainsRune(";&|(){}`", rune(c)):
+			endCmd()
+		case c == ' ' || c == '\t':
+			endWord()
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	endCmd()
+	return cmds
+}
+
+// skipHeredoc returns the index after the heredoc body that starts at i and
+// ends at a line equal to delim (leading tabs allowed), or len(s).
+func skipHeredoc(s string, i int, delim string) int {
+	for i < len(s) {
+		end := strings.IndexByte(s[i:], '\n')
+		line := s[i:]
+		next := len(s)
+		if end >= 0 {
+			line = s[i : i+end]
+			next = i + end + 1
+		}
+		if strings.TrimLeft(line, "\t") == delim {
+			return next
+		}
+		i = next
+	}
+	return len(s)
+}
+
+func toolUseText(m map[string]int) string {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, n := range names {
+		parts[i] = fmt.Sprintf("%s %d", n, m[n])
+	}
+	return strings.Join(parts, ", ")
 }
