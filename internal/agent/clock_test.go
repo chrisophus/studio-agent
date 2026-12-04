@@ -47,6 +47,18 @@ func TestClockCountsDownAndNotesOnce(t *testing.T) {
 	}
 }
 
+func TestNoteAfterTheDeadlineSaysTheLimitWasReached(t *testing.T) {
+	t0 := time.Now()
+	c := clock{start: t0, deadline: t0.Add(30 * time.Minute)}
+	got := c.note(t0.Add(31 * time.Minute))
+	if !strings.Contains(got, "the time limit for this turn has been reached") || strings.Contains(got, "about") {
+		t.Errorf("note = %q", got)
+	}
+	if c.note(t0.Add(32*time.Minute)) != "" {
+		t.Error("the note came twice")
+	}
+}
+
 func TestUsageReportsTheClampedTimeout(t *testing.T) {
 	t0 := time.Now()
 	c := clock{start: t0, deadline: t0.Add(time.Hour)}
