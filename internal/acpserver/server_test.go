@@ -285,6 +285,62 @@ func TestPromptCost(t *testing.T) {
 	}
 }
 
+func TestPromptTimeLimitFromMeta(t *testing.T) {
+	soon := time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
+	for _, tc := range []struct {
+		name string
+		meta map[string]any
+		left bool
+		note string
+	}{
+		{"none", nil, false, "false"},
+		{"timeLimitS", map[string]any{"timeLimitS": 120}, true, "true"},
+		{"deadline", map[string]any{"deadline": soon}, true, "true"},
+	} {
+		f := fakellm.New(t, fakellm.Step{Commands: []string{"true"}}, fakellm.Step{Text: "done"})
+		conn, _ := connect(t, f)
+		ctx := context.Background()
+		sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Meta: meta(tc.meta), Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := f.Messages(1)[2]
+		if has := strings.Contains(got, " min left"); has != tc.left {
+			t.Errorf("%s: footer has time left = %v: %s", tc.name, has, got)
+		}
+		if string(resp.Meta["timeLimitNoteShown"]) != tc.note {
+			t.Errorf("%s: timeLimitNoteShown = %s", tc.name, resp.Meta["timeLimitNoteShown"])
+		}
+	}
+}
+
+func TestPromptDeadlineMeta(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	parse := func(m string) (time.Time, error) {
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(m), &raw)
+		return promptDeadline(raw, now)
+	}
+	if d, err := parse(`{"timeLimitS": 90}`); err != nil || !d.Equal(now.Add(90*time.Second)) {
+		t.Errorf("timeLimitS: %v %v", d, err)
+	}
+	if d, err := parse(`{"deadline": "2026-12-04T10:15:00Z", "timeLimitS": 3600}`); err != nil || !d.Equal(now.Add(15*time.Minute)) {
+		t.Errorf("both should take the earlier: %v %v", d, err)
+	}
+	if d, err := parse(`{}`); err != nil || !d.IsZero() {
+		t.Errorf("none: %v %v", d, err)
+	}
+	for _, bad := range []string{`{"deadline": "tomorrow"}`, `{"deadline": 5}`, `{"timeLimitS": 0}`, `{"timeLimitS": "5"}`} {
+		if _, err := parse(bad); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
 // describe is an update in a line, for comparing the order of updates.
 func describe(u acp.SessionUpdate) string {
 	text := func(c acp.ContentBlock) string {
