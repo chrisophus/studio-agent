@@ -194,3 +194,41 @@ func TestSandboxRefusals(t *testing.T) {
 		t.Errorf("without the sandbox: %v", err)
 	}
 }
+
+func TestSandboxSymlinkedCwdAndMetaReadOnly(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	real := filepath.Join(home, "real")
+	mustWrite(t, filepath.Join(real, "a.txt"), "x")
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	s := sandboxSession(t, link)
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	if out, exit := runIn(t, s, "cat a.txt"); exit != 0 || !strings.Contains(out, "x") {
+		t.Fatalf("symlinked cwd: %d %q", exit, out)
+	}
+	// A command cannot change the working directory the next turn trusts.
+	if out, exit := runIn(t, s, "echo '{}' > "+filepath.Join(s.Dir, "meta.json")); exit == 0 {
+		t.Fatalf("meta.json written: %q", out)
+	}
+}
+
+func TestSandboxIgnoresForgedGitPointer(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	victim := filepath.Join(home, "victim")
+	cmd := exec.Command("git", "init", "-q", victim)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, ".git"), "gitdir: "+filepath.Join(victim, ".git")+"\n")
+	if g := gitCommonDir(proj); g != "" {
+		t.Fatalf("forged pointer trusted: %s", g)
+	}
+}

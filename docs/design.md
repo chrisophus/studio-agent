@@ -56,7 +56,10 @@ commands alone: each is started through `bwrap` (see the README). The agent
 process stays outside it, because it holds the keys and needs the network; the
 helper socket's directory is bound back so `ask`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
-too, and a session whose directory the sandbox refuses is not started.
+too, and a session whose directory the sandbox refuses is not started. Commands
+cannot steer the agent across turns: `meta.json` (which holds the working
+directory) is bound read-only, the git common directory is trusted only when it
+points back at the worktree, and the box has no controlling terminal.
 
 What the sandbox needs:
 

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Sandbox says how the model's commands are boxed with bubblewrap. Only
@@ -140,11 +142,13 @@ func within(path, dir string) bool {
 }
 
 // baseArgs are the bwrap arguments that need no paths of the session: the
-// system read-only, private /tmp, its own PID namespace, dies with the agent.
+// system read-only, private /tmp, its own PID namespace, dies with the agent,
+// and no controlling terminal (so it cannot push keystrokes into the user's
+// shell with TIOCSTI).
 // The network namespace is left shared.
 func baseArgs() []string {
 	return []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-		"--unshare-pid", "--die-with-parent"}
+		"--unshare-pid", "--die-with-parent", "--new-session"}
 }
 
 // sandboxPrefix is the command line that starts a boxed command: bwrap and
@@ -182,16 +186,30 @@ func (s *Session) sandboxPrefix() []string {
 		rw = append(rw, filepath.Dir(s.socket))
 	}
 	rw = append(rw, sb.RW...)
+	// The session's meta.json holds the working directory the next turn
+	// binds writable, so a command must not rewrite it.
+	var roFiles []string
+	if m := filepath.Join(evalOr(s.Dir), "meta.json"); fileExists(m) {
+		roFiles = append(roFiles, m)
+	}
 	for _, d := range ro {
 		args = append(args, "--ro-bind", d, d)
 	}
 	for _, d := range rw {
 		args = append(args, "--bind", d, d)
 	}
-	for _, d := range sb.RO {
+	for _, d := range append(roFiles, sb.RO...) {
 		args = append(args, "--ro-bind", d, d)
 	}
+	// The directory as the box sees it: the symlink-resolved one, since home
+	// is an empty tmpfs where the unresolved path may not exist.
+	args = append(args, "--chdir", cwd)
 	return append([]string{"bwrap"}, append(args, "--")...)
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 func evalOr(p string) string {
@@ -201,24 +219,34 @@ func evalOr(p string) string {
 	return p
 }
 
-// gitCommonDir is the git common directory of dir when dir is in a git
-// worktree and that directory lies outside dir, or "".
+// gitCommonDir is the git common directory of dir when dir is a linked git
+// worktree and that directory lies outside dir, or "". A command can write
+// .git files in dir, so the answer is only trusted when the common directory
+// points back at dir: it must hold worktrees/<name>/gitdir naming dir's .git.
+// A directory a command points at without owning fails that.
 func gitCommonDir(dir string) string {
-	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-common-dir", "--absolute-git-dir")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	g := strings.TrimSpace(string(out))
-	if g == "" {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
 		return ""
 	}
+	g, gitDir := lines[0], evalOr(lines[1])
 	if !filepath.IsAbs(g) {
 		g = filepath.Join(dir, g)
 	}
 	g = evalOr(g)
-	if within(g, dir) {
+	if within(g, dir) || filepath.Dir(gitDir) != filepath.Join(g, "worktrees") {
+		return ""
+	}
+	back, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil || evalOr(strings.TrimSpace(string(back))) != filepath.Join(dir, ".git") {
 		return ""
 	}
 	return g
