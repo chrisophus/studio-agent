@@ -30,6 +30,7 @@ type server struct {
 	mu       sync.Mutex
 	sessions map[acp.SessionId]*agent.Session
 	busy     map[acp.SessionId]bool
+	diffs    diffs
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -403,6 +404,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		return acp.PromptResponse{}, err
 	}
 	text, images := promptParts(p.Prompt)
+	// What each running command found in the tree before it started.
+	var snapMu sync.Mutex
+	snaps := map[string]*snapshot{}
 	res, err := sess.Prompt(ctx, text, images, agent.Events{
 		Deadline: deadline,
 		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
@@ -411,6 +415,11 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			send(acp.UpdateAgentThoughtText(fmt.Sprintf("The reply so far (%d characters) was discarded and is being sent again.\n", n)))
 		},
 		ToolStart: func(id, command string, timeoutS int) {
+			if snap := s.diffs.before(sess.Meta.Cwd); snap != nil {
+				snapMu.Lock()
+				snaps[id] = snap
+				snapMu.Unlock()
+			}
 			send(acp.StartToolCall(acp.ToolCallId(id), title(command),
 				acp.WithStartKind(acp.ToolKindExecute),
 				acp.WithStartStatus(acp.ToolCallStatusInProgress),
@@ -421,9 +430,14 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			if exit != 0 {
 				status = acp.ToolCallStatusFailed
 			}
+			snapMu.Lock()
+			snap := snaps[id]
+			delete(snaps, id)
+			snapMu.Unlock()
+			content := append([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))}, snap.after()...)
 			send(acp.UpdateToolCall(acp.ToolCallId(id),
 				acp.WithUpdateStatus(status),
-				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))}),
+				acp.WithUpdateContent(content),
 				acp.WithUpdateRawOutput(map[string]any{"exit": exit, "seconds": took.Seconds()})))
 		},
 		// The framework's own guidance shows as reasoning: the client sees

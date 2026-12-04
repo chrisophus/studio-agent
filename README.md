@@ -217,6 +217,15 @@ studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, ====
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+When the session's directory is in a git repository, the final update of a call
+also carries a `diff` content block (path, old text, new text) for each file the
+command changed, tracked or new and not ignored: the tree is compared before and
+after the command (`git status`, plus `git diff HEAD` when a tracked file changed).
+At most 20 files and 200 kB of text are shown per command; beyond that, and for
+binary files, the paths are listed in a text block instead. Commands that run
+at the same time share one tree, so a change may show on more than one of them.
+The model never sees these diffs. `STUDIO_AGENT_NO_DIFF` (set to anything) turns
+this off; the studio sets it, since it has its own Changes report.
 A failed streamed try is retried; its text and reasoning are held back for up to
 2 seconds, or until it has delivered its first complete content block, so a try
 that fails early shows nothing. When a try fails after its output was released,
