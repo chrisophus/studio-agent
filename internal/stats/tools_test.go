@@ -30,3 +30,11 @@ func TestToolNames(t *testing.T) {
 		}
 	}
 }
+
+func TestToolNamesContinuationAndHereString(t *testing.T) {
+	got := ToolNames("redline run && \\\n  gh pr list\ngrep x <<< \"$out\"\ngorefactor format")
+	want := []string{"redline", "gh", "gorefactor"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

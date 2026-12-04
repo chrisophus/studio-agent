@@ -507,6 +507,8 @@ func shellCommands(s string) [][]string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
+		case c == '\\' && i+1 < len(s) && s[i+1] == '\n':
+			i++ // line continuation
 		case c == '\\' && i+1 < len(s):
 			i++
 			word.WriteByte(s[i])
@@ -531,7 +533,10 @@ func shellCommands(s string) [][]string {
 				i = skipHeredoc(s, i+1, d) - 1
 			}
 			pending = nil
-		case c == '<' && i+1 < len(s) && s[i+1] == '<' && (i+2 >= len(s) || s[i+2] != '<'):
+		case c == '<' && strings.HasPrefix(s[i:], "<<<"):
+			endWord() // here-string: its operand is an ordinary word
+			i += 2
+		case c == '<' && i+1 < len(s) && s[i+1] == '<':
 			endWord()
 			i += 2
 			if i < len(s) && s[i] == '-' {
