@@ -196,3 +196,12 @@ func TestDiffOfEditThenCommit(t *testing.T) {
 		t.Errorf("diff = %+v", d)
 	}
 }
+
+func TestDiffAfterStagedFileWithSpaceInName(t *testing.T) {
+	dir := repo(t)
+	d, _ := diffsOf(runCommand(t, dir, "echo hi > 'a b.txt' && git add 'a b.txt' && sed -i s/two/three/ tracked.txt"))
+	if len(d) != 2 || d[0].Path != filepath.Join(dir, "a b.txt") || d[0].NewText != "hi\n" ||
+		d[1].Path != filepath.Join(dir, "tracked.txt") || d[1].NewText != "one\nthree\n" {
+		t.Errorf("diff = %+v", d)
+	}
+}

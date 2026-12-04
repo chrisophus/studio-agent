@@ -252,8 +252,10 @@ func (s *snapshot) after() []acp.ToolCallContent {
 		olds = readOld(s.root, s.head, clean)
 	}
 	var changes []change
+	// One budget for all the new text kept, so a command that writes
+	// thousands of files cannot make the server hold them all.
+	budget := int64(snapshotBudget)
 	for _, p := range sortedKeys(set) {
-		budget := int64(snapshotBudget)
 		cur := readState(filepath.Join(s.root, p), &budget)
 		c := change{path: p, new: cur}
 		if prev, ok := s.dirty[p]; ok {
@@ -267,6 +269,7 @@ func (s *snapshot) after() []acp.ToolCallContent {
 		}
 		c.oldText = string(c.old.data)
 		if same(c.old, c.new) {
+			budget += int64(len(cur.data)) // unchanged: not kept
 			continue
 		}
 		c.binary = c.old.binary() || c.new.binary()
@@ -342,11 +345,14 @@ func readOld(root, commit string, paths []string) map[string]oldFile {
 		if err != nil {
 			break
 		}
-		f := strings.Fields(header)
-		if len(f) == 2 && f[1] == "missing" {
+		header = strings.TrimRight(header, "\r\n")
+		// A missing object echoes the input, which may hold spaces.
+		if strings.HasSuffix(header, " missing") || strings.HasSuffix(header, " ambiguous") {
 			res[p] = oldFile{} // not in that commit: it did not exist
 			continue
 		}
+		// Otherwise: <oid> <type> <size>, with no spaces in it.
+		f := strings.Fields(header)
 		if len(f) != 3 {
 			break
 		}
