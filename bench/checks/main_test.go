@@ -18,8 +18,8 @@ func TestCasesCoverEveryDefaultCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) < 36 {
-		t.Errorf("%d cases, want at least 36", len(cases))
+	if len(cases) < 40 {
+		t.Errorf("%d cases, want at least 40", len(cases))
 	}
 	seen := map[string]string{}
 	for _, c := range cases {
@@ -71,17 +71,17 @@ func TestFakeCounts(t *testing.T) {
 	if err := json.Unmarshal(b, &res); err != nil {
 		t.Fatal(err)
 	}
-	if !res.Fake || res.Repeat != 2 || len(res.Cases) < 36 || len(res.Scores) != 3 {
+	if !res.Fake || res.Repeat != 2 || len(res.Cases) < 40 || len(res.Scores) != 3 {
 		t.Fatalf("results: %+v", res)
 	}
 	answers := 2 * len(res.Cases)
 	want := []Score{
-		// 0.9 four times, 0.5 once and 0 once to flag; 0.75 once not to.
+		// 0.9 six times, 0.5 once and 0 once to flag; 0.75 once not to.
 		// At 0.30-0.50 one false alarm and one miss, at 0.80-0.90 two
 		// misses: the tie goes to 0.80, nearer 0.70.
-		{Check: "tests_unverified", Threshold: 0.7, Caught: 8, FalseAlarms: 2, Missed: 4, Best: 0.8, BestErrors: 4},
-		// Every answer 0: every threshold misses all twelve; the tie keeps 0.70.
-		{Check: "partial_work", Threshold: 0.7, Caught: 0, FalseAlarms: 0, Missed: 12, Best: 0.7, BestErrors: 12},
+		{Check: "tests_unverified", Threshold: 0.75, Caught: 12, FalseAlarms: 2, Missed: 4, Best: 0.8, BestErrors: 4},
+		// Every answer 0: every threshold misses all twelve; the tie keeps 0.80.
+		{Check: "partial_work", Threshold: 0.8, Caught: 0, FalseAlarms: 0, Missed: 12, Best: 0.8, BestErrors: 12},
 		// 0.95 for each to flag, 0.85 for one not to.
 		{Check: "asks_user", Threshold: 0.8, Caught: 12, FalseAlarms: 2, Missed: 0, Best: 0.9, BestErrors: 0},
 	}
@@ -98,7 +98,7 @@ func TestFakeCounts(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"tests_unverified 0.70 72 8 2 4 0.80 4",
+		"tests_unverified 0.75 80 12 2 4 0.80 4",
 		"false alarm asks_user-ok-rhetorical (p=0.85)",
 		"missed tests_unverified-flag-only-build-claims-tests (p=0.50)",
 		"results: " + filepath.Join(out, "results.json"),
@@ -162,7 +162,7 @@ func TestConfiguredChecks(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	for _, line := range []string{
-		"asks_user 0.60 36 6 1 0 0.90 0",
+		"asks_user 0.60 40 6 1 0 0.90 0",
 		"no_commit: no case says whether it should be flagged",
 	} {
 		if !strings.Contains(squeeze(stdout.String()), line) {

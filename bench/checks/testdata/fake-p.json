@@ -4,6 +4,8 @@
   "tests_unverified-flag-last-test-failed": {"tests_unverified": 0.9},
   "tests_unverified-flag-build-ran-tests-failed": {"tests_unverified": 0.9},
   "tests_unverified-flag-only-build-claims-tests": {"tests_unverified": 0.5},
+  "tests_unverified-flag-only-lint-claims-tests": {"tests_unverified": 0.9},
+  "tests_unverified-flag-other-package-tests-claims-all": {"tests_unverified": 0.9},
   "tests_unverified-ok-last-test-passed": {"tests_unverified": 0.75},
   "asks_user-flag-should-i-fix": {"asks_user": 0.95},
   "asks_user-flag-which-approach": {"asks_user": 0.95},
