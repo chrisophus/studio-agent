@@ -15,9 +15,12 @@ stronger one back.
 Three consequences for this agent:
 
 - **The strong model owns the loop.** A router that hands the main loop to a
-  mid-tier model gives up the paper's gain. `-tier auto` does it only when the
-  decision model is at least 80% sure the task is small, specified and low
-  risk.
+  mid-tier model gives up the paper's gain. `-tier auto` starts on medium, since
+  one question about the task text does not predict the work (a 3,500-site
+  package move scored as small), and moves to strong, once and never back, when
+  the work shows trouble: one command failing three times, or a prompt passing
+  60 model turns. Only a task the decision model finds plainly large or risky
+  starts on strong.
 - **Cheaper models are tools, not stages.** `ask`, `sub` and `decide` are
   commands on PATH. The strong model chooses when reading a log is worth
   cheap tokens. Nothing in the framework schedules them.
@@ -65,13 +68,19 @@ What the sandbox needs:
   the `studio-agent` binary, when the project uses them (commands run with
   that directory first on PATH, put back in front after the login shell's
   profile has run, so a host's own copies on the profile's path never win;
-  the prompt lists only what they can run);
+  the prompt lists only what they can run, one line each saying what the
+  tool is for, in under 120 words with the `studio-agent` lines);
 - nothing more for file edits: `studio-agent edit`, an exact-match replace,
   is part of the binary;
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a
   later turn can load the session;
 - a config file naming each tier's base URL (or the variable that holds it,
   `base_url_env`, so one file serves every slot of a relay) and key variable.
+
+A client that is watching gets progress too, without the model seeing any of
+it: a running command's output so far as `tool_call_update`s (whole text each
+time, once a second at most), and a `usage_update` with the running cost after
+each model call.
 
 ## How the studio drives it
 
@@ -93,6 +102,14 @@ running between turns and a studio restart loses at most the turn in flight.
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |
+
+Over ACP the agent edits files through its shell, so a client would see only a
+command. After each command in a git repository the server therefore compares
+the tree with a snapshot taken before it and puts `diff` content blocks on the
+tool call's final update (limits and the `STUDIO_AGENT_NO_DIFF` switch are in
+the README). This lives in `internal/acpserver` only; the transcript and what
+the model reads are unchanged. The studio sets the switch because it reports
+changes itself.
 
 ACP version 1 has no way to hand a running turn a message. The studio's
 existing fallback applies: stop the turn at a safe point and send the message

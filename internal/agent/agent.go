@@ -34,12 +34,21 @@ type Events struct {
 	Discard   func(chars int)
 	ToolStart func(id, command string, timeoutS int)
 	ToolEnd   func(id, output string, exit int, took time.Duration)
+	// ToolOutput is called while a command runs, at most once a second and
+	// only when its output has grown, with all the output so far (capped as
+	// the final output is, without the status line). It is not called after
+	// the command's ToolEnd. Calls for different commands may overlap.
+	ToolOutput func(id, output string)
+	// Usage is called after each model call that succeeded, with what the
+	// session has used and spent so far, helpers included.
+	Usage func(u SessionUsage)
 	// Step is called after each model reply's tool calls, with the status line.
 	Step func(footer string)
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
-	// Tier is called when a session started with tier "auto" picks its tier.
+	// Tier is called when a session started with tier "auto" picks its tier,
+	// and when it moves to the strong tier.
 	Tier func(choice TierChoice)
 	// Confirm, when set and the session's gate is on, is asked before a
 	// command that looks destructive runs, and answers whether it may. It
@@ -48,6 +57,19 @@ type Events struct {
 	// Deadline, when not zero, is when the driver may cut this prompt. The
 	// agent does not cut it itself; the model is told how much time is left.
 	Deadline time.Time
+}
+
+// SessionUsage is what a session has used and spent, at the end of a model
+// call.
+type SessionUsage struct {
+	// Cost is in US dollars, helper and decision-model calls included.
+	Cost float64
+	// Total is the tokens of all the session's model calls.
+	Total llm.Usage
+	// Context is the conversation's size in tokens after the last reply.
+	Context int64
+	// Turns is the number of model replies.
+	Turns int
 }
 
 // Meta is what a session remembers besides the conversation.
@@ -64,10 +86,13 @@ type Meta struct {
 	Context int64 `json:"context"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
-	// Setup is kept while Tier is "auto", until the first prompt settles it.
+	// Setup is kept by a session started with tier "auto": until the first
+	// prompt settles the tier, and after it for the move to strong.
 	Setup *Setup `json:"setup,omitempty"`
-	// TierChoice is how an "auto" session picked its tier.
+	// TierChoice is how an "auto" session picked its starting tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
+	// Escalated is why an "auto" session moved to the strong tier, when it did.
+	Escalated string `json:"escalated,omitempty"`
 	// Labels say what the session was for (see LabelKeys), so it can be
 	// joined with how its ticket ended.
 	Labels map[string]string `json:"labels,omitempty"`
@@ -148,8 +173,9 @@ func newID() string {
 // Options are the choices made when a session starts.
 type Options struct {
 	Cwd string
-	// Tier runs the loop. Empty means the config's main tier; "auto" lets
-	// the decision model pick medium or strong from the first prompt.
+	// Tier runs the loop. Empty means the config's main tier; "auto" starts
+	// on medium (or strong, when the decision model says the first prompt is
+	// large or risky) and moves to strong on evidence.
 	Tier string
 	// Instructions from whoever is driving the agent, added to the system prompt.
 	Instructions string
@@ -568,8 +594,12 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				if refused != "" && ctx.Err() == nil {
 					out = refused
 				} else if ctx.Err() == nil {
+					var progress func(string)
+					if ev.ToolOutput != nil {
+						progress = func(out string) { ev.ToolOutput(call.ID, out) }
+					}
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log, progress)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
@@ -669,7 +699,19 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	// they are watched once the edit is adopted.
 	var editCommands []string
 	strippedAll := false
+	// What an auto session moves to the strong tier on, counted per prompt.
+	failures := map[string]int{}
+	promptTurns := 0
 	for {
+		if reason := s.escalation(failures, promptTurns); reason != "" {
+			if err := s.escalate(reason, ev); err != nil {
+				return Result{}, err
+			}
+			if fallback != nil {
+				// The fallback holds the medium model's reasoning blocks too.
+				fallback = s.client.StripThinking(fallback, 0)
+			}
+		}
 		call := &modelCall{start: time.Now()}
 		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
 		took := time.Since(call.start)
@@ -720,9 +762,13 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		fallback = nil
 		s.Meta.Turn++
+		promptTurns++
 		s.Meta.Usage.Add(reply.Usage)
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
+		if ev.Usage != nil {
+			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Turns: s.Meta.Turn})
+		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
 
@@ -759,6 +805,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		for i, call := range reply.Calls {
 			if exits[i] != nil {
 				cmds = append(cmds, Ran{call.Command, *exits[i]})
+				if *exits[i] != 0 {
+					failures[call.Command]++
+				}
 			}
 		}
 		cancelled := ctx.Err() != nil

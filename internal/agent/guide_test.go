@@ -205,10 +205,10 @@ func TestEvidenceShowsGitAndCutsLongCommands(t *testing.T) {
 	}
 }
 
-func TestAutoTierPicksMediumForASmallTask(t *testing.T) {
+func TestAutoTierStartsOnMedium(t *testing.T) {
 	strong := fakellm.New(t)
 	medium := fakellm.New(t, fakellm.Step{Text: "Done."}, fakellm.Step{Text: "Again."})
-	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.85})
+	d := fakellm.NewDecisions(t, map[string]float64{"large_task": 0.69})
 	cfg := guidedConfig(t, strong, medium, d)
 	cfg.Decision.Checks = []config.Check{}
 	s, err := New(cfg, Options{Cwd: t.TempDir(), Tier: "auto", Instructions: "HOST RULES"})
@@ -233,13 +233,12 @@ func TestAutoTierPicksMediumForASmallTask(t *testing.T) {
 	if medium.Requests() != 2 || strong.Requests() != 0 {
 		t.Errorf("medium got %d requests, strong %d", medium.Requests(), strong.Requests())
 	}
-	if len(choices) != 1 || choices[0].Tier != "medium" || choices[0].P != 0.85 || choices[0].Threshold != 0.8 {
+	if len(choices) != 1 || choices[0].Tier != "medium" || choices[0].P != 0.69 || choices[0].Threshold != 0.7 || choices[0].Reason != "start" {
 		t.Errorf("choices: %+v", choices)
 	}
 	if inputs, _ := d.Calls(); len(inputs) != 1 || inputs[0] != "rename a variable" {
 		t.Errorf("decision inputs: %q", inputs)
 	}
-	// The system prompt was written once, for the chosen tier, and kept.
 	if sys := medium.System(0); !strings.HasSuffix(sys, "HOST RULES") || sys != medium.System(1) {
 		t.Errorf("system prompts differ or lack instructions: %q", sys)
 	}
@@ -247,7 +246,7 @@ func TestAutoTierPicksMediumForASmallTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Meta.Tier != "medium" || again.Meta.TierChoice == nil || again.Meta.Setup != nil || again.Meta.System != medium.System(0) {
+	if again.Meta.Tier != "medium" || again.Meta.TierChoice == nil || again.Meta.System != medium.System(0) || again.Meta.Escalated != "" {
 		t.Errorf("meta after the choice: %+v", again.Meta)
 	}
 	if l := ledgerLines(t, s); len(l) != 1 || l[0]["kind"] != "tier" {
@@ -256,38 +255,203 @@ func TestAutoTierPicksMediumForASmallTask(t *testing.T) {
 	events := readEvents(t, s)
 	if got, want := types(events), "prompt start, tier, model, prompt end, prompt start, model, prompt end"; got != want {
 		t.Errorf("events: %s, want %s", got, want)
-	} else if e := events[1]; e.Tier != "medium" || e.P != 0.85 || e.Threshold != 0.8 {
+	} else if e := events[1]; e.Tier != "medium" || e.P != 0.69 || e.Threshold != 0.7 || e.Reason != "start" {
 		t.Errorf("tier event: %+v", e)
 	}
 }
 
-func TestAutoTierPicksStrongWhenUnsure(t *testing.T) {
+func TestAutoTierStartsOnStrongForALargeTask(t *testing.T) {
 	for name, tc := range map[string]struct {
 		p         float64
 		threshold float64
+		tier      string
 		fail      bool
 	}{
-		"below the default": {p: 0.79},
-		"below a set one":   {p: 0.85, threshold: 0.9},
-		"decision error":    {p: 1, fail: true},
+		"at the default":      {p: 0.7, tier: "strong"},
+		"below a raised one":  {p: 0.85, threshold: 0.9, tier: "medium"},
+		"above a lowered one": {p: 0.5, threshold: 0.4, tier: "strong"},
+		"decision error":      {p: 1, tier: "medium", fail: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			strong := fakellm.New(t, fakellm.Step{Text: "Done."})
-			medium := fakellm.New(t)
-			d := fakellm.NewDecisions(t, map[string]float64{"small_task": tc.p})
+			medium := fakellm.New(t, fakellm.Step{Text: "Done."})
+			d := fakellm.NewDecisions(t, map[string]float64{"large_task": tc.p})
 			if tc.fail {
 				d.Fail(400)
 			}
 			cfg := guidedConfig(t, strong, medium, d)
 			cfg.Decision.Checks = []config.Check{}
-			cfg.Decision.AutoThreshold = tc.threshold
+			cfg.Decision.AutoStrongThreshold = tc.threshold
 			s, _ := New(cfg, Options{Cwd: t.TempDir(), Tier: "auto"})
 			var choice TierChoice
 			if _, err := s.Prompt(context.Background(), "redesign the storage layer", nil, Events{Tier: func(c TierChoice) { choice = c }}); err != nil {
 				t.Fatal(err)
 			}
-			if strong.Requests() != 1 || s.Meta.Tier != "strong" || choice.Tier != "strong" || (choice.Error != "") != tc.fail {
-				t.Errorf("strong got %d requests, choice %+v", strong.Requests(), choice)
+			if s.Meta.Tier != tc.tier || choice.Tier != tc.tier || (choice.Error != "") != tc.fail {
+				t.Errorf("tier %s, choice %+v", s.Meta.Tier, choice)
+			}
+			if got := strong.Requests(); (tc.tier == "strong") != (got == 1) {
+				t.Errorf("strong got %d requests", got)
+			}
+		})
+	}
+}
+
+// autoSession starts an auto session on medium (the decision model gives the
+// task a low score) and returns the fake models.
+func autoSession(t *testing.T, medium, strong *fakellm.Model, tune func(*config.Config)) (*Session, *[]TierChoice) {
+	t.Helper()
+	d := fakellm.NewDecisions(t, map[string]float64{"large_task": 0.1})
+	cfg := guidedConfig(t, strong, medium, d)
+	cfg.Decision.Checks = []config.Check{}
+	if tune != nil {
+		tune(cfg)
+	}
+	s, err := New(cfg, Options{Cwd: t.TempDir(), Tier: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, new([]TierChoice)
+}
+
+func TestAutoTierEscalatesOnThreeFailuresOfOneCommand(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "Done."})
+	medium := fakellm.New(t,
+		fakellm.Step{Thinking: "one", Commands: []string{"exit 1"}},
+		fakellm.Step{Thinking: "two", Commands: []string{"exit 1"}},
+		fakellm.Step{Thinking: "three", Commands: []string{"exit 1"}},
+	)
+	s, moves := autoSession(t, medium, strong, nil)
+	ev := Events{Tier: func(c TierChoice) { *moves = append(*moves, c) }}
+	if _, err := s.Prompt(context.Background(), "make it pass", nil, ev); err != nil {
+		t.Fatal(err)
+	}
+	if medium.Requests() != 3 || strong.Requests() != 1 || s.Meta.Tier != "strong" {
+		t.Fatalf("medium %d, strong %d, tier %s", medium.Requests(), strong.Requests(), s.Meta.Tier)
+	}
+	want := "escalate: check failed 3 times"
+	if len(*moves) != 2 || (*moves)[1].From != "medium" || (*moves)[1].Tier != "strong" || (*moves)[1].Reason != want {
+		t.Errorf("moves: %+v", *moves)
+	}
+	if s.Meta.Escalated != want {
+		t.Errorf("meta: %+v", s.Meta)
+	}
+	// The conversation carried over, and the reasoning did not.
+	msgs := strings.Join(strong.Messages(0), "\n")
+	if !strings.Contains(msgs, "make it pass") || strings.Contains(msgs, `"thinking"`) {
+		t.Errorf("strong was sent: %s", msgs)
+	}
+	if !strings.Contains(strings.Join(medium.Messages(2), "\n"), `"thinking":"one"`) {
+		t.Error("medium's own history lost its reasoning")
+	}
+	var found bool
+	for _, e := range readEvents(t, s) {
+		if e.Type == "tier" && e.Reason == want {
+			found = e.Tier == "strong" && e.From == "medium"
+		}
+	}
+	if !found {
+		t.Errorf("no escalation event in %s", types(readEvents(t, s)))
+	}
+	// It stays on strong for the next prompt, with no new move.
+	strong.Then(fakellm.Step{Text: "Again."})
+	if _, err := s.Prompt(context.Background(), "more", nil, ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(*moves) != 2 || strong.Requests() != 2 {
+		t.Errorf("moves %d, strong requests %d", len(*moves), strong.Requests())
+	}
+	again, err := Load(s.cfg, s.Dir)
+	if err != nil || again.Meta.Tier != "strong" || again.Meta.Escalated != want {
+		t.Errorf("reloaded: %+v, %v", again.Meta, err)
+	}
+}
+
+func TestAutoTierDoesNotEscalateOnDifferentFailingCommands(t *testing.T) {
+	strong := fakellm.New(t)
+	medium := fakellm.New(t,
+		fakellm.Step{Commands: []string{"exit 1"}},
+		fakellm.Step{Commands: []string{"exit 2"}},
+		fakellm.Step{Commands: []string{"exit 3"}},
+		fakellm.Step{Commands: []string{"exit 1", "true"}},
+		fakellm.Step{Text: "Done."},
+	)
+	s, _ := autoSession(t, medium, strong, nil)
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if strong.Requests() != 0 || medium.Requests() != 5 || s.Meta.Tier != "medium" {
+		t.Errorf("medium %d, strong %d, tier %s", medium.Requests(), strong.Requests(), s.Meta.Tier)
+	}
+}
+
+func TestAutoTierFailuresAreCountedPerPrompt(t *testing.T) {
+	strong := fakellm.New(t)
+	medium := fakellm.New(t,
+		fakellm.Step{Commands: []string{"exit 1"}}, fakellm.Step{Commands: []string{"exit 1"}}, fakellm.Step{Text: "One."},
+		fakellm.Step{Commands: []string{"exit 1"}}, fakellm.Step{Commands: []string{"exit 1"}}, fakellm.Step{Text: "Two."},
+	)
+	s, _ := autoSession(t, medium, strong, nil)
+	for _, task := range []string{"a", "b"} {
+		if _, err := s.Prompt(context.Background(), task, nil, Events{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strong.Requests() != 0 || s.Meta.Tier != "medium" {
+		t.Errorf("strong %d, tier %s", strong.Requests(), s.Meta.Tier)
+	}
+}
+
+func TestAutoTierEscalatesAtTheTurnCount(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "Done."})
+	medium := fakellm.New(t,
+		fakellm.Step{Thinking: "a", Commands: []string{"true"}},
+		fakellm.Step{Thinking: "b", Commands: []string{"echo 2"}},
+		fakellm.Step{Thinking: "c", Commands: []string{"echo 3"}},
+	)
+	s, moves := autoSession(t, medium, strong, func(c *config.Config) { c.Decision.AutoEscalateTurns = 3 })
+	ev := Events{Tier: func(c TierChoice) { *moves = append(*moves, c) }}
+	if _, err := s.Prompt(context.Background(), "long", nil, ev); err != nil {
+		t.Fatal(err)
+	}
+	if medium.Requests() != 3 || strong.Requests() != 1 {
+		t.Fatalf("medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+	if len(*moves) != 2 || (*moves)[1].Reason != "escalate: 3 turns" {
+		t.Errorf("moves: %+v", *moves)
+	}
+	if strings.Contains(strings.Join(strong.Messages(0), "\n"), `"thinking"`) {
+		t.Error("reasoning blocks were sent to the strong model")
+	}
+}
+
+func TestNamedTierNeverMoves(t *testing.T) {
+	for _, tier := range []string{"medium", "strong"} {
+		t.Run(tier, func(t *testing.T) {
+			script := []fakellm.Step{{Commands: []string{"exit 1"}}, {Commands: []string{"exit 1"}}, {Commands: []string{"exit 1"}}, {Commands: []string{"exit 1"}}, {Text: "Done."}}
+			strong, medium := fakellm.New(t), fakellm.New(t)
+			named := fakellm.New(t, script...)
+			if tier == "strong" {
+				strong = named
+			} else {
+				medium = named
+			}
+			d := fakellm.NewDecisions(t, map[string]float64{"large_task": 0.9})
+			cfg := guidedConfig(t, strong, medium, d)
+			cfg.Decision.Checks = []config.Check{}
+			cfg.Decision.AutoEscalateTurns = 2
+			s, err := New(cfg, Options{Cwd: t.TempDir(), Tier: tier})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Prompt(context.Background(), "go", nil, Events{Tier: func(TierChoice) { t.Error("tier reported") }}); err != nil {
+				t.Fatal(err)
+			}
+			if named.Requests() != 5 || s.Meta.Tier != tier || s.Meta.Escalated != "" {
+				t.Errorf("%s got %d requests, tier %s", tier, named.Requests(), s.Meta.Tier)
+			}
+			if d, _ := d.Calls(); len(d) != 0 {
+				t.Errorf("the decision model was asked %q", d)
 			}
 		})
 	}

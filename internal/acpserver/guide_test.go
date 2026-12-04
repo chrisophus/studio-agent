@@ -16,7 +16,7 @@ import (
 func TestAutoTierAndChecksShowAsThoughts(t *testing.T) {
 	strong := fakellm.New(t)
 	medium := fakellm.New(t, fakellm.Step{Text: "Done, tests pass."}, fakellm.Step{Text: "No tests exist."})
-	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.9, "tests_unverified": 0.95})
+	d := fakellm.NewDecisions(t, map[string]float64{"large_task": 0.1, "tests_unverified": 0.95})
 	llm.Retries = 0
 	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
 	t.Setenv("TEST_KEY", "k")

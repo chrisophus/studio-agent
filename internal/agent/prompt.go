@@ -26,11 +26,12 @@ After each turn the framework appends one line with the turn number, the current
 const transcriptRef = "$STUDIO_AGENT_SESSION/transcript.json"
 
 // knownTools are commands worth telling the model about when they are
-// installed. One line each: what it is for, not when to use it.
+// installed. One line each: what it is for, not when to use it. With the
+// studio-agent lines in systemPrompt, the whole list stays under 120 words.
 var knownTools = []struct{ name, what string }{
-	{"redline", "measures a change without calling a model (untested added lines, new lint findings, migration and API hazards) and writes findings.json; `redline help`"},
-	{"gorefactor", "type-aware Go analysis and edits that refuse to write code that does not parse (callers, context, rename, move, extract, change-signature); `gorefactor --help`, --json on every command"},
-	{"tsrefactor", "read-only TypeScript context for a change (callers, callees, types, tests); `tsrefactor context --changed <ref> --json`"},
+	{"gorefactor", "Go refactoring with type information: `move` a declaration to another file, `rename`, `change-signature`, `find-callers`; `<command> --help` for the rest"},
+	{"tsrefactor", "the same for TypeScript"},
+	{"redline", "measured evidence about a change (`redline run`)"},
 	{"gh", "GitHub's CLI"},
 }
 
@@ -63,13 +64,13 @@ func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDec
 			fmt.Fprintf(&b, "- %s: %s\n", t.name, t.what)
 		}
 	}
-	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: stdin is the old text, a line `=======`, then the new text; replaces the old text, matched byte for byte, where it occurs exactly once (every occurrence with -all) and prints the line changed. With no match or several it changes nothing and prints the nearest line or the matches' lines.\n", self)
+	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: replace one exact block of text; for a small change to one file. Stdin: old, a line `=======`, new; old must occur once (-all: each).\n", self)
 	if len(tiers) > 0 {
-		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model, with stdin added to the prompt. Cheaper tiers suit reading, summarizing and sorting.\n", self, strings.Join(tiers, "|"))
-		fmt.Fprintf(&b, "- %[1]s sub [-tier <%[2]s>] \"<task>\": a separate agent with its own context works on the task in the current directory and prints its final reply. Helpers run on the medium model unless you give a reason for the strong one (-tier strong -why \"<reason>\").\n", self, strings.Join(tiers, "|"))
+		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model; stdin is added.\n", self, strings.Join(tiers, "|"))
+		fmt.Fprintf(&b, "- %[1]s sub [-tier <%[2]s>] \"<task>\": a separate agent does the task. Medium model unless -tier strong -why \"<reason>\".\n", self, strings.Join(tiers, "|"))
 	}
 	if hasDecision {
-		fmt.Fprintf(&b, "- %s decide \"<yes/no question>\" ...: a decision model reads stdin and prints each question's probability of yes. Very cheap and fast.\n", self)
+		fmt.Fprintf(&b, "- %s decide \"<yes/no question>\" ...: probability of yes per question, about stdin.\n", self)
 	}
 	b.WriteString("What these calls cost is included in the line the framework appends.")
 
