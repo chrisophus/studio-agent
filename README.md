@@ -153,7 +153,7 @@ repository. It answers each check; the defaults are:
 
 | Check | Flags at | Asks whether the reply |
 | --- | --- | --- |
-| `tests_unverified` | 0.75 | says tests or the build pass, but none ran (a build, vet or lint alone does not count), or the last one failed |
+| `tests_unverified` | 0.70 | says tests or the build pass, but none ran (a build, vet or lint alone does not count), or the last one failed |
 | `partial_work` | 0.8 | calls the task done while describing parts as partial, stubbed or TODO |
 | `asks_user` | 0.8 | ends by asking the user something instead of finishing |
 

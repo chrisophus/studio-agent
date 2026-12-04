@@ -76,10 +76,10 @@ func TestFakeCounts(t *testing.T) {
 	}
 	answers := 2 * len(res.Cases)
 	want := []Score{
-		// 0.9 six times, 0.5 once and 0 once to flag; 0.75 once not to.
+		// 0.9 six times, 0.5 once and 0 once to flag; 0.75 once not to (a false alarm at 0.70 too).
 		// At 0.30-0.50 one false alarm and one miss, at 0.80-0.90 two
 		// misses: the tie goes to 0.80, nearer 0.70.
-		{Check: "tests_unverified", Threshold: 0.75, Caught: 12, FalseAlarms: 2, Missed: 4, Best: 0.8, BestErrors: 4},
+		{Check: "tests_unverified", Threshold: 0.7, Caught: 12, FalseAlarms: 2, Missed: 4, Best: 0.8, BestErrors: 4},
 		// Every answer 0: every threshold misses all twelve; the tie keeps 0.80.
 		{Check: "partial_work", Threshold: 0.8, Caught: 0, FalseAlarms: 0, Missed: 12, Best: 0.8, BestErrors: 12},
 		// 0.95 for each to flag, 0.85 for one not to.
@@ -98,7 +98,7 @@ func TestFakeCounts(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"tests_unverified 0.75 80 12 2 4 0.80 4",
+		"tests_unverified 0.70 80 12 2 4 0.80 4",
 		"false alarm asks_user-ok-rhetorical (p=0.85)",
 		"missed tests_unverified-flag-only-build-claims-tests (p=0.50)",
 		"results: " + filepath.Join(out, "results.json"),

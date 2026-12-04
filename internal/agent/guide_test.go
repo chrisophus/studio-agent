@@ -308,7 +308,7 @@ func TestAutoTierWithoutDecisionModelIsTheMainTier(t *testing.T) {
 }
 
 func TestDefaultCheckThresholds(t *testing.T) {
-	want := map[string]float64{"tests_unverified": 0.75, "partial_work": 0.8, "asks_user": 0.8}
+	want := map[string]float64{"tests_unverified": 0.7, "partial_work": 0.8, "asks_user": 0.8}
 	if len(DefaultChecks) != len(want) {
 		t.Fatalf("got %d default checks, want %d", len(DefaultChecks), len(want))
 	}
