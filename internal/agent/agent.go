@@ -41,6 +41,10 @@ type Events struct {
 	Checks func(answers []CheckAnswer)
 	// Tier is called when a session started with tier "auto" picks its tier.
 	Tier func(choice TierChoice)
+	// Confirm, when set and the session's gate is on, is asked before a
+	// command that looks destructive runs, and answers whether it may. It
+	// must return when ctx ends. Called from several goroutines at once.
+	Confirm func(ctx context.Context, req ConfirmRequest) ConfirmAnswer
 	// Deadline, when not zero, is when the driver may cut this prompt. The
 	// agent does not cut it itself; the model is told how much time is left.
 	Deadline time.Time
@@ -67,6 +71,10 @@ type Meta struct {
 	// Labels say what the session was for (see LabelKeys), so it can be
 	// joined with how its ticket ended.
 	Labels map[string]string `json:"labels,omitempty"`
+	// Confirm is "destructive" for a session that asks before a destructive
+	// command, "off" for one that never does, and empty for one that follows
+	// the config.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -88,6 +96,11 @@ type Session struct {
 	eventErr bool
 	// clk is the time limit of the prompt that is running.
 	clk clock
+	// allowed are the exact command texts the user allowed for this session.
+	confirmMu sync.Mutex
+	allowed   map[string]bool
+	// confirmNoted is set once the user has been told what the gate relies on.
+	confirmNoted bool
 }
 
 // Result is how a prompt ended.
@@ -142,6 +155,9 @@ type Options struct {
 	NoHelpers bool
 	// Labels are copied into meta.json; see ParseLabels and LabelsFromMeta.
 	Labels map[string]string
+	// Confirm is "destructive" to ask the driver before a destructive command,
+	// "off" to never ask, or empty to follow the config.
+	Confirm string
 }
 
 // New starts a session in cwd.
@@ -156,13 +172,16 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 			o.Tier = config.Strong
 		}
 	}
+	if o.Confirm != "" && o.Confirm != ConfirmOff && o.Confirm != config.ConfirmDestructive {
+		return nil, fmt.Errorf("confirm %q is not supported (want %q or %q)", o.Confirm, config.ConfirmDestructive, ConfirmOff)
+	}
 	cwd, err := filepath.Abs(o.Cwd)
 	if err != nil {
 		return nil, err
 	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
-	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	if o.Tier == config.Auto {
 		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
@@ -171,6 +190,9 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
+	}
+	if on, model := s.Confirming(); on {
+		s.event("confirm", map[string]any{"mode": config.ConfirmDestructive, "decision_model": model})
 	}
 	if noDecision {
 		s.event("tier", map[string]any{"tier": o.Tier, "reason": "tier auto but no decision model is configured"})
@@ -534,7 +556,15 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				t0 := time.Now()
 				out, exit := notRun, -1
 				// A cancel while the call waited its turn means it never runs.
+				// A command the user declined (or that a cancel caught while
+				// the user was asked) never runs and has no exit code.
+				refused := ""
 				if ctx.Err() == nil {
+					refused = s.gate(ctx, call, ev)
+				}
+				if refused != "" && ctx.Err() == nil {
+					out = refused
+				} else if ctx.Err() == nil {
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
 					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log)
 					took[i] = time.Since(t0)
@@ -605,6 +635,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				return Result{Stop: "cancelled"}, nil
 			}
 			return Result{}, err
+		}
+	}
+	if !s.confirmNoted {
+		s.confirmNoted = true
+		if note := s.ConfirmNote(); note != "" && ev.Confirm != nil && ev.Thought != nil {
+			ev.Thought(note + "\n")
 		}
 	}
 	stopHelpers, err := s.serveHelpers(ctx)

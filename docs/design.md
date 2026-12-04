@@ -37,6 +37,15 @@ The studio's current agents are restricted in the agent: a tool list, allowed
 paths, allowed command prefixes, a hook that refuses some commands, and a
 prompt that forbids commits. This agent has none of that. It has a shell.
 
+Outside a sandbox there is an optional gate, off by default (`"confirm":
+"destructive"`, or `_meta.confirm` on `session/new`): a command on a short
+built-in list, or one the decision model scores at or above
+`decision.confirm_threshold` as destructive, is put to the ACP client with
+`session/request_permission` before it runs. It is a net, not a boundary: a
+rejection, no answer or a client that cannot answer all mean the command does
+not run, and a decision model that fails lets the command through (the built-in
+list still applies). See "Using the agent outside a sandbox" in the README.
+
 The boundary moves to where it runs. Under OpenShell the agent's process tree
 sees only the worktree and its own state directory, and reaches only the
 network the policy names: the model API or the LLM proxy, and whatever the
@@ -83,7 +92,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
-| whether to wait for a permission request | `_meta.requestsPermission: false` on `initialize`: none ever comes |
+| whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |
 
 ACP version 1 has no way to hand a running turn a message. The studio's
 existing fallback applies: stop the turn at a safe point and send the message

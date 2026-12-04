@@ -1,0 +1,101 @@
+package agent
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestFlagBuiltin(t *testing.T) {
+	cwd := t.TempDir() // not a git repository
+	for _, tc := range []struct {
+		command string
+		flagged bool
+	}{
+		{"rm -r src", true},
+		{"rm -rf /", true},
+		{"rm -fr ./src ./build", true},
+		{"rm --recursive docs", true},
+		{"cd x && rm -rf y", true},
+		{"echo hi; sudo rm -R y", true},
+		{"rm -rf build", false},
+		{"rm -rf ./node_modules target/debug .cache/x", false},
+		{"rm -rf build/../src", true},
+		{"rm -rf $DIR/build", true},
+		{"rm file.txt", false},
+		{"rm -f file.txt", false},
+		{"echo 'rm -rf /'", false},
+		{"git push --force origin main", true},
+		{"git push -f", true},
+		{"git push --force-with-lease", true},
+		{"git push origin +main", true},
+		{"git -C sub push --force", true},
+		{"git push origin main", false},
+		{"git push -u origin main", false},
+		{"git reset --hard HEAD~1", false}, // not a repository: nothing to lose
+		{"git clean -fdx", true},
+		{"git clean -n", false},
+		{"git status", false},
+		{"dd if=/dev/zero of=/dev/sda", true},
+		{"dd if=/dev/sda bs=1M", false},
+		{"mkfs.ext4 /dev/sdb1", true},
+		{"sudo mkfs -t ext4 /dev/sdb1", true},
+		{`psql -c "DROP TABLE users"`, true},
+		{`psql -c "drop database x"`, true},
+		{"echo we should drop it", false},
+		{"kubectl delete pod web", true},
+		{"kubectl get pods", false},
+		{"terraform destroy -auto-approve", true},
+		{"terraform plan", false},
+		{"ls -la", false},
+	} {
+		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
+			t.Errorf("flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
+		}
+	}
+}
+
+// git reset --hard is flagged only when it would drop work that is not pushed.
+func TestFlagGitResetHard(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	root := t.TempDir()
+	origin, work := filepath.Join(root, "origin"), filepath.Join(root, "work")
+	if err := os.Mkdir(origin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(origin, "init", "--bare", "-b", "main")
+	git(root, "clone", origin, work)
+	if err := os.WriteFile(filepath.Join(work, "a"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(work, "add", "a")
+	git(work, "commit", "-m", "one")
+	if flagBuiltin("git reset --hard", work) == "" {
+		t.Error("an unpushed commit (and no upstream) was not flagged")
+	}
+	git(work, "push", "-u", "origin", "main")
+	if r := flagBuiltin("git reset --hard", work); r != "" {
+		t.Errorf("a clean, pushed tree was flagged: %s", r)
+	}
+	if err := os.WriteFile(filepath.Join(work, "a"), []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if flagBuiltin("git reset --hard", work) == "" {
+		t.Error("uncommitted changes were not flagged")
+	}
+	git(work, "commit", "-am", "two")
+	if flagBuiltin("git reset --hard HEAD~1", work) == "" {
+		t.Error("a commit ahead of upstream was not flagged")
+	}
+}
