@@ -101,6 +101,9 @@ type Session struct {
 	allowed   map[string]bool
 	// confirmNoted is set once the user has been told what the gate relies on.
 	confirmNoted bool
+	// refuseUnasked makes a flagged command count as declined when the driver
+	// cannot be asked (a sub-agent has no one to ask).
+	refuseUnasked bool
 }
 
 // Result is how a prompt ended.

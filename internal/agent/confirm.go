@@ -75,7 +75,7 @@ func (s *Session) confirmThreshold() float64 {
 // result text to give the model in its place. The driver is asked only for a
 // command that was flagged and not allowed for the session already.
 func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string {
-	if ev.Confirm == nil || !s.confirmOn() {
+	if !s.confirmOn() || (ev.Confirm == nil && !s.refuseUnasked) {
 		return ""
 	}
 	s.confirmMu.Lock()
@@ -93,7 +93,7 @@ func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string
 			// The decision model failing leaves the built-in list as the
 			// only gate; the failure is in the ledger and the event log.
 			if ctx.Err() == nil {
-				s.event("confirm", map[string]any{"command": clip(call.Command), "flagged": false, "error": err.Error()})
+				s.confirmEvent(map[string]any{"command": clip(call.Command), "flagged": false, "error": err.Error()})
 			}
 			return ""
 		}
@@ -104,7 +104,10 @@ func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string
 	if reason == "" {
 		return ""
 	}
-	answer := ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: s.Meta.Cwd, Reason: reason})
+	answer := ConfirmReject
+	if ev.Confirm != nil {
+		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: s.Meta.Cwd, Reason: reason})
+	}
 	if ctx.Err() != nil {
 		answer = ConfirmReject
 	}
@@ -112,7 +115,7 @@ func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string
 	if by == "model" {
 		f["p"], f["threshold"] = p, s.confirmThreshold()
 	}
-	s.event("confirm", f)
+	s.confirmEvent(f)
 	switch answer {
 	case ConfirmAllowOnce:
 		return ""
@@ -127,6 +130,14 @@ func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string
 	}
 	return "[harness] This command was not run: it looked destructive (" + reason + ") and the user declined to allow it. " +
 		"Do not try the same effect another way; carry on without it, or say in your reply what you need and why."
+}
+
+// confirmEvent logs from a worker goroutine: parallel calls are gated at once,
+// and the event log's error flag is not safe to set from two of them.
+func (s *Session) confirmEvent(fields map[string]any) {
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
+	s.event("confirm", fields)
 }
 
 func clip(command string) string {
