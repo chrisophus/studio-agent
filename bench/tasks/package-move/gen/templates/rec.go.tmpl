@@ -1,0 +1,50 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+)
+
+// {{.Name}} is one {{.Lower}} record: who it is, how much, and how many.
+type {{.Name}} struct {
+	ID     int
+	Name   string
+	Amount int
+	Qty    int
+	Tags   []string
+	seq    int
+	note   string
+}
+
+// New{{.Name}} makes a {{.Lower}}; its note is the lower-cased name.
+func New{{.Name}}(id int, name string, amount, qty int) {{.Name}} {
+	return {{.Name}}{ID: id, Name: name, Amount: amount, Qty: qty, note: strings.ToLower(name)}
+}
+
+// Total is the value of the {{.Lower}}: amount times quantity plus a fixed
+// fee of {{.K}}.
+func (r {{.Name}}) Total() int { return r.Amount*r.Qty + {{.K}} }
+
+// Label is a short text naming the record by its ID and note.
+func (r {{.Name}}) Label() string { return fmt.Sprintf("{{.Lower}}-%d-%s", r.ID, r.note) }
+
+func (r {{.Name}}) String() string { return fmt.Sprintf("%s(%d)", r.Label(), r.Total()) }
+
+// key identifies the record in the books.
+func (r {{.Name}}) key() string { return "{{.Lower}}/" + fmt.Sprint(r.ID) + "/" + r.note }
+
+// bump counts one more use of the record and returns the count.
+func (r *{{.Name}}) bump() int {
+	r.seq++
+	return r.seq
+}
+
+// Settle posts the record's total to b under its key and returns the
+// balance.
+func (r {{.Name}}) Settle(b *Book) int { return b.post(r.key(), r.Total()) }
+
+// Attach tags the record and tells the engine.
+func (r *{{.Name}}) Attach(e *Engine, tag string) {
+	r.Tags = append(r.Tags, tag)
+	e.record("{{.Lower}} " + r.key() + " " + tag)
+}

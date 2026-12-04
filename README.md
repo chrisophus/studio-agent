@@ -476,6 +476,34 @@ format verb left in a message or in a slog call, one package's request not
 made, one made with another package's numbers, the program's output
 changed).
 
+The other opt-in task, `package-move`, is the same kind of measurement on the
+shape of a real ticket (a move of two groups of types out of a 180-file Go
+package took the agent to 147k tokens in one turn, where it removed 140k by
+editing its transcript, and to 150k in the next). Its `setup.sh` generates,
+deterministically from the templates in `gen/`, one Go package, `core`, of
+about 120 files and 30k lines, in which 25 record types and 20 configuration
+types are used at about 3,000 places: with unexported fields and methods used
+across files, methods that reach into types that must stay behind (`Book`,
+`Engine`), and tests that build values of the types. The task is to move the
+record types to a new package `model` and the configuration types to
+`config`, neither importing `core`, with no change in behaviour. Its
+`check.sh` wants both packages, each type declared only in its package and
+not as an alias (a small Go program in `declcheck/` reads the declarations),
+neither package depending on `core`, `go vet` and the tests of `core` passing
+with every original test still there, hidden tests that use the types through
+`model` and `config`, and the `books` command printing what it printed before.
+Its `task.json` is `{"timeout": "90m", "opt_in": true}`. The correct change is
+made by `bench/testdata/solve/package-move/`, a program that type-checks
+`core` and rewrites every use; the tests also check the size of the generated
+package and that a type left behind (in `model` or in `config`), a type alias
+or a copy left in `core`, an import of `core` from `model`, and a dropped
+original test each fail the check.
+
+Run it as `go run ./bench -settings a.json -tasks package-move`. It costs
+more than `long-migration` per run, so run it on the strong tier and on the
+medium tier, one run each at first, and read the peak context and the adopted
+transcript edits in the table.
+
 ### The finish checks
 
 `bench/checks` scores the finish checks against recorded endings, with no

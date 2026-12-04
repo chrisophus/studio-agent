@@ -1,0 +1,126 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+{{range .Funcs}}
+{{- if eq .Kind "Sum"}}
+func Test{{.Name}}(t *testing.T) {
+	cfg := Default{{.C}}()
+	in := []{{.R}}{New{{.R}}(1, "One", 10, 2), New{{.R}}(2, "Two", 5, 3)}
+	want := 0
+	for _, r := range in {
+		want += r.Total() + {{.A}}
+	}
+	got, err := {{.Name}}(NewBook(), cfg, in)
+	if err != nil || got != want {
+		t.Fatalf("{{.Name}} = %d, %v; want %d", got, err, want)
+	}
+	if in[0].seq != 1 || in[1].seq != 1 {
+		t.Errorf("seq = %d, %d; want 1, 1", in[0].seq, in[1].seq)
+	}
+	cfg.ratio = 0
+	if _, err := {{.Name}}(NewBook(), cfg, in); err == nil {
+		t.Error("{{.Name}}: no error over the limit")
+	}
+}
+{{else if eq .Kind "Pick"}}
+func Test{{.Name}}(t *testing.T) {
+	cfg := Default{{.C}}()
+	in := []{{.R}}{New{{.R}}(1, " One ", 10, 2), New{{.R}}(2, "Two", 1, 1), New{{.R}}(3, "Three", 40, 9)}
+	min := 25
+	want := 0
+	for _, r := range in {
+		if r.Total() >= min+cfg.ratio*{{.A}} {
+			want++
+		}
+	}
+	got := {{.Name}}(cfg, in, min)
+	if len(got) != want {
+		t.Fatalf("{{.Name}} kept %d, want %d", len(got), want)
+	}
+	for _, r := range got {
+		if !strings.HasSuffix(r.note, "-{{.Lower}}") {
+			t.Errorf("note %q is not marked", r.note)
+		}
+	}
+	cfg.Enabled = false
+	if kept := {{.Name}}(cfg, in, min); len(kept) != 0 {
+		t.Errorf("a disabled configuration kept %d", len(kept))
+	}
+}
+{{else if eq .Kind "Describe"}}
+func Test{{.Name}}(t *testing.T) {
+	cfg := Default{{.C}}()
+	r := New{{.R}}(4, "Four", 2, 2)
+	r.seq = 3
+	want := cfg.label + ": " + r.key() + fmt.Sprintf(" seq=%d ratio=%d limit=%d", r.seq, cfg.ratio, cfg.limit()) + " note=" + r.note
+	if got := {{.Name}}(cfg, r); got != want {
+		t.Errorf("{{.Name}} = %q, want %q", got, want)
+	}
+	r.note = ""
+	if got := {{.Name}}(cfg, r); strings.Contains(got, "note=") {
+		t.Errorf("{{.Name}} = %q has a note", got)
+	}
+}
+{{else if eq .Kind "Mark"}}
+func Test{{.Name}}(t *testing.T) {
+	e := NewEngine()
+	cfg := Default{{.C}}()
+	r := New{{.R}}(1, "One", 1, 1)
+	got := {{.Name}}(e, cfg, &r)
+	if want := 1 + cfg.ratio + {{.A}}; got != want {
+		t.Errorf("{{.Name}} = %d, want %d", got, want)
+	}
+	if len(e.log) != 2 || e.count != 2 || len(r.Tags) != 1 || r.Tags[0] != cfg.label {
+		t.Errorf("{{.Name}}: engine %+v, tags %v", e, r.Tags)
+	}
+}
+{{else if eq .Kind "Combine"}}
+func Test{{.Name}}(t *testing.T) {
+	a := New{{.R}}(1, "A", 2, 3)
+	a.seq = 2
+	a.Tags = []string{"x"}
+	b := New{{.R2}}(2, "B", 5, 1)
+	b.seq = 4
+	b.Tags = []string{"y"}
+	cfg := Default{{.C}}()
+	got := {{.Name}}(a, b, cfg)
+	if got.ID != 1 || got.Name != "A+B" || got.Amount != 7 || got.Qty != 3 || got.note != "a+b" {
+		t.Errorf("{{.Name}} = %+v", got)
+	}
+	if got.seq != 6+cfg.ratio || len(got.Tags) != 2 || got.Tags[1] != "y" {
+		t.Errorf("{{.Name}}: seq %d, tags %v", got.seq, got.Tags)
+	}
+}
+{{else if eq .Kind "Group"}}
+func Test{{.Name}}(t *testing.T) {
+	cfg := Default{{.C}}()
+	cfg.ratio = 3
+	in := []{{.R}}{New{{.R}}(1, "Alpha", 1, 1), New{{.R}}(2, "Alps", 1, 1), New{{.R}}(3, "Beta", 1, 1)}
+	got := {{.Name}}(cfg, in)
+	if len(got) != 2 || len(got["alp"]) != 2 || len(got["bet"]) != 1 || got["bet"][0].ID != 3 {
+		t.Errorf("{{.Name}} = %v", got)
+	}
+}
+{{end}}
+{{- end}}
+{{range .Helpers}}
+func TestHelper_{{.Name}}(t *testing.T) {
+	for _, c := range []struct {
+		in   int
+		want {{if eq .Kind 3}}string{{else}}int{{end}}
+	}{
+{{- range .Rows}}
+		{{"{"}}{{.In}}, {{.Want}}{{"}"}},
+{{- end}}
+	} {
+		if got := {{.Name}}(c.in); got != c.want {
+			t.Errorf("{{.Name}}(%d) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+{{end}}

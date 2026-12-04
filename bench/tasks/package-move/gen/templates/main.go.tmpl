@@ -1,0 +1,39 @@
+// Command books runs some services over a few records and prints what came
+// of it.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"example.com/books/core"
+)
+
+func main() {
+	b := core.NewBook()
+	e := core.NewEngine()
+	total := 0
+{{- range .Calls}}
+	{
+		cfg := core.Default{{.C}}()
+		r := core.New{{.R}}({{.ID}}, "{{.R}} one", {{.Amount}}, 2)
+{{- if eq .Kind "Sum"}}
+		in := []core.{{.R}}{r, core.New{{.R}}({{.ID}}1, "{{.R}} two", {{.Amount}}, 3)}
+		n, err := core.{{.Fn}}(b, cfg, in)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		total += n
+		fmt.Println(cfg.Describe(), n)
+{{- else if eq .Kind "Describe"}}
+		r.Tags = append(r.Tags, "shown")
+		fmt.Println(core.{{.Fn}}(cfg, r), r)
+{{- else}}
+		out := core.{{.Fn}}(e, cfg, &r)
+		fmt.Println(out, r.Tags)
+{{- end}}
+	}
+{{- end}}
+	fmt.Print(core.Report{Title: fmt.Sprint("total ", total)}.Render(b))
+}
