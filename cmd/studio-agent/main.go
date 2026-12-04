@@ -81,7 +81,7 @@ func usage() {
                                           run one task and print the final reply
   studio-agent ask -tier T [-system S] "<prompt>"
                                           one reply from a model; stdin is added to the prompt
-  studio-agent sub -tier T "<task>"       a separate agent works on a task and prints its reply
+  studio-agent sub [-tier T [-why R]] "<task>"  a separate agent works on a task and prints its reply
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
   studio-agent version [-json]
@@ -311,8 +311,12 @@ func cmdAsk(ctx context.Context, args []string) error {
 func cmdSub(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("sub", flag.ExitOnError)
 	tier := fs.String("tier", config.Medium, "which model runs the sub-agent")
+	why := fs.String("why", "", "why the strong tier is needed (required with -tier strong)")
 	dir := fs.String("C", ".", "the directory to work in")
 	_ = fs.Parse(args)
+	if err := agent.CheckSubTier(*tier, *why); err != nil {
+		return err
+	}
 	task, err := taskText(fs.Args())
 	if err != nil {
 		return err
@@ -324,7 +328,7 @@ func cmdSub(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Cwd: cwd, Text: task})
+	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Why: *why, Cwd: cwd, Text: task})
 }
 
 func cmdDecide(ctx context.Context, args []string) error {

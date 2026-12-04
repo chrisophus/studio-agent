@@ -374,6 +374,32 @@ func LedgerCost(dir string) float64 {
 	return total
 }
 
+// LedgerTiers sums what the `ask` and `sub` helpers cost the session in dir,
+// by the tier they ran on. Entries without a tier (the decision model, or a
+// ledger from before tiers were recorded) are left out.
+func LedgerTiers(dir string) map[string]float64 {
+	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var by map[string]float64
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var l struct {
+			Tier string  `json:"tier"`
+			Cost float64 `json:"cost"`
+		}
+		if json.Unmarshal(sc.Bytes(), &l) == nil && l.Tier != "" {
+			if by == nil {
+				by = map[string]float64{}
+			}
+			by[l.Tier] += l.Cost
+		}
+	}
+	return by
+}
+
 // Cost is everything the session has spent, helpers included.
 func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
 

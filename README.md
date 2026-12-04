@@ -140,6 +140,10 @@ the agent's process, so its commands get no keys either. Run outside a
 session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
 
+`sub` runs on the medium tier. `sub -tier strong` fails unless it has
+`-why "<reason>"`; the reason is written to the helper's line in
+`ledger.jsonl` beside its tier and cost (`ask` lines carry their tier too).
+
 ## Guidance
 
 Two uses of the decision model, each a few cheap yes/no questions. Both do
@@ -292,7 +296,9 @@ finish checks flagged, how the last prompt ended (`unfinished` when it
 has no end), and the commit that ran it when the log has it. `-since 24h` (or `7d`) keeps the sessions active within that
 time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. A session from before the event log shows what `meta.json` and
-`ledger.jsonl` give and leaves the rest empty (`null` in JSON).
+`ledger.jsonl` give and leaves the rest empty (`null` in JSON). Below the
+table, a line gives the helper cost by tier (`ask` and `sub`; `-json` has it
+as `helper_cost_by_tier`).
 
 ### Editing files
 
