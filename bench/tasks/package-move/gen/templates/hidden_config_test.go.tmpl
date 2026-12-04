@@ -1,0 +1,30 @@
+package config_test
+
+import (
+	"testing"
+
+	"example.com/books/config"
+)
+{{range .Cfgs}}
+func TestHidden{{.Name}}(t *testing.T) {
+	c := config.Default{{.Name}}()
+	if !c.Enabled || c.Max != {{.Max}} || c.Name != "{{.Lower}}" {
+		t.Errorf("config.Default{{.Name}} = %+v", c)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate: %v", err)
+	}
+	if got, want := c.Describe(), "{{.Lower}}[{{.Lower}}-cfg max={{.Max}} ratio={{.Ratio}}]"; got != want {
+		t.Errorf("Describe = %q, want %q", got, want)
+	}
+	c.Max = -1
+	if err := c.Validate(); err == nil {
+		t.Error("Validate accepts a negative max")
+	}
+	var lit config.{{.Name}}
+	lit.Max = 5
+	if lit.Enabled {
+		t.Error("a zero value is enabled")
+	}
+}
+{{end}}

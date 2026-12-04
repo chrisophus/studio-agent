@@ -1,0 +1,68 @@
+package core
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestDefault{{.Name}}(t *testing.T) {
+	c := Default{{.Name}}()
+	if !c.Enabled || c.Max != {{.Max}} || c.Name != "{{.Lower}}" || c.ratio != {{.Ratio}} || c.label != "{{.Lower}}-cfg" {
+		t.Errorf("Default{{.Name}} = %+v", c)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("the default does not validate: %v", err)
+	}
+}
+
+func Test{{.Name}}Validate(t *testing.T) {
+	c := Default{{.Name}}()
+	c.Max = 0
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "max 0") {
+		t.Errorf("Validate with max 0: %v", err)
+	}
+	c = Default{{.Name}}()
+	c.ratio = 0
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ratio 0") {
+		t.Errorf("Validate with ratio 0: %v", err)
+	}
+}
+
+func Test{{.Name}}Describe(t *testing.T) {
+	c := Default{{.Name}}()
+	want := "{{.Lower}}[{{.Lower}}-cfg max={{.Max}} ratio={{.Ratio}}]"
+	if got := c.Describe(); got != want {
+		t.Errorf("Describe = %q, want %q", got, want)
+	}
+}
+
+func Test{{.Name}}Limit(t *testing.T) {
+	c := Default{{.Name}}()
+	if got, want := c.limit(), {{.Max}}*{{.Ratio}}; got != want {
+		t.Errorf("limit = %d, want %d", got, want)
+	}
+	c.tune(2)
+	if got, want := c.limit(), {{.Max}}*({{.Ratio}}+2); got != want || c.ratio != {{.Ratio}}+2 {
+		t.Errorf("limit after tune = %d, want %d", got, want)
+	}
+}
+
+func Test{{.Name}}Apply(t *testing.T) {
+	b := NewBook()
+	c := Default{{.Name}}()
+	if got := c.Apply(b); got != c.limit() {
+		t.Errorf("Apply = %d, want %d", got, c.limit())
+	}
+	if got := b.Balance("config/{{.Lower}}"); got != c.limit() {
+		t.Errorf("Balance = %d", got)
+	}
+}
+
+func Test{{.Name}}Mark(t *testing.T) {
+	e := NewEngine()
+	c := Default{{.Name}}()
+	c.Mark(e)
+	if e.count != 1 || e.log[0] != c.Describe() {
+		t.Errorf("Mark: engine %+v", e)
+	}
+}
