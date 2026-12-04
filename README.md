@@ -190,7 +190,9 @@ During the session it moves to strong, once, when either holds:
 The move happens between two model calls. The conversation carries over, with
 reasoning blocks removed as for any change of model, and the system prompt is
 written again for the strong tier. It never moves down, and a session started
-with a named tier never moves. `auto_threshold` is no longer used; a config
+with a named tier never moves. It also stays put when there is no strong tier
+or when the two tiers use different `api` formats, since the saved conversation
+could not be read by the other client. `auto_threshold` is no longer used; a config
 that sets it gets one line on stderr saying so.
 
 `meta.json` keeps `tier` (the tier now running), `tier_choice` (the start) and

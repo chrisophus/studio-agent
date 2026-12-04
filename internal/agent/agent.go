@@ -593,6 +593,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			if err := s.escalate(reason, ev); err != nil {
 				return Result{}, err
 			}
+			if fallback != nil {
+				// The fallback holds the medium model's reasoning blocks too.
+				fallback = s.client.StripThinking(fallback, 0)
+			}
 		}
 		call := &modelCall{start: time.Now()}
 		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))

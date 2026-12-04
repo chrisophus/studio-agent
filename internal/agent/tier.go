@@ -135,6 +135,14 @@ func (s *Session) escalation(failures map[string]int, promptTurns int) string {
 	if s.Meta.TierChoice == nil || s.Meta.Setup == nil || s.Meta.Tier == config.Strong || s.cfg.Decision == nil {
 		return ""
 	}
+	// The transcript is in the wire format of the tier that wrote it, so it
+	// moves only between tiers that speak the same one; and the strong tier
+	// must exist, or the move would fail in the middle of a prompt.
+	strong, ok := s.cfg.Tiers[config.Strong]
+	cur, curOK := s.cfg.Tiers[s.Meta.Tier]
+	if !ok || !curOK || wireFormat(strong.API) != wireFormat(cur.API) {
+		return ""
+	}
 	for _, n := range failures {
 		if n >= failuresToEscalate {
 			return fmt.Sprintf("escalate: check failed %d times", failuresToEscalate)
@@ -164,4 +172,12 @@ func (s *Session) escalate(reason string, ev Events) error {
 		ev.Tier(TierChoice{Tier: config.Strong, From: from, Reason: reason})
 	}
 	return s.save()
+}
+
+// wireFormat names the API a tier speaks; an empty one is "anthropic".
+func wireFormat(api string) string {
+	if api == "" {
+		return "anthropic"
+	}
+	return api
 }
