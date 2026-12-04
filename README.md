@@ -27,7 +27,8 @@ runs the loop, and the cheaper models are commands it can call.
   shorten anything, and its version is what gets sent next. There is no
   automatic compaction.
 - **A meter.** After each turn the framework appends one line: turn number,
-  context size, tokens and dollars so far, minutes elapsed.
+  context size, tokens and dollars so far, minutes elapsed, and the time left
+  when the driver has set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
   each tool installed in the environment. No workflow and no rules.
 
@@ -203,6 +204,7 @@ studio-agent acp                              # Agent Client Protocol on stdin/s
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
 studio-agent run -resume <session dir> "..."  # continue a session
 studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
+studio-agent run -time-limit 15m "<task>"     # tell the model how long this prompt has (see "The status line")
 studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)
 studio-agent stats -curve <session dir>       # context size of each model call
 studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
@@ -257,6 +259,29 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 (see below), `out/` (each command's full output) and, while a prompt runs,
 `helpers.sock`. A fork starts with copies of the original's ledger and event
 log.
+
+### The status line
+
+The line the model reads after each command round is
+`[harness] turn N | context … | total in … out … | $… | X min elapsed`.
+
+A driver may cut a turn at a time limit. It can tell the agent, so the model
+does not learn of the limit by being cut in the middle of a test run: a
+`session/prompt` request takes `_meta.deadline` (an RFC 3339 time) or
+`_meta.timeLimitS` (seconds, from when the prompt arrives; with both, the
+earlier counts), and `run` takes `-time-limit <duration>`. Both apply to that
+prompt only. With a limit the line ends `| N min left` (rounded up; `0` once
+the limit has passed). Once, when the time left is down to 20% of the limit or
+3 minutes, whichever is more, the results also carry
+
+    [harness] about N minutes left in this turn: leave the work in a state the next turn can continue from, and say where you are.
+
+A command whose `timeout_s` would run past the deadline is still started; its
+result ends with a line saying how long it took and how much of the limit the
+turn had used. The agent never cuts anything: the driver still cancels. The
+prompt response's `_meta` has `timeLimitNoteShown` (`true` when the note was
+shown, `false` when it was not or no limit was set). Without a limit the line
+is as above, with no field and no note.
 
 ### The event log
 

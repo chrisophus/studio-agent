@@ -140,6 +140,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	resume := fs.String("resume", "", "continue the session in this directory")
 	asJSON := fs.Bool("json", false, "print events as JSON lines instead of text")
 	quiet := fs.Bool("quiet", false, "print only the final reply")
+	timeLimit := fs.Duration("time-limit", 0, "the time the driver gives this prompt, such as 15m; the model is told how much is left, and nothing is cut")
 	var labelArgs stringList
 	fs.Var(&labelArgs, "label", "a label for the session, key=value (repeatable); keys: "+strings.Join(agent.LabelKeys, ", "))
 	_ = fs.Parse(args)
@@ -149,6 +150,9 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	if strings.TrimSpace(task) == "" {
 		return fmt.Errorf("run needs a task")
+	}
+	if *timeLimit < 0 {
+		return fmt.Errorf("-time-limit must be above 0")
 	}
 	labels, err := agent.ParseLabels(labelArgs)
 	if err != nil {
@@ -174,7 +178,11 @@ func cmdRun(ctx context.Context, args []string) error {
 	if *asJSON {
 		emit(map[string]any{"type": "start", "session": s.Dir, "commit": version.Get().Commit})
 	}
-	res, err := s.Prompt(ctx, task, nil, printer(*asJSON, *quiet))
+	ev := printer(*asJSON, *quiet)
+	if *timeLimit > 0 {
+		ev.Deadline = time.Now().Add(*timeLimit)
+	}
+	res, err := s.Prompt(ctx, task, nil, ev)
 	if *asJSON {
 		// The final event comes on failure too, with what was spent.
 		final := map[string]any{"type": "result", "stop": res.Stop, "text": res.Text, "detail": res.Detail,

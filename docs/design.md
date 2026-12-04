@@ -22,7 +22,10 @@ Three consequences for this agent:
   commands on PATH. The strong model chooses when reading a log is worth
   cheap tokens. Nothing in the framework schedules them.
 - **Guidance is evidence, not rules.** The status line reports cost and never
-  says what to do. The finish checks send the model back once with what was
+  says what to do. The one exception is a limit set by the driver: the
+  line then counts down, and a single note asks the model to leave its work
+  where the next turn can continue. The agent does not enforce the limit; the
+  driver cancels. The finish checks send the model back once with what was
   flagged and its probability, and say the check can be wrong.
 
 The numbers in the paper are the authors' own, on task sets of 63 to 600, and
