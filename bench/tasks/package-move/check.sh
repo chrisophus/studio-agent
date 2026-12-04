@@ -21,12 +21,13 @@ for p in model config; do
 done
 go build ./... || fail "the module does not build"
 go vet ./... || fail "go vet fails"
-# The tests of core must all still be there: none dropped or renamed.
-while read -r name; do
-	grep -rqE --include='*_test.go' "^func $name\(" . || fail "the original test $name is gone"
-done < "$BENCH_HIDDEN/tests.txt"
 cp -R "$BENCH_HIDDEN/model/." model/
 cp -R "$BENCH_HIDDEN/config/." config/
-go test -count=1 ./... || fail "tests fail (the original ones, and the hidden ones of model and config)"
+go test -count=1 -v ./... > "$bin/test.txt" 2>&1 || { tail -n 60 "$bin/test.txt"; fail "tests fail (the original ones, and the hidden ones of model and config)"; }
+# The tests of core must all still be there and must have run and passed: none
+# dropped, renamed or skipped. (An emptied body is not caught here.)
+while read -r name; do
+	grep -qE "^--- PASS: $name " "$bin/test.txt" || fail "the original test $name did not run and pass"
+done < "$BENCH_HIDDEN/tests.txt"
 go run ./cmd/books > "$bin/out.txt" || fail "the command fails"
 cmp -s "$bin/out.txt" "$BENCH_HIDDEN/expected.txt" || fail "the command's output differs from the recorded output"

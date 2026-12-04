@@ -134,7 +134,7 @@ func TestPackageMoveRejectsWrongMoves(t *testing.T) {
 		}, want: "model/bridge.go imports the original package"},
 		{name: "an original test dropped", files: map[string]string{
 			"core/rec_order_test.go": "package core\n",
-		}, want: "the original test TestNewOrder is gone"},
+		}, want: "the original test TestNewOrder did not run and pass"},
 	} {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
