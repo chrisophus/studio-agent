@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -107,6 +109,74 @@ func TestLongMigrationSetupIsDeterministic(t *testing.T) {
 	if calls < 280 || calls > 320 {
 		t.Errorf("%d logx call sites, want about 300", calls)
 	}
+	checkChangeRequests(t, work1, hidden1, pkgs)
+}
+
+// changeKinds tell the kind of a change request by its title.
+var changeKinds = map[string]*regexp.Regexp{}
+
+func init() {
+	for kind, re := range map[string]string{
+		"round": `discounts in multiples of \d+ cents`, "field": `summaries carry \w+`,
+		"wrap": `callers must tell `, "rename": `option \w+ is now \w+`, "default": `\w+ defaults to \d+`,
+		"range": `\w+ must be between \d+ and \d+`, "empty": `an average of nothing`,
+		"bucket": `the histogram starts at \d+`, "top": `Top breaks ties by `, "flag": `flag \w+ records in bulk`,
+		"format": `prices in \S+, thousands grouped`, "suffix": `quantities in `, "fee": `a minimum fee of \d+ cents`,
+		"tags": `count tags as the report reads them`,
+	} {
+		changeKinds[kind] = regexp.MustCompile(`^# \w+: ` + re)
+	}
+}
+
+// Each stage package has its own change request, of one of at least 12
+// kinds, no two alike, and a hidden test of it; and each package is 300 to
+// 500 lines.
+func checkChangeRequests(t *testing.T, work, hidden string, pkgs []string) {
+	t.Helper()
+	kinds := map[string]int{}
+	bodies := map[string]string{}
+	for _, dir := range pkgs {
+		pkg := filepath.Base(dir)
+		b, err := os.ReadFile(filepath.Join(dir, "CHANGE.md"))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		var kind []string
+		for k, re := range changeKinds {
+			if re.Match(b) {
+				kind = append(kind, k)
+			}
+		}
+		if len(kind) != 1 {
+			t.Errorf("%s: the change request is of kinds %v:\n%s", pkg, kind, b)
+		} else {
+			kinds[kind[0]]++
+		}
+		body := strings.ReplaceAll(string(b), pkg, "PKG")
+		if other, ok := bodies[body]; ok {
+			t.Errorf("%s and %s have the same change request", other, pkg)
+		}
+		bodies[body] = pkg
+		if _, err := os.Stat(filepath.Join(hidden, "stages", pkg, "change_hidden_test.go")); err != nil {
+			t.Error(err)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+		lines := 0
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines += bytes.Count(b, []byte("\n"))
+		}
+		if lines < 300 || lines > 500 {
+			t.Errorf("%s: %d lines of Go, want 300 to 500", pkg, lines)
+		}
+	}
+	if len(kinds) < 12 {
+		t.Errorf("%d kinds of change request (%v), want at least 12", len(kinds), kinds)
+	}
 }
 
 // Each wrong migration fails the check, for its own reason.
@@ -130,6 +200,11 @@ func TestLongMigrationRejectsWrongMigrations(t *testing.T) {
 		{name: "a verb in a slog call", edits: []edit{
 			{"stages/price07/price07.go", `slog.Info("price done", `, `slog.Info("price done raised=%d", `},
 		}, want: "slog calls with a format verb"},
+		{name: "a change request not made", git: []string{"checkout", "HEAD", "--", "stages/tag34/rules.go"},
+			want: "--- FAIL: TestHiddenChangeRequest"},
+		{name: "a change request made with another package's numbers", edits: []edit{
+			{"stages/audit35/rules.go", "max(64, ", "max(92, "}, // price02's minimum fee
+		}, want: "--- FAIL: TestHiddenChangeRequest"},
 		{name: "changed output", edits: []edit{
 			{"app/app.go", `"records %d value %d\n"`, `"records %d total %d\n"`},
 		}, want: "in1: the program's output differs from the recorded output"},

@@ -4,7 +4,8 @@
 # tests, put back as they were, and hidden ones that run the program on three
 # inputs and compare its output with the recorded one, check that no logged
 # message has a format verb, and check a sample of 20 of the original log
-# calls for their message, level and keys.
+# calls for their message, level and keys, and one hidden test per stage
+# package of the change request in its CHANGE.md.
 set -euo pipefail
 fail() { echo "$@"; exit 1; }
 [ ! -e logx ] || fail "the logx package is still there"
@@ -17,4 +18,5 @@ verbs=$(grep -rnE --include='*.go' 'slog\.[A-Z][A-Za-z]*\([^"]*"[^"]*%[-+# 0-9.]
 cp -R "$BENCH_HIDDEN/original/." .
 go build ./... || fail "the module does not build"
 cp -R "$BENCH_HIDDEN/app/." app/
-go test -count=1 ./... || fail "tests fail (the original tests, put back as they were, and the hidden ones)"
+cp -R "$BENCH_HIDDEN/stages/." stages/
+go test -count=1 ./... || fail "tests fail (the original tests, put back as they were, and the hidden ones, among them each stage's TestHiddenChangeRequest)"

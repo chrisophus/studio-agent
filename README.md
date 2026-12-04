@@ -375,16 +375,25 @@ own tests).
 One more task, `long-migration`, measures context handling over a long run:
 how large the context grows, whether the agent prunes its transcript, and
 what that costs. Its `setup.sh` generates, from templates in the task's
-`gen/` directory, a module of 40 stage packages that log through a
-home-made printf-style `logx`, about 300 call sites in several shapes (direct,
-through a stored function value, in closures, with a wrapped error last,
-with a format built by concatenation). The task is to move every call to
+`gen/` directory, a module of 40 stage packages of 300 to 500 lines each
+(about 150k tokens to read them all). Each package has its own change
+request in a `CHANGE.md`, drawn from the seed out of 14 kinds (a new field
+carried through a summary, a changed rounding rule, an error that must wrap
+a new sentinel, a renamed option that still accepts its old name, an empty
+input or a histogram's ends to handle, a tie-break, a new default, a range
+check, a currency format, a quantity unit, a minimum fee, tag aliases), with
+names, numbers and conditions that differ in every package, so that no one
+rewrite does them all. The packages also log through a home-made
+printf-style `logx`, about 300 call sites in several shapes (direct, through
+a stored function value, in closures, with a wrapped error last, with a
+format built by concatenation), and the task is also to move every call to
 `log/slog` with the format's keys as key and value pairs, delete `logx` and
 leave the program's output and tests as they are; a capable agent needs
 roughly 60 to 120 turns. The check wants `logx` gone, no format verb in a
-slog message, the original tests passing, and hidden tests that compare the
-program's output on three inputs with the recorded one and look for 20 of
-the original calls among the logged records. It costs several dollars a run
+slog message, the original tests passing, a hidden test per package that
+checks its change request, and hidden tests that compare the program's
+output on three inputs with the recorded one and look for 20 of the original
+calls among the logged records. It costs several dollars a run
 on the strong tier, so it is not in the default task list: `-tasks` must name
 it, or be `all`. A task opts out of the default list, or sets its own
 timeout, with a `task.json` beside its scripts:
@@ -422,10 +431,14 @@ its check except `cannot-do`. `go test ./bench` runs that, and checks that a
 correct change (`bench/testdata/solve/`) passes each task's check and that a
 plausible wrong change (`bench/testdata/wrong/`) fails the longer tasks' checks.
 For `long-migration` the correct change is made by a small program in
-`bench/testdata/solve/long-migration/` that rewrites every call, and the tests
-also check that two setups give identical trees and that three more wrong
-migrations fail (`logx` left for one package, a format verb left in a
-message, the program's output changed).
+`bench/testdata/solve/long-migration/` that makes each package's change
+request from what its `CHANGE.md` says and rewrites every call, and the
+tests also check that two setups give identical trees, that every package
+has a request of its own of one of at least 12 kinds and is 300 to 500
+lines, and that five more wrong changes fail (`logx` left for one package, a
+format verb left in a message or in a slog call, one package's request not
+made, one made with another package's numbers, the program's output
+changed).
 
 ### The finish checks
 

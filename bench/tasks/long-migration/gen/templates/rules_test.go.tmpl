@@ -1,0 +1,115 @@
+package {{.Pkg}}
+
+import (
+	"strings"
+	"testing"
+
+	"example.com/pipeline/rec"
+)
+
+func TestDiscount(t *testing.T) {
+	for _, c := range []struct{ price, want int }{
+		{10000, discountPercent * 100},
+		{0, 0},
+		{-300, 0},
+	} {
+		if got := Discount(c.price); got != c.want {
+			t.Errorf("Discount(%d) = %d, want %d", c.price, got, c.want)
+		}
+	}
+}
+
+func TestFee(t *testing.T) {
+	if got, want := Fee(1000000), feeBasisPoints*100; got != want {
+		t.Errorf("Fee(1000000) = %d, want %d", got, want)
+	}
+}
+
+func TestFormatPrice(t *testing.T) {
+	for cents, want := range map[int]string{5: "0.05", 1234: "12.34", 90: "0.90"} {
+		if got := FormatPrice(cents); !strings.Contains(got, want) {
+			t.Errorf("FormatPrice(%d) = %q, want it to show %s", cents, got, want)
+		}
+	}
+}
+
+func TestParseQty(t *testing.T) {
+	if n, err := ParseQty(" 7 "); err != nil || n != 7 {
+		t.Errorf("ParseQty(\" 7 \") = %d, %v", n, err)
+	}
+	for _, s := range []string{"", "x", "-1", "1.5"} {
+		if _, err := ParseQty(s); err == nil {
+			t.Errorf("ParseQty(%q) has no error", s)
+		}
+	}
+}
+
+func TestValidate(t *testing.T) {
+	good := rec.Record{ID: 1, Name: "a", Qty: 1, Price: 100}
+	if err := Validate(good); err != nil {
+		t.Errorf("Validate(%v): %v", good, err)
+	}
+	for _, r := range []rec.Record{
+		{ID: 2, Name: "a", Qty: 0, Price: 100},
+		{ID: 3, Name: "a", Qty: maxQty + 1, Price: 100},
+		{ID: 4, Name: strings.Repeat("n", maxNameLen+1), Qty: 1, Price: 100},
+		{ID: 5, Name: "a", Qty: 1, Price: -1},
+	} {
+		if err := Validate(r); err == nil {
+			t.Errorf("Validate(%v) has no error", r)
+		}
+	}
+}
+
+func TestFlag(t *testing.T) {
+	if !Flag(rec.Record{ID: 1, Qty: 1, Price: flagPrice + 1}) {
+		t.Error("a record above flagPrice is not flagged")
+	}
+	if Flag(rec.Record{ID: 2, Qty: 1, Price: 0}) {
+		t.Error("a free record is flagged")
+	}
+}
+
+func TestAverage(t *testing.T) {
+	rs := []rec.Record{
+		{ID: 1, Qty: 2},
+		{ID: 2, Qty: 5},
+	}
+	if got := Average(rs); got != 3 {
+		t.Errorf("Average = %d, want 3", got)
+	}
+}
+
+func TestBucketGrows(t *testing.T) {
+	if got := Bucket(0); got != 0 {
+		t.Errorf("Bucket(0) = %d", got)
+	}
+	for q := 0; q < 100; q++ {
+		if Bucket(q) > Bucket(q+1) {
+			t.Errorf("Bucket(%d) = %d, above Bucket(%d) = %d", q, Bucket(q), q+1, Bucket(q+1))
+		}
+	}
+}
+
+func TestTop(t *testing.T) {
+	rs := []rec.Record{
+		{ID: 1, Qty: 3},
+		{ID: 2, Qty: 9},
+		{ID: 3, Qty: 5},
+	}
+	got := Top(rs, 2)
+	if len(got) != 2 || got[0].ID != 2 || got[1].ID != 3 {
+		t.Errorf("Top(rs, 2) = %v", got)
+	}
+}
+
+func TestCountTags(t *testing.T) {
+	rs := []rec.Record{
+		{ID: 1, Tags: []string{"promo", "clearance"}},
+		{ID: 2, Tags: []string{"promo"}},
+	}
+	got := CountTags(rs)
+	if len(got) != 2 || got["promo"] != 2 || got["clearance"] != 1 {
+		t.Errorf("CountTags = %v", got)
+	}
+}
