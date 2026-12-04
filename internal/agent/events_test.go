@@ -185,3 +185,26 @@ func TestEventLogWriteErrorNeverFailsAPrompt(t *testing.T) {
 		t.Errorf("want the error reported once, got: %q", buf[:n])
 	}
 }
+
+func TestEditUnsettledWhenTheNextCallFails(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"seq 1 300"}},
+		fakellm.Step{Commands: []string{dropResults}},
+		fakellm.Step{Status: 502, Body: "bad gateway"},
+	)
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err == nil {
+		t.Fatal("want the 502")
+	}
+	events := readEvents(t, s)
+	want := "prompt start, model, command, model, command, model, edit unsettled, prompt end"
+	if got := types(events); got != want {
+		t.Fatalf("events: %s, want %s", got, want)
+	}
+	if e := events[6]; e.ContextAfter != 0 || e.PriceCacheRead != 0 || e.ContextBefore == 0 {
+		t.Errorf("unsettled edit: %+v", e)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "watch.json")); err == nil {
+		t.Error("an unsettled edit is not watched for rereads")
+	}
+}

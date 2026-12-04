@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -396,5 +399,30 @@ func TestInitializeSaysNoPermissionRequests(t *testing.T) {
 	}
 	if got := string(resp.Meta["modified"]); got != fmt.Sprint(v.Modified) {
 		t.Errorf("_meta.modified = %s", got)
+	}
+}
+
+func TestLabelsFromNewSessionMetaSurviveAFork(t *testing.T) {
+	f := fakellm.New(t)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"ticket": json.RawMessage(`"T-5"`), "requester": json.RawMessage(`"ann"`), "project": json.RawMessage(`3`), "extra": json.RawMessage(`"no"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []acp.SessionId{sess.SessionId, fork.SessionId} {
+		data, err := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(id), "meta.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m agent.Meta
+		if err := json.Unmarshal(data, &m); err != nil || len(m.Labels) != 2 || m.Labels["ticket"] != "T-5" || m.Labels["requester"] != "ann" {
+			t.Errorf("labels of %s: %v, %v", id, m.Labels, err)
+		}
 	}
 }

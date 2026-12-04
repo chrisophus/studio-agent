@@ -121,7 +121,8 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 	}
 	var tier string
 	_ = json.Unmarshal(p.Meta["tier"], &tier)
-	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system})
+	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system,
+		Labels: agent.LabelsFromMeta(p.Meta)})
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}

@@ -20,7 +20,13 @@ type Step struct {
 	// Status, when set, is returned instead of a reply.
 	Status int
 	Body   string
+	// Usage, when set, is the token counts the reply reports instead of
+	// the fixed defaults (10 uncached, 100 read, 5 written, 20 out).
+	Usage *Usage
 }
+
+// Usage is the tokens a scripted reply reports.
+type Usage struct{ In, CacheRead, CacheWrite, Out int }
 
 // Model is an Anthropic Messages API that replies from a script and
 // records every request it was sent.
@@ -92,8 +98,12 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(w, "event: x\ndata: %s\n\n", b)
 	}
+	u := Usage{In: 10, CacheRead: 100, CacheWrite: 5, Out: 20}
+	if st.Usage != nil {
+		u = *st.Usage
+	}
 	ev(map[string]any{"type": "message_start", "message": map[string]any{"usage": map[string]any{
-		"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5, "output_tokens": 1}}})
+		"input_tokens": u.In, "cache_read_input_tokens": u.CacheRead, "cache_creation_input_tokens": u.CacheWrite, "output_tokens": 1}}})
 	idx := 0
 	if st.Thinking != "" {
 		ev(map[string]any{"type": "content_block_start", "index": idx, "content_block": map[string]any{"type": "thinking", "thinking": "", "signature": ""}})
@@ -124,7 +134,7 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	if len(st.Commands) > 0 {
 		stop = "tool_use"
 	}
-	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": 20}})
+	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": u.Out}})
 	ev(map[string]any{"type": "message_stop"})
 }
 

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,9 @@ type Meta struct {
 	Setup *Setup `json:"setup,omitempty"`
 	// TierChoice is how an "auto" session picked its tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
+	// Labels say what the session was for (see LabelKeys), so it can be
+	// joined with how its ticket ended.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -128,6 +132,8 @@ type Options struct {
 	// NoHelpers leaves the other models out of the system prompt (a
 	// sub-agent does not start sub-agents of its own).
 	NoHelpers bool
+	// Labels are copied into meta.json; see ParseLabels and LabelsFromMeta.
+	Labels map[string]string
 }
 
 // New starts a session in cwd.
@@ -141,7 +147,7 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
-	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC()}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	if o.Tier == config.Auto {
 		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
@@ -165,13 +171,14 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages}
 	s.Meta.ID = id
+	s.Meta.Labels = maps.Clone(src.Meta.Labels)
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
 	}
 	// The fork starts with what the original has spent on helpers, so its
 	// cost stays the cost of the whole conversation, and with its event log,
 	// so its numbers add up to that cost.
-	for _, name := range []string{"ledger.jsonl", EventsFile} {
+	for _, name := range []string{"ledger.jsonl", EventsFile, watchFile} {
 		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
 			if err := os.WriteFile(filepath.Join(s.Dir, name), data, 0o600); err != nil {
 				return nil, err
@@ -330,6 +337,7 @@ func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, 
 		return nil, stat, nil // only whitespace changed
 	}
 	stat.messagesAfter, stat.firstChanged = len(edited), firstDiff
+	stat.diff = diffMessages(before, edited)
 	return edited, stat, nil
 }
 
@@ -568,6 +576,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	var fallback []json.RawMessage
 	// edit describes the edit fallback undoes, for the event log.
 	var edit editStat
+	// editCommands are the commands behind the results the edit removed;
+	// they are watched once the edit is adopted.
+	var editCommands []string
 	strippedAll := false
 	for {
 		call := &modelCall{start: time.Now()}
@@ -580,10 +591,16 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// The request after an edit settles it: refused when the API
 			// answers 400, adopted otherwise.
 			var apiErr *llm.APIError
-			if errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil {
-				s.editEvent("refused", edit)
-			} else {
-				s.editEvent("adopted", edit)
+			switch {
+			case err == nil:
+				s.editEvent("adopted", edit, reply)
+				s.watchEdit(editCommands)
+			case errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil:
+				s.editEvent("refused", edit, nil)
+			default:
+				// A network error, a server error or a cancel says nothing
+				// of the edit: it stays in the transcript, unmeasured.
+				s.editEvent("unsettled", edit, nil)
 			}
 		}
 		if err != nil {
@@ -649,6 +666,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		t0 := time.Now()
 		outputs, exits := s.runCalls(ctx, reply.Calls, ev)
 		commandTime += time.Since(t0)
+		s.noteRereads(reply.Calls, exits)
 		for i, call := range reply.Calls {
 			if exits[i] != nil {
 				cmds = append(cmds, Ran{call.Command, *exits[i]})
@@ -661,10 +679,18 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		edited, stat, editErr := s.readEdit(before)
 		if editErr != nil {
 			note = "[harness] " + editErr.Error() + ".\n"
-			s.editEvent("unusable", stat)
+			s.editEvent("unusable", stat, nil)
 		}
 		if edited != nil {
 			edit = stat
+			edit.contextBefore = s.Meta.Context
+			editCommands = editCommands[:0:0]
+			cmds := s.commandsOf(before)
+			for _, id := range stat.diff.resultIDs {
+				if c, ok := cmds[id]; ok {
+					editCommands = append(editCommands, c)
+				}
+			}
 			// Keep the unedited conversation in case the API refuses this one.
 			fallback = append(append([]json.RawMessage(nil), s.messages...),
 				s.client.ToolResults(reply.Calls, outputs, "")...)
@@ -674,7 +700,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.messages = s.client.StripThinking(withReply, stat.firstChanged)
 		}
 		footer := s.footer()
-		s.messages = append(s.messages, s.client.ToolResults(reply.Calls, outputs, note+footer)...)
+		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
+		if edited != nil {
+			edit.resultsTokens = estimateTokens(before, reply.Message, s.Meta.Context, results)
+		}
+		s.messages = append(s.messages, results...)
 		if err := s.save(); err != nil {
 			return Result{}, err
 		}
