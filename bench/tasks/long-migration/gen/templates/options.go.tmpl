@@ -1,0 +1,88 @@
+package {{.Pkg}}
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"example.com/pipeline/rec"
+)
+
+// Options tune the stage's tools. They are written as key=value pairs
+// separated by commas, such as "{{.R.K1}}=8,mode=loose".
+type Options struct {
+	{{.R.F1}} int // {{.R.Doc1}}
+	Mode string // "strict" or "loose"
+	{{.R.F3}} int // {{.R.Doc3}}
+}
+
+// defaults are the options for keys left out.
+var defaults = Options{ {{- .R.F1}}: {{.R.D1}}, Mode: "strict", {{.R.F3}}: {{.R.D3 -}} }
+
+// ParseOptions reads options. Keys left out keep their defaults, and a key
+// given twice keeps its last value.
+func ParseOptions(s string) (Options, error) {
+	o := defaults
+	if s == "" {
+		return o, nil
+	}
+	for _, kv := range strings.Split(s, ",") {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			return Options{}, fmt.Errorf("option %q: want key=value", kv)
+		}
+		switch k {
+		case "{{.R.K1}}":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return Options{}, fmt.Errorf("option {{.R.K1}}: %w", err)
+			}
+			o.{{.R.F1}} = n
+		case "mode":
+			if v != "strict" && v != "loose" {
+				return Options{}, fmt.Errorf("option mode: %q is not strict or loose", v)
+			}
+			o.Mode = v
+		case "{{.R.K3}}":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return Options{}, fmt.Errorf("option {{.R.K3}}: %w", err)
+			}
+			o.{{.R.F3}} = n
+		default:
+			return Options{}, fmt.Errorf("unknown option %q", k)
+		}
+	}
+	return o, nil
+}
+
+// String writes the options in the form ParseOptions reads.
+func (o Options) String() string {
+	return fmt.Sprintf("{{.R.K1}}=%d,mode=%s,{{.R.K3}}=%d", o.{{.R.F1}}, o.Mode, o.{{.R.F3}})
+}
+
+// Summary counts what one of the stage's tools saw.
+type Summary struct {
+	Records int // records seen
+	Units   int // their quantities added up
+}
+
+// Summarize counts the records and their units.
+func Summarize(rs []rec.Record) Summary {
+	var s Summary
+	for _, r := range rs {
+		s.Records++
+		s.Units += r.Qty
+	}
+	return s
+}
+
+// Merge is the summary of what two summaries counted.
+func Merge(a, b Summary) Summary {
+	return Summary{Records: a.Records + b.Records, Units: a.Units + b.Units}
+}
+
+// String writes the summary as key=value pairs.
+func (s Summary) String() string {
+	return fmt.Sprintf("records=%d units=%d", s.Records, s.Units)
+}

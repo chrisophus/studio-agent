@@ -1,7 +1,9 @@
 // Command gen writes the starting repository of the long-migration
-// benchmark task from the templates beside it, and the hidden test and
-// inputs its check copies into the repository's app directory. The same
-// flags always give the same files.
+// benchmark task from the templates beside it, with each stage package's
+// change request (CHANGE.md), and the hidden tests its check
+// copies into the repository: the app's test and inputs (app/) and each
+// stage's test of its change request (stages/). The same flags always give
+// the same files.
 //
 //	go run . -out repo -hidden dir
 package main
@@ -34,6 +36,8 @@ type Stage struct {
 	Percent, Ceiling, Shift, Width, Least int
 	High                                  int
 	Tag, Drop, Key                        string
+	R                                     Rules  // the helpers' constants
+	C                                     Change // the change request
 }
 
 // Site is one log call of the generated code, as the hidden test expects
@@ -73,7 +77,7 @@ func stages() []Stage {
 
 func main() {
 	out := flag.String("out", "", "the directory the repository is written to")
-	hidden := flag.String("hidden", "", "the directory the hidden test and inputs are written to")
+	hidden := flag.String("hidden", "", "the directory the hidden tests and inputs are written to")
 	flag.Parse()
 	if *out == "" || *hidden == "" {
 		fmt.Fprintln(os.Stderr, "usage: gen -out dir -hidden dir")
@@ -104,6 +108,9 @@ func generate(out, hidden string) error {
 		return write(filepath.Join(dir, path), src)
 	}
 	all := stages()
+	if err := drawChanges(all); err != nil {
+		return err
+	}
 	files := []struct{ path, tmpl string }{
 		{"go.mod", "go.mod"},
 		{"logx/logx.go", "logx.go"},
@@ -116,7 +123,21 @@ func generate(out, hidden string) error {
 	for _, s := range all {
 		dir := "stages/" + s.Pkg + "/"
 		files = append(files, struct{ path, tmpl string }{dir + s.Pkg + ".go", s.Kind + ".go"},
-			struct{ path, tmpl string }{dir + s.Pkg + "_test.go", s.Kind + "_test.go"})
+			struct{ path, tmpl string }{dir + s.Pkg + "_test.go", s.Kind + "_test.go"},
+			struct{ path, tmpl string }{dir + "rules.go", "rules.go"},
+			struct{ path, tmpl string }{dir + "rules_test.go", "rules_test.go"},
+			struct{ path, tmpl string }{dir + "options.go", "options.go"},
+			struct{ path, tmpl string }{dir + "options_test.go", "options_test.go"})
+		if err := write(filepath.Join(out, dir, "CHANGE.md"), []byte(changeMD(&s))); err != nil {
+			return err
+		}
+		src, err := format.Source([]byte(hiddenTest(&s)))
+		if err != nil {
+			return fmt.Errorf("%s hidden test: %w", s.Pkg, err)
+		}
+		if err := write(filepath.Join(hidden, dir, "change_hidden_test.go"), src); err != nil {
+			return err
+		}
 	}
 	data := map[string]any{"Stages": all}
 	var sites []Site
@@ -143,7 +164,7 @@ func generate(out, hidden string) error {
 		return err
 	}
 	for i := 1; i <= 3; i++ {
-		if err := write(filepath.Join(hidden, "testdata", "hidden", fmt.Sprintf("in%d.csv", i)), input(uint64(i+1), 60)); err != nil {
+		if err := write(filepath.Join(hidden, "app", "testdata", "hidden", fmt.Sprintf("in%d.csv", i)), input(uint64(i+1), 60)); err != nil {
 			return err
 		}
 	}
@@ -152,7 +173,7 @@ func generate(out, hidden string) error {
 	for i := 0; i < 20; i++ {
 		sample = append(sample, sites[i*len(sites)/20])
 	}
-	return render(hidden, "longmigration_hidden_test.go", "hidden_test.go", map[string]any{"Sample": sample})
+	return render(filepath.Join(hidden, "app"), "longmigration_hidden_test.go", "hidden_test.go", map[string]any{"Sample": sample})
 }
 
 func indexOf(all []Stage, pkg string) int {

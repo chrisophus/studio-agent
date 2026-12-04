@@ -1,5 +1,6 @@
-// Command solve migrates the long-migration task's repository from logx to
-// log/slog: every call to a logx function, directly or through a variable,
+// Command solve makes the long-migration task's change: first each stage
+// package's change request, read from its CHANGE.md (change.go), then the
+// migration from logx to log/slog: every call to a logx function, directly or through a variable,
 // becomes the slog call with the format's keys as key and value pairs, the
 // command sets a debug-level handler on standard error, and logx goes.
 //
@@ -34,6 +35,9 @@ func main() {
 }
 
 func migrate(root string) error {
+	if err := changeAll(root); err != nil {
+		return err
+	}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

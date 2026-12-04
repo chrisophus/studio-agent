@@ -1,0 +1,133 @@
+package {{.Pkg}}
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"example.com/pipeline/rec"
+)
+
+// This file holds the stage's helpers for the tools built on the pipeline:
+// the till, which prices and discounts what it sells; the stock report, which
+// counts quantities into buckets and lists the largest; and the review queue,
+// which picks the records someone should look at. Apply does not use them,
+// so the pipeline's output does not depend on them, and each tool calls the
+// helpers of the stages it reports on.
+
+// discountPercent is the share of a price that Discount takes off.
+const discountPercent = {{.R.Pct}}
+
+// Discount is the part of a price in cents that this stage takes off,
+// rounded down to the cent. Prices of 0 or less get no discount. The till
+// subtracts it from the price before it adds the fee.
+func Discount(price int) int {
+	if price <= 0 {
+		return 0
+	}
+	return price * discountPercent / 100
+}
+
+// feeBasisPoints is what Fee charges, in hundredths of a percent.
+const feeBasisPoints = {{.R.Bp}}
+
+// Fee is what the stage charges on a price in cents, rounded down to the
+// cent. The till adds it to the discounted price and shows it on its own
+// line of the receipt.
+func Fee(price int) int {
+	return price * feeBasisPoints / 10000
+}
+
+// FormatPrice writes a price in cents as units and cents, such as 1234.05.
+func FormatPrice(cents int) string {
+	return fmt.Sprintf("%d.%02d", cents/100, cents%100)
+}
+
+// ParseQty reads a quantity written as a whole number of items, as the
+// suppliers' delivery notes give it. Spaces around the number are allowed.
+func ParseQty(s string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return 0, fmt.Errorf("quantity %q: %w", s, err)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("quantity %q is negative", s)
+	}
+	return n, nil
+}
+
+const (
+	maxQty     = {{.R.MaxQty}}
+	maxNameLen = {{.R.MaxName}}
+)
+
+// Validate reports why a record cannot go to the stage's tools, or nil.
+// The checks run in order and the first that fails gives the error, so a
+// record with several faults is reported for the first of them.
+func Validate(r rec.Record) error {
+	if r.Qty < 1 || r.Qty > maxQty {
+		return fmt.Errorf("record %d: quantity %d out of range 1..%d", r.ID, r.Qty, maxQty)
+	}
+	if len(r.Name) > maxNameLen {
+		return fmt.Errorf("record %d: name longer than %d", r.ID, maxNameLen)
+	}
+	if r.Price < 0 {
+		return fmt.Errorf("record %d: negative price %d", r.ID, r.Price)
+	}
+	return nil
+}
+
+// flagPrice is the price in cents above which Flag picks a record.
+const flagPrice = {{.R.FlagPrice}}
+
+// Flag reports whether a record goes to the review queue: it costs more
+// than flagPrice.
+func Flag(r rec.Record) bool {
+	return r.Price > flagPrice
+}
+
+// Average is the mean quantity of the records, rounded down. The stock
+// report prints it under the histogram.
+func Average(rs []rec.Record) int {
+	total := 0
+	for _, r := range rs {
+		total += r.Qty
+	}
+	return total / len(rs)
+}
+
+const (
+	bucketWidth = {{.R.Width}}
+	buckets     = {{.R.Buckets}}
+)
+
+// Bucket is the stock report's histogram bucket for a quantity: 0 for
+// quantities 0 to bucketWidth-1, 1 for the next bucketWidth, and so on.
+func Bucket(qty int) int {
+	return qty / bucketWidth
+}
+
+// Top is the n records with the largest quantity, largest first. The
+// stock report lists them as the stage's biggest lines. It does not change
+// rs.
+func Top(rs []rec.Record, n int) []rec.Record {
+	out := append([]rec.Record(nil), rs...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Qty > out[j].Qty })
+	if len(out) > n {
+		out = out[:n]
+	}
+	return out
+}
+
+// CountTags counts the records that carry each tag, for the stock report's
+// table of tags.
+func CountTags(rs []rec.Record) map[string]int {
+	counts := map[string]int{}
+	for _, r := range rs {
+		for _, t := range r.Tags {
+			counts[t]++
+		}
+	}
+	return counts
+}
