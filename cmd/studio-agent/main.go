@@ -154,6 +154,9 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *resume != "" && len(labelArgs) > 0 {
+		return fmt.Errorf("-label cannot be used with -resume: a session keeps the labels it was created with")
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
