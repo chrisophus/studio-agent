@@ -177,7 +177,12 @@ A check without a threshold uses 0.7.
 arrives: the decision model is asked whether the task is small, fully
 specified and low risk. At or above `auto_threshold` (default 0.8) the medium
 tier runs the loop, otherwise the strong one, which is also the choice when
-the decision model fails. Without a decision model, `auto` is the main tier.
+the decision model fails. Without a decision model, `auto` is the main tier (the strong tier when
+the main tier is itself `auto`), and the event log says why.
+Setting `"main": "auto"` in the config file makes this the default for every
+session that names no tier: `run` without `-tier`, and ACP clients that send no
+`_meta.tier` (Toad, Zed). A tier the driver names still wins. `ask` and `sub`
+keep their own defaults (cheap, medium) and are not affected.
 The choice is fixed for the session and saved in `meta.json` (`tier` and
 `tier_choice`). The system prompt is written at that moment, for the chosen
 tier, and never changes after the first request.

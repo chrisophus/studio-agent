@@ -138,8 +138,15 @@ type Options struct {
 
 // New starts a session in cwd.
 func New(cfg *config.Config, o Options) (*Session, error) {
-	if o.Tier == "" || (o.Tier == config.Auto && cfg.Decision == nil) {
+	noDecision := false
+	if o.Tier == "" {
 		o.Tier = cfg.Main
+	}
+	if o.Tier == config.Auto && cfg.Decision == nil {
+		o.Tier, noDecision = cfg.Main, true
+		if o.Tier == config.Auto {
+			o.Tier = config.Strong
+		}
 	}
 	cwd, err := filepath.Abs(o.Cwd)
 	if err != nil {
@@ -156,6 +163,9 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
+	}
+	if noDecision {
+		s.event("tier", map[string]any{"tier": o.Tier, "reason": "tier auto but no decision model is configured"})
 	}
 	return s, s.save()
 }

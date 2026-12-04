@@ -4,6 +4,7 @@
 package acpserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,7 +35,11 @@ type server struct {
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
 	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}}
-	s.conn = acp.NewAgentSideConnection(s, out, in)
+	// On end of input the replies to requests already read are still written.
+	p := newPending()
+	ready := make(chan struct{})
+	s.conn = acp.NewAgentSideConnection(s, answerWriter{out, p}, &drainReader{r: bufio.NewReader(in), p: p, done: ctx.Done(), ready: ready})
+	close(ready)
 	select {
 	case <-s.conn.Done():
 	case <-ctx.Done():
