@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -45,7 +46,8 @@ func bashArgs(command, first string) []string {
 	return []string{"-lc", pathFirst, "bash", first, command}
 }
 
-// runBash runs command with bash -lc in cwd, with first (when not empty) first
+// runBash runs command with bash -lc in cwd, behind prefix (bwrap and its
+// arguments) when that is not empty, with first (when not empty) first
 // on PATH after the login profile, and returns what the model reads: combined
 // stdout and stderr, then the exit code.
 //
@@ -53,7 +55,7 @@ func bashArgs(command, first string) []string {
 // capped as the final output is and without the status line, at most once per
 // progressEvery and only when the output has grown. It is not called after
 // runBash has returned.
-func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env []string, logPath string, progress func(string)) (text string, exit int, run bashRun) {
+func runBash(ctx context.Context, command, cwd, first string, prefix []string, timeoutS int, env []string, logPath string, progress func(string)) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
 		timeoutS = 1
 	}
@@ -71,7 +73,9 @@ func runBash(ctx context.Context, command, cwd, first string, timeoutS int, env 
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "bash", bashArgs(command, first)...)
+	argv := append(slices.Clone(prefix), "bash")
+	argv = append(argv, bashArgs(command, first)...)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdout = log

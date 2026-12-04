@@ -1,0 +1,287 @@
+package agent
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// Sandbox says how the model's commands are boxed with bubblewrap. Only
+// commands are boxed: the agent process stays outside, with its keys and its
+// network.
+type Sandbox struct {
+	// RW are directories commands may write, besides the session's working
+	// directory, the git common directory and the agent's state directory.
+	RW []string
+	// RO are directories bound read-only on top of everything else.
+	RO []string
+}
+
+var (
+	sandboxMu sync.Mutex
+	sandbox   *Sandbox
+)
+
+// bwrapProbe is run once per process to learn whether bwrap can make a
+// sandbox here (it cannot where user namespaces are off).
+var bwrapProbe = sync.OnceValue(func() error {
+	path, err := exec.LookPath("bwrap")
+	if err != nil {
+		return fmt.Errorf("bwrap was not found on PATH: %w", err)
+	}
+	args := append(baseArgs(), "--", "true")
+	if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("bwrap cannot create a sandbox here: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+})
+
+// EnableSandbox boxes the commands of every session in this process from now
+// on. It fails on a system that is not Linux, when bwrap cannot make a
+// sandbox here, or when a directory named in sb does not exist.
+func EnableSandbox(sb Sandbox) error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("--sandbox needs bubblewrap and works on Linux only, not %s", runtime.GOOS)
+	}
+	if err := bwrapProbe(); err != nil {
+		return err
+	}
+	var clean Sandbox
+	for _, d := range sb.RW {
+		abs, err := existingPath(d, "--sandbox-rw")
+		if err != nil {
+			return err
+		}
+		clean.RW = append(clean.RW, abs)
+	}
+	for _, d := range sb.RO {
+		abs, err := existingPath(d, "--sandbox-ro")
+		if err != nil {
+			return err
+		}
+		clean.RO = append(clean.RO, abs)
+	}
+	sandboxMu.Lock()
+	sandbox = &clean
+	sandboxMu.Unlock()
+	return nil
+}
+
+// DisableSandbox ends EnableSandbox. Tests use it.
+func DisableSandbox() {
+	sandboxMu.Lock()
+	sandbox = nil
+	sandboxMu.Unlock()
+}
+
+func currentSandbox() *Sandbox {
+	sandboxMu.Lock()
+	defer sandboxMu.Unlock()
+	return sandbox
+}
+
+func existingPath(p, flag string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return "", fmt.Errorf("%s %s: %w", flag, p, err)
+	}
+	return abs, nil
+}
+
+// topLevel are directories directly under / that hold the system, which a
+// session must not be rooted in.
+var topLevel = []string{"bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32",
+	"media", "mnt", "opt", "proc", "root", "run", "sbin", "srv", "sys", "tmp", "usr", "var"}
+
+// checkSandboxCwd refuses a working directory that the sandbox would make
+// writable too widely: /, the home directory or any directory above it, or a
+// top-level system directory.
+func checkSandboxCwd(cwd string) error {
+	if currentSandbox() == nil {
+		return nil
+	}
+	dir := cwd
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		dir = real
+	}
+	dir = filepath.Clean(dir)
+	if dir == "/" {
+		return fmt.Errorf("--sandbox: refusing to work in /: the working directory is writable in the sandbox")
+	}
+	if slices.Contains(topLevel, strings.TrimPrefix(dir, "/")) {
+		return fmt.Errorf("--sandbox: refusing to work in %s, a system directory: the working directory is writable in the sandbox", dir)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			home = real
+		}
+		if within(home, dir) {
+			return fmt.Errorf("--sandbox: refusing to work in %s: it is the home directory or holds it, and would be writable in the sandbox", dir)
+		}
+	}
+	return nil
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// baseArgs are the bwrap arguments that need no paths of the session: the
+// system read-only, private /tmp, its own PID namespace, dies with the agent.
+// The network namespace is left shared.
+func baseArgs() []string {
+	return []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+		"--unshare-pid", "--die-with-parent"}
+}
+
+// sandboxPrefix is the command line that starts a boxed command: bwrap and
+// its arguments, to which the command itself is appended. It is nil when
+// commands are not boxed.
+func (s *Session) sandboxPrefix() []string {
+	sb := currentSandbox()
+	if sb == nil {
+		return nil
+	}
+	args := baseArgs()
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			home = real
+		}
+		args = append(args, "--tmpfs", home)
+	}
+	var ro, rw []string
+	// Toolchains under the home directory, read-only, so they still work.
+	if home != "" {
+		ro = append(ro, toolDirs(home, commandPath())...)
+	}
+	cwd := s.Meta.Cwd
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = real
+	}
+	_ = os.MkdirAll(Home(), 0o700)
+	rw = append(rw, cwd)
+	if g := gitCommonDir(cwd); g != "" {
+		rw = append(rw, g)
+	}
+	rw = append(rw, evalOr(Home()))
+	if s.socket != "" {
+		rw = append(rw, filepath.Dir(s.socket))
+	}
+	rw = append(rw, sb.RW...)
+	for _, d := range ro {
+		args = append(args, "--ro-bind", d, d)
+	}
+	for _, d := range rw {
+		args = append(args, "--bind", d, d)
+	}
+	for _, d := range sb.RO {
+		args = append(args, "--ro-bind", d, d)
+	}
+	return append([]string{"bwrap"}, append(args, "--")...)
+}
+
+func evalOr(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return p
+}
+
+// gitCommonDir is the git common directory of dir when dir is in a git
+// worktree and that directory lies outside dir, or "".
+func gitCommonDir(dir string) string {
+	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	g := strings.TrimSpace(string(out))
+	if g == "" {
+		return ""
+	}
+	if !filepath.IsAbs(g) {
+		g = filepath.Join(dir, g)
+	}
+	g = evalOr(g)
+	if within(g, dir) {
+		return ""
+	}
+	return g
+}
+
+// sandboxTools are the commands whose directories under home are bound back,
+// besides the tools the prompt names and the agent's own directory.
+var sandboxTools = []string{"go", "gofmt", "node", "npm", "npx"}
+
+// toolDirs are the directories under home that hold Go, Node, the tools the
+// system prompt names and the agent's own binary, found from path with links
+// resolved: the directory on path, the directory of the resolved file and,
+// when that is a bin directory, its parent (a toolchain's root).
+func toolDirs(home, path string) []string {
+	names := slices.Clone(sandboxTools)
+	for _, t := range knownTools {
+		names = append(names, t.name)
+	}
+	var dirs []string
+	add := func(d string) {
+		d = evalOr(d)
+		if d != home && within(d, home) && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if d := agentDir(); d != "" {
+		add(d)
+	}
+	for _, name := range names {
+		for _, dir := range filepath.SplitList(path) {
+			if dir == "" {
+				continue
+			}
+			p := filepath.Join(dir, name)
+			fi, err := os.Stat(p)
+			if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+				continue
+			}
+			add(dir)
+			if real, err := filepath.EvalSymlinks(p); err == nil {
+				d := filepath.Dir(real)
+				add(d)
+				// Not when that is a directory like ~/.local, which holds
+				// more than the tool.
+				if up := filepath.Dir(d); filepath.Base(d) == "bin" && filepath.Dir(up) != home {
+					add(up)
+				}
+			}
+			break
+		}
+	}
+	// A directory inside another one that is bound already needs no mount.
+	var out []string
+	for _, d := range dirs {
+		nested := false
+		for _, o := range dirs {
+			if o != d && within(d, o) {
+				nested = true
+			}
+		}
+		if !nested {
+			out = append(out, d)
+		}
+	}
+	return out
+}

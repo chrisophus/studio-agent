@@ -230,6 +230,7 @@ studio-agent stats -curve <session dir>       # context size of each model call
 studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
+studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
 ```
 
 `acp` speaks [ACP](https://agentclientprotocol.com) version 1: `initialize`,
@@ -588,6 +589,54 @@ change of question wording can be compared with the run before. With `-fake`
 the questions go to the fake decision model in `internal/fakellm`, which
 answers each case from `-fake-p`, a JSON file of case name to check name to
 probability (every other answer is 0); `go test ./bench/checks` runs that.
+
+## Using it outside the studio
+
+Outside the studio the agent runs as you, with a full shell. `--sandbox`, on
+`acp` and `run`, starts each command the model runs inside
+[bubblewrap](https://github.com/containers/bubblewrap) (Linux only; elsewhere
+the flag fails with a message):
+
+```sh
+toad acp "studio-agent acp --sandbox"
+# Zed, in settings.json:
+#   "agent_servers": {"studio-agent": {"command": "studio-agent", "args": ["acp", "--sandbox"]}}
+studio-agent run --sandbox -C ~/src/app "<task>"
+studio-agent acp --sandbox --sandbox-rw ~/src/shared --sandbox-ro ~/.gitconfig
+```
+
+In the box:
+
+- the system is read-only; the home directory is empty (a scratch directory
+  that goes with the command) except what is bound back;
+- writable: the session's working directory, the git common directory when the
+  working directory is a git worktree, the agent's own state directory
+  (`STUDIO_AGENT_HOME`), the directory of the helper socket, and each
+  `--sandbox-rw <dir>`; `--sandbox-ro <dir>` adds read-only directories (a file
+  works too) and wins over the rest;
+- the directories of Go, Node, the tools named in the prompt and the agent's
+  own binary that live under your home directory are bound read-only, found
+  from `PATH` with links resolved, so the usual toolchains work; caches such as
+  Go's build cache start empty on each command;
+- `/tmp` is private, the network is on, commands have their own PID namespace
+  and die with the agent;
+- keys are stripped from the environment as always, and the helper socket stays
+  reachable.
+
+Your git identity is in your home directory, so it is not seen: a commit needs
+`--sandbox-ro ~/.gitconfig` or the identity in the repository's config.
+
+The agent process itself stays outside: it needs the keys and the network, and
+only the commands are boxed. It refuses to start a session with `--sandbox`
+when the working directory is `/`, your home directory or a directory above it,
+or a top-level system directory, and refuses to start at all when `bwrap` is
+missing or cannot create a sandbox here (a probe is run once, and its error is
+printed).
+
+What it does not protect against: the network is open, so a command can send
+anything it can read to anywhere; anything writable (the working directory, the
+state directory with the session transcripts, the `--sandbox-rw` directories)
+can be changed or deleted; and what is read-only can still be read.
 
 ## Building
 
