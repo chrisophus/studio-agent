@@ -111,3 +111,13 @@ the agent, and what is still the studio's to build:
 - A message to a running turn.
 - A studio command inside the sandbox (open a sibling ticket, attach a
   screenshot to the pull request).
+
+## Retried streams
+
+`post` (internal/llm/http.go) gives each try a gate (`hold.go`) that holds the
+try's text and reasoning for `Hold` (2 s) or until the try delivers a complete
+content block (Anthropic `content_block_stop`; OpenAI a tool call or finish
+reason), then passes output through. A failed try drops what is still held. If
+output was already released, `Events.Discard(chars)` is called before the
+retry; the agent forwards it as `Events.Discard`, `run -json` prints it as a
+`retry` event and the ACP server as a thought chunk.

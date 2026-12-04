@@ -130,8 +130,8 @@ type modelCall struct {
 
 // events wraps the streaming callbacks so the call's first byte and retries
 // are counted.
-func (c *modelCall) events(text, thought func(string)) llm.Events {
-	return llm.Events{Text: text, Thought: thought,
+func (c *modelCall) events(text, thought func(string), discard func(int)) llm.Events {
+	return llm.Events{Text: text, Thought: thought, Discard: discard,
 		FirstByte: func() {
 			if c.firstByte == 0 {
 				c.firstByte = time.Since(c.start)

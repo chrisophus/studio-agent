@@ -172,7 +172,7 @@ func (c *anthropicClient) Send(ctx context.Context, system string, messages []js
 		m.Headers["anthropic-version"] = "2023-06-01"
 	}
 	var reply *Reply
-	err := post(ctx, m, anthropicEndpoint(c.m.BaseURL), body, ev, func(resp *http.Response) error {
+	err := post(ctx, m, anthropicEndpoint(c.m.BaseURL), body, ev, func(resp *http.Response, ev Events) error {
 		r, err := readAnthropicStream(resp.Body, ev)
 		if err != nil {
 			return err
@@ -277,6 +277,10 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 							partial[e.Index] = &strings.Builder{}
 						}
 						partial[e.Index].WriteString(e.Delta.PartialJSON)
+					}
+				case "content_block_stop":
+					if ev.blockDone != nil {
+						ev.blockDone()
 					}
 				case "message_delta":
 					if e.Delta.StopReason != "" {

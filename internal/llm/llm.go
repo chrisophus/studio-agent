@@ -229,6 +229,14 @@ type Events struct {
 	FirstByte func()
 	// Retry is called each time a failed try is about to be made again.
 	Retry func(err error)
+	// Discard is called, before the retry, when a failed try had already
+	// shown chars characters of text and reasoning: the reply so far is
+	// discarded and is being sent again.
+	Discard func(chars int)
+
+	// blockDone is set inside post: the reader calls it when the try has
+	// delivered a complete content block.
+	blockDone func()
 }
 
 // Image is an image attached to a user message.
