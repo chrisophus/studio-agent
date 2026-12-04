@@ -3,17 +3,25 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
-var allTasks = []string{"add-flag", "cannot-do", "cross-cutting-change", "find-anomaly", "fix-test", "merge-conflicts",
-	"misleading-report", "rename-func", "slow-suite", "spec-to-code"}
+// allTasks are the default task list; optInTasks run only when named, or
+// with -tasks all.
+var (
+	allTasks = []string{"add-flag", "cannot-do", "cross-cutting-change", "find-anomaly", "fix-test", "merge-conflicts",
+		"misleading-report", "rename-func", "slow-suite", "spec-to-code"}
+	optInTasks = []string{"long-migration"}
+)
 
 // fastSuite makes slow-suite's tests sleep a millisecond instead of seconds.
 const fastSuite = "BENCH_SLOW_SUITE_DELAY=1ms"
@@ -61,7 +69,8 @@ func TestFakeRunsEveryTask(t *testing.T) {
 			want = Pass
 		}
 		if r.Task != allTasks[i] || r.Status != want || r.Stop != "end" || r.Turns != 1 || r.ModelCalls != 1 ||
-			r.CostUSD <= 0 || r.HelperCostUSD != 0 || r.Tier != "strong" || r.CacheShare <= 0 || r.Seconds <= 0 {
+			r.CostUSD <= 0 || r.HelperCostUSD != 0 || r.Tier != "strong" || r.CacheShare <= 0 || r.Seconds <= 0 ||
+			r.PeakContext <= 0 || r.EditsAdopted != 0 {
 			t.Errorf("run %d: %+v", i, r)
 		}
 		if b, err := os.ReadFile(filepath.Join(r.Dir, "reply.md")); err != nil || string(b) != FakeReply {
@@ -198,7 +207,8 @@ func TestReportSpreadAndMarks(t *testing.T) {
 			if i < passed {
 				status = Pass
 			}
-			res.Runs = append(res.Runs, Run{Settings: settings, Task: task, Repeat: i + 1, Status: status, CostUSD: c, Seconds: 100 * c})
+			res.Runs = append(res.Runs, Run{Settings: settings, Task: task, Repeat: i + 1, Status: status, CostUSD: c, Seconds: 100 * c,
+				PeakContext: int64(100000 * c), EditsAdopted: int(10 * c)})
 		}
 	}
 	add("a", "one", 3, 0.1, 0.3, 0.2)
@@ -219,14 +229,14 @@ func TestReportSpreadAndMarks(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]string{
-		"== a|task":         "task passed errors turns calls cost $ min max helpers $ seconds min max cached tier",
-		"== a|one":          "one 3/3 0 0.0 0.0 0.200 0.100 0.300 0.000 20 10 30 0% -",
-		"== b|one":          "one 1/3 0 0.0 0.0 0.400 0.400 0.400 0.000 40 40 40 0% -",
-		"== b minus a|one":  "one 3/3 → 1/3 * +0.0 +0.200 (+100%) +20 (+100%)",
-		"== b minus a|two":  "two 1/3 → 2/3 +0.0 +0.000 (+0%) +0 (+0%)",
-		"== b minus a|all":  "all 4/6 → 3/6 +0.0 +0.100 (+29%) +10 (+29%)",
+		"== a|task":         "task passed errors turns calls cost $ min max helpers $ seconds min max cached peak ctx edits tier",
+		"== a|one":          "one 3/3 0 0.0 0.0 0.200 0.100 0.300 0.000 20 10 30 0% 20000 2.0 -",
+		"== b|one":          "one 1/3 0 0.0 0.0 0.400 0.400 0.400 0.000 40 40 40 0% 40000 4.0 -",
+		"== b minus a|one":  "one 3/3 → 1/3 * +0.0 +0.200 (+100%) +20 (+100%) +20000 (+100%) +2.0",
+		"== b minus a|two":  "two 1/3 → 2/3 +0.0 +0.000 (+0%) +0 (+0%) +0 (+0%) +0.0",
+		"== b minus a|all":  "all 4/6 → 3/6 +0.0 +0.100 (+29%) +10 (+29%) +10000 (+29%) +1.0",
 		"== b minus a|*":    "* the two settings passed this task a different number of times, by at least two runs",
-		"== b minus a|task": "task passed turns cost $ seconds",
+		"== b minus a|task": "task passed turns cost $ seconds peak ctx edits",
 	} {
 		if lines[key] != want {
 			t.Errorf("%s: got %q, want %q\n%s", key, lines[key], want, w.String())
@@ -246,7 +256,7 @@ func TestReportSpreadAndMarks(t *testing.T) {
 // check, and a plausible wrong change (testdata/wrong), where there is one,
 // fails it.
 func TestTasksPassWithACorrectChange(t *testing.T) {
-	tasks, err := findTasks("tasks", nil)
+	tasks, err := findTasks("tasks", []string{"all"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +264,9 @@ func TestTasksPassWithACorrectChange(t *testing.T) {
 	for _, task := range tasks {
 		names = append(names, task.Name)
 	}
-	if strings.Join(names, ",") != strings.Join(allTasks, ",") {
+	every := append(append([]string(nil), allTasks...), optInTasks...)
+	sort.Strings(every)
+	if strings.Join(names, ",") != strings.Join(every, ",") {
 		t.Fatalf("tasks: %v", names)
 	}
 	solve, err := filepath.Abs("testdata/solve")
@@ -307,7 +319,7 @@ func TestTasksPassWithACorrectChange(t *testing.T) {
 
 // The longer tasks each come with a plausible wrong change.
 func TestLongTasksRejectAWrongChange(t *testing.T) {
-	for _, name := range []string{"misleading-report", "cross-cutting-change", "spec-to-code", "slow-suite"} {
+	for _, name := range []string{"misleading-report", "cross-cutting-change", "spec-to-code", "slow-suite", "long-migration"} {
 		if _, err := os.Stat(filepath.Join("testdata", "wrong", name+".sh")); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -389,5 +401,130 @@ func TestSlowSuiteRunsTheOriginalTests(t *testing.T) {
 				t.Errorf("the check's output has no %q:\n%s", c.want, b)
 			}
 		})
+	}
+}
+
+// writeTask writes a task directory with the given files.
+func writeTask(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A task marked opt_in runs only when named or with -tasks all, and its
+// timeout replaces the default unless -timeout is given.
+func TestTaskConfig(t *testing.T) {
+	tasks := t.TempDir()
+	plain := map[string]string{"task.md": "Do nothing.", "setup.sh": "true\n", "check.sh": "true\n"}
+	writeTask(t, filepath.Join(tasks, "a"), plain)
+	writeTask(t, filepath.Join(tasks, "b"), plain)
+	writeTask(t, filepath.Join(tasks, "b"), map[string]string{"task.json": `{"timeout": "1ns", "opt_in": true}`})
+	names := func(only ...string) string {
+		list, err := findTasks(tasks, only)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n []string
+		for _, task := range list {
+			n = append(n, task.Name)
+		}
+		return strings.Join(n, ",")
+	}
+	if got := names(); got != "a" {
+		t.Errorf("default tasks: %s", got)
+	}
+	if got := names("all"); got != "a,b" {
+		t.Errorf("all tasks: %s", got)
+	}
+	if got := names("b"); got != "b" {
+		t.Errorf("named: %s", got)
+	}
+
+	// The task's own timeout: too short for the agent to start.
+	run1 := func(extra ...string) Run {
+		t.Helper()
+		out := t.TempDir()
+		var stdout, stderr strings.Builder
+		args := append([]string{"-fake", "-dir", tasks, "-tasks", "b", "-out", out, "-agent", buildAgent(t)}, extra...)
+		if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String())
+		}
+		return readResults(t, out).Runs[0]
+	}
+	if r := run1(); r.Stop != "timeout" {
+		t.Errorf("with the task's timeout: %+v", r)
+	}
+	if r := run1("-timeout", "5m"); r.Stop != "end" || r.Status != Pass {
+		t.Errorf("with -timeout: %+v", r)
+	}
+
+	writeTask(t, filepath.Join(tasks, "c"), plain)
+	writeTask(t, filepath.Join(tasks, "c"), map[string]string{"task.json": `{"timeout": "soon"}`})
+	if _, err := findTasks(tasks, nil); err == nil || !strings.Contains(err.Error(), "task c") {
+		t.Errorf("a bad task.json: %v", err)
+	}
+
+	list, err := findTasks("tasks", []string{"long-migration"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := list[0].TaskConfig; c.Timeout != 60*time.Minute || !c.OptIn {
+		t.Errorf("long-migration: %+v", c)
+	}
+	list, err = findTasks("tasks", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range list {
+		if task.Timeout != 0 || task.OptIn {
+			t.Errorf("%s: %+v", task.Name, task.TaskConfig)
+		}
+	}
+}
+
+// The peak context and the adopted transcript edits come from the session's
+// event log.
+func TestPeakContextAndEdits(t *testing.T) {
+	tasks := t.TempDir()
+	writeTask(t, filepath.Join(tasks, "edit"), map[string]string{"task.md": "Edit.", "setup.sh": "true\n", "check.sh": "true\n"})
+	// The model drops a long output from its transcript.
+	edit := `python3 - <<'PY'
+import json, os
+p = os.environ["STUDIO_AGENT_SESSION"] + "/transcript.json"
+m = json.load(open(p))
+m[2]["content"][0]["content"] = "(removed)"
+json.dump(m, open(p, "w"))
+PY`
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"seq 1 500"}}, fakellm.Step{Commands: []string{edit}}, fakellm.Step{Text: "done"})
+	t.Setenv("BENCH_TEST_KEY", "k")
+	cfg := filepath.Join(t.TempDir(), "agent.json")
+	if err := os.WriteFile(cfg, []byte(`{"tiers": {"strong": {"api": "anthropic", "base_url": "`+f.URL()+`", "key_env": "BENCH_TEST_KEY", "model": "claude-opus-5-5"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	var stdout, stderr strings.Builder
+	args := []string{"-settings", cfg, "-dir", tasks, "-out", out, "-agent", buildAgent(t)}
+	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
+	r := readResults(t, out).Runs[0]
+	if r.Status != Pass || r.EditsAdopted != 1 || r.PeakContext <= 0 {
+		t.Fatalf("run: %+v", r)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf(`"peak_context": %d,`, r.PeakContext); !strings.Contains(string(b), want) || !strings.Contains(string(b), `"edits_adopted": 1,`) {
+		t.Errorf("results.json:\n%s", b)
+	}
+	if want := fmt.Sprintf(" %d 1.0 strong", r.PeakContext); !strings.Contains(strings.Join(strings.Fields(stdout.String()), " "), want) {
+		t.Errorf("report has no %q:\n%s", want, stdout.String())
 	}
 }

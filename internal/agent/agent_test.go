@@ -165,7 +165,7 @@ func TestBrokenEditIsIgnored(t *testing.T) {
 func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
-	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, 1, os.Environ(), filepath.Join(dir, "o.log"))
+	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, "", 1, os.Environ(), filepath.Join(dir, "o.log"))
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %s", time.Since(start))
 	}
@@ -293,7 +293,7 @@ func TestCancelKillsEveryRunningCall(t *testing.T) {
 func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "o.log")
-	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, 20, os.Environ(), log)
+	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", 20, os.Environ(), log)
 	if len(out) > outputCap+500 {
 		t.Errorf("output is %d bytes", len(out))
 	}
@@ -413,5 +413,86 @@ func TestNoToolsInstalledListsNone(t *testing.T) {
 	s := newSession(t, fakellm.New(t))
 	if strings.Contains(s.Meta.System, "\n- "+testTool+": ") {
 		t.Errorf("system prompt lists %s:\n%s", testTool, s.Meta.System)
+	}
+}
+
+// hostProfile gives commands a login profile, through HOME, that puts a
+// directory holding the host's own studio-agent and redline first on PATH.
+func hostProfile(t *testing.T) {
+	t.Helper()
+	home, host := t.TempDir(), t.TempDir()
+	for _, name := range []string{"studio-agent", "redline"} {
+		if err := os.WriteFile(filepath.Join(host, name), []byte("#!/bin/sh\necho host "+name+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := "export PATH=" + host + ":$PATH\n"
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(profile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+}
+
+func TestAgentDirectoryStaysFirstAfterTheProfile(t *testing.T) {
+	bin := standIn(t)
+	hostProfile(t)
+	for _, name := range []string{"studio-agent", "redline"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho our "+name+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := "studio-agent; redline"
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{command}},
+		fakellm.Step{Text: "Done."},
+	)
+	s := newSession(t, f)
+	var started []string
+	if _, err := s.Prompt(context.Background(), "run them", nil, Events{
+		ToolStart: func(_, c string, _ int) { started = append(started, c) },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.Messages(1)
+	if got := msgs[len(msgs)-1]; !strings.Contains(got, `our studio-agent\nour redline\n[exit code: 0]`) {
+		t.Errorf("the host's copies ran instead of the ones beside the agent: %s", got)
+	}
+	if len(started) != 1 || started[0] != command {
+		t.Errorf("the driver was shown %q, want the model's own command", started)
+	}
+	var recorded []string
+	for _, e := range readEvents(t, s) {
+		if e.Type == "command" {
+			recorded = append(recorded, e.Command)
+		}
+	}
+	if len(recorded) != 1 || recorded[0] != command {
+		t.Errorf("the event log records %q, want the model's own command", recorded)
+	}
+}
+
+func TestCommandTextReachesBashUnchanged(t *testing.T) {
+	standIn(t)
+	hostProfile(t)
+	command := "x='single \"q\" $HOME'; echo \"$x\"\n" +
+		"cat <<'EOF'\nheredoc $HOME `x` \\n\nEOF\n" +
+		"echo \"zero=$0 args=$# first=[$1]\"\n" +
+		"echo 'it''s' \"a\\\"b\" 'back\\slash'"
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{command, "echo before; exit 7"}},
+		fakellm.Step{Text: "Done."},
+	)
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "run it", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.Messages(1)
+	got := msgs[len(msgs)-1]
+	want := `single \"q\" $HOME\nheredoc $HOME ` + "`x`" + ` \\n\nzero=bash args=0 first=[]\nits a\"b back\\slash\n[exit code: 0]`
+	if !strings.Contains(got, want) {
+		t.Errorf("the command did not run as written:\ngot  %s\nwant %s", got, want)
+	}
+	if !strings.Contains(got, `before\n[exit code: 7]`) {
+		t.Errorf("the failing command's exit code is not reported: %s", got)
 	}
 }

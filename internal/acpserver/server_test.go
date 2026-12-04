@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 // recorder is an ACP client that keeps what the agent sends it.
@@ -387,6 +389,16 @@ func TestInitializeSaysNoPermissionRequests(t *testing.T) {
 	}
 	if got := string(resp.Meta["requestsPermission"]); got != "false" {
 		t.Errorf("_meta.requestsPermission = %q, want false", got)
+	}
+	v := version.Get()
+	if resp.AgentInfo == nil || resp.AgentInfo.Version != v.String() {
+		t.Errorf("agentInfo = %+v, want version %q", resp.AgentInfo, v.String())
+	}
+	if got := string(resp.Meta["commit"]); got != `"`+v.Commit+`"` {
+		t.Errorf("_meta.commit = %s, want %q", got, v.Commit)
+	}
+	if got := string(resp.Meta["modified"]); got != fmt.Sprint(v.Modified) {
+		t.Errorf("_meta.modified = %s", got)
 	}
 }
 

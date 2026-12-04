@@ -26,6 +26,8 @@ type Event struct {
 
 	// Phase is "start" or "end" for a prompt event.
 	Phase string `json:"phase,omitempty"`
+	// Commit is the build that ran a prompt, on its start event.
+	Commit string `json:"commit,omitempty"`
 	// Turn is the turn a model call or command belongs to.
 	Turn int `json:"turn,omitempty"`
 	// Tier and Model name the model of a model call; Tier is also the tier
@@ -151,8 +153,8 @@ type modelCall struct {
 
 // events wraps the streaming callbacks so the call's first byte and retries
 // are counted.
-func (c *modelCall) events(text, thought func(string)) llm.Events {
-	return llm.Events{Text: text, Thought: thought,
+func (c *modelCall) events(text, thought func(string), discard func(int)) llm.Events {
+	return llm.Events{Text: text, Thought: thought, Discard: discard,
 		FirstByte: func() {
 			if c.firstByte == 0 {
 				c.firstByte = time.Since(c.start)

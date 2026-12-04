@@ -15,8 +15,10 @@ runs the loop, and the cheaper models are commands it can call.
 - **One loop.** Send the conversation, run the bash calls the model makes,
   append the results, repeat until it replies without a call.
 - **One tool.** `bash(command, timeout_s?)`, run with `bash -lc` in the working
-  directory. The timeout defaults to 120 seconds and the model may set it up to
-  24 hours. A timeout or a stop kills the command and everything it started.
+  directory. Once the login profile has run, the directory of the agent's own
+  binary is put first on `PATH` again, so `studio-agent` and the tools beside
+  it win over any copies the profile puts in front. The timeout defaults to
+  120 seconds and the model may set it up to 24 hours. A timeout or a stop kills the command and everything it started.
   The calls of one model reply run at the same time, at most 8 at once
   (`max_parallel` in the config; `1` runs them one after another), and their
   results go back in the order of the calls.
@@ -96,7 +98,15 @@ base URL; `base_url`, if also given, is the fallback when it is unset or
 empty. A tier with `base_url_env`, no `base_url` and the variable unset is
 refused when the config is loaded. An `"api": "openai"` tier needs an address
 from one of the two. The address is not a secret, so the variable stays in
-the commands' environment. Two providers behind one relay:
+the commands' environment. The decision model's address works the same way: `decision.url_env` names a
+variable that, when set and non-empty, replaces `decision.url`. A `url`
+ending in `/decisions` or `/systemone` is the endpoint itself and is posted
+to as given (for a relay that serves `http://relay/<provider>/systemone`); any
+other value gets `/v1/<api>` appended. With such a URL and no `api`, the API
+is the URL's last segment; an `api` that disagrees with it is refused when the
+config is loaded.
+
+Two providers behind one relay:
 
 ```json
 {"tiers": {
@@ -186,6 +196,7 @@ studio-agent run -resume <session dir> "..."  # continue a session
 studio-agent run -tier auto "<task>"          # let the decision model pick medium or strong
 studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)
 studio-agent stats -curve <session dir>       # context size of each model call
+studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 ```
@@ -195,6 +206,12 @@ studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, ====
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+A failed streamed try is retried; its text and reasoning are held back for up to
+2 seconds, or until it has delivered its first complete content block, so a try
+that fails early shows nothing. When a try fails after its output was released,
+`run -json` prints an event of type `retry` with `discarded_chars`, and the ACP
+server sends a thought chunk saying the reply so far was discarded and is being
+sent again.
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the
@@ -250,6 +267,18 @@ per event. Every line has `time` (UTC) and `type`:
 Writing an event never fails a prompt: on a write error the agent says so once
 on stderr and goes on without the log.
 
+### Version
+
+`studio-agent version` prints one line: the module version (`devel` unless
+built from a tagged module), the commit (12 characters) and `clean` or
+`modified`, the commit's time, and the Go version, all from the build info Go
+embeds (`go build` inside the git checkout; `go run` and `-buildvcs=false`
+leave the commit `unknown`). `-json` prints the same as an object (`version`,
+`commit`, `modified`, `time`, `go_version`). ACP `initialize` reports the line
+in `agentInfo.version` and `_meta.commit` and `_meta.modified`. `run -json`
+starts with a `start` event that has the commit, and each `prompt` start event
+in `events.jsonl` has it too.
+
 ### Stats
 
 `studio-agent stats` reads every session under `$STUDIO_AGENT_HOME/sessions`,
@@ -259,8 +288,8 @@ the decision model's probability when it chose), prompts, model calls,
 commands, cost (helpers included) and the helpers' part of it, the share of
 input read from the cache, output tokens, seconds waiting for the model and
 running commands, peak and final context size, transcript edits adopted,
-finish checks flagged, and how the last prompt ended (`unfinished` when it
-has no end). `-since 24h` (or `7d`) keeps the sessions active within that
+finish checks flagged, how the last prompt ended (`unfinished` when it
+has no end), and the commit that ran it when the log has it. `-since 24h` (or `7d`) keeps the sessions active within that
 time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON).
@@ -301,13 +330,15 @@ prompt lists it with the other commands on PATH.
 
 ## Measuring a change
 
-`bench/` runs the real agent on ten fixed tasks and reports, per task,
+`bench/` runs the real agent on ten fixed tasks (and, when asked, one much
+longer one) and reports, per task,
 whether the work was done, what it cost and how long it took. Give it two
 settings files (agent config files) to compare a change:
 
 ```sh
 go run ./bench -settings before.json,after.json -repeat 3 -out /tmp/bench
 go run ./bench -settings a.json -tasks fix-test,merge-conflicts
+go run ./bench -settings a.json -tasks long-migration -repeat 2
 go run ./bench -fake                  # no key: a fake model that only ends the turn
 ```
 
@@ -341,18 +372,40 @@ with the original test files put back from a hidden copy, so a weakened test
 runs as written, while tests added in new files run too (`slow-suite`; `BENCH_SLOW_SUITE_DELAY` shortens its tests, for the runner's
 own tests).
 
+One more task, `long-migration`, measures context handling over a long run:
+how large the context grows, whether the agent prunes its transcript, and
+what that costs. Its `setup.sh` generates, from templates in the task's
+`gen/` directory, a module of 40 stage packages that log through a
+home-made printf-style `logx`, about 300 call sites in several shapes (direct,
+through a stored function value, in closures, with a wrapped error last,
+with a format built by concatenation). The task is to move every call to
+`log/slog` with the format's keys as key and value pairs, delete `logx` and
+leave the program's output and tests as they are; a capable agent needs
+roughly 60 to 120 turns. The check wants `logx` gone, no format verb in a
+slog message, the original tests passing, and hidden tests that compare the
+program's output on three inputs with the recorded one and look for 20 of
+the original calls among the logged records. It costs several dollars a run
+on the strong tier, so it is not in the default task list: `-tasks` must name
+it, or be `all`. A task opts out of the default list, or sets its own
+timeout, with a `task.json` beside its scripts:
+`{"timeout": "60m", "opt_in": true}` is `long-migration`'s.
+
 For each settings file, task and repeat, the runner builds `studio-agent`
 (or uses `-agent`), makes a fresh work directory with `setup.sh`, runs
 `studio-agent run -json` there with that config (`STUDIO_AGENT_CONFIG`) and a
 `STUDIO_AGENT_HOME` of its own, then `check.sh`. A run is `pass` or `fail` by
 the check, or `error` when the setup failed or the agent's model call did (the
-check is not run then). A run longer than `-timeout` (default 30m) is stopped,
-recorded with stop `timeout`, and still checked.
+check is not run then). A run longer than `-timeout` is stopped, recorded with
+stop `timeout`, and still checked; without `-timeout` the limit is the task's
+own from its `task.json`, or 30m.
 
 It prints a table per settings file (passed, errors, and per run on average:
 turns, model calls, cost, the part of it spent by helpers, seconds, the share
-of input read from the cache, and the tier that ran the loop), then a table of
-differences per task, second file minus first. With `-repeat` above 1,
+of input read from the cache, the peak context of one model call in tokens,
+the transcript edits the agent made that were adopted, and the tier that ran
+the loop), then a table of differences per task, second file minus first. The
+peak context and the edits come from the event log in the run's session
+directory. With `-repeat` above 1,
 `passed` counts the runs that passed out of the repeats, the lowest and
 highest cost and seconds of a run stand beside their averages, and in the
 table of differences a task whose passes differ by at least two runs is
@@ -368,6 +421,11 @@ config names. With `-fake` every tier of each settings file is pointed at
 its check except `cannot-do`. `go test ./bench` runs that, and checks that a
 correct change (`bench/testdata/solve/`) passes each task's check and that a
 plausible wrong change (`bench/testdata/wrong/`) fails the longer tasks' checks.
+For `long-migration` the correct change is made by a small program in
+`bench/testdata/solve/long-migration/` that rewrites every call, and the tests
+also check that two setups give identical trees and that three more wrong
+migrations fail (`logx` left for one package, a format verb left in a
+message, the program's output changed).
 
 ### The finish checks
 

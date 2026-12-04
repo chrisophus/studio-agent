@@ -20,13 +20,18 @@ import (
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 // Events reports a turn's progress to whoever is driving the agent. Any field
 // may be nil.
 type Events struct {
-	Text      func(delta string)
-	Thought   func(delta string)
+	Text    func(delta string)
+	Thought func(delta string)
+	// Discard is called when a failed model call had already shown chars
+	// characters of text and reasoning: the reply so far was discarded and is
+	// being sent again.
+	Discard   func(chars int)
 	ToolStart func(id, command string, timeoutS int)
 	ToolEnd   func(id, output string, exit int, took time.Duration)
 	// Step is called after each model reply's tool calls, with the status line.
@@ -391,14 +396,25 @@ var executable = os.Executable
 // too. The agent's own environment is left as it is.
 func commandPath() string {
 	path := os.Getenv("PATH")
-	exe, err := executable()
-	if err != nil {
+	dir := agentDir()
+	if dir == "" {
 		return path
 	}
 	if path == "" {
-		return filepath.Dir(exe)
+		return dir
 	}
-	return filepath.Dir(exe) + string(os.PathListSeparator) + path
+	return dir + string(os.PathListSeparator) + path
+}
+
+// agentDir is the directory of the agent's own binary, or "" when it cannot
+// be found. Commands get it first on PATH even after the login shell's
+// profile has put its own directories in front.
+func agentDir() string {
+	exe, err := executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(exe)
 }
 
 // env is the environment of the commands the model runs: the agent's own,
@@ -444,6 +460,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 		limit = config.DefaultMaxParallel
 	}
 	env := s.env()
+	first := agentDir()
 	var started []int
 	for i, call := range calls {
 		switch {
@@ -475,7 +492,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				// A cancel while the call waited its turn means it never runs.
 				if ctx.Err() == nil {
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, s.timeout(call), env, log)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
@@ -516,7 +533,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	started := time.Now()
 	var modelTime, commandTime time.Duration
 	flagged := []string{}
-	s.event("prompt", map[string]any{"phase": "start"})
+	s.event("prompt", map[string]any{"phase": "start", "commit": version.Get().Commit})
 	defer func() {
 		res.Usage = s.Meta.Usage.Minus(usageBefore)
 		res.Cost = s.Cost() - costBefore
@@ -565,7 +582,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	strippedAll := false
 	for {
 		call := &modelCall{start: time.Now()}
-		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought))
+		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
 		took := time.Since(call.start)
 		modelTime += took
 		tick()

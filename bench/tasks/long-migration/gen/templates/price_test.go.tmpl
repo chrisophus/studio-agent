@@ -1,0 +1,21 @@
+package {{.Pkg}}
+
+import (
+	"testing"
+
+	"example.com/pipeline/rec"
+)
+
+func TestApplyRaisesPrices(t *testing.T) {
+	in := []rec.Record{ {ID: 1, Price: 100}, {ID: 2, Price: 0}, {ID: 3, Price: ceiling}}
+	out, err := Apply(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{100 + percent, 0, ceiling}
+	for i, w := range want {
+		if out[i].Price != w {
+			t.Errorf("record %d: price %d, want %d", out[i].ID, out[i].Price, w)
+		}
+	}
+}

@@ -1,0 +1,34 @@
+// Package logx is the pipeline's logger: printf-style lines on standard
+// error, each starting with its level.
+package logx
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+// Out is where log lines go.
+var Out io.Writer = os.Stderr
+
+// Func is the type of the logging functions, for code that keeps one in a
+// variable.
+type Func func(format string, args ...any)
+
+// Debugf logs at level DEBUG.
+func Debugf(format string, args ...any) { write("DEBUG", format, args...) }
+
+// Infof logs at level INFO.
+func Infof(format string, args ...any) { write("INFO", format, args...) }
+
+// Warnf logs at level WARN.
+func Warnf(format string, args ...any) { write("WARN", format, args...) }
+
+// Errorf logs at level ERROR.
+func Errorf(format string, args ...any) { write("ERROR", format, args...) }
+
+func write(level, format string, args ...any) {
+	// fmt.Errorf rather than Sprintf, so that a wrapped error (%w) prints
+	// like %v.
+	fmt.Fprintf(Out, "%s %s\n", level, fmt.Errorf(format, args...))
+}

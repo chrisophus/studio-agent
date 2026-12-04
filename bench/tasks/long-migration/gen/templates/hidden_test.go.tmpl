@@ -1,0 +1,134 @@
+package app_test
+
+// Hidden test of the long-migration benchmark task: copied in by check.sh.
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"example.com/pipeline/app"
+)
+
+type logged struct {
+	level slog.Level
+	msg   string
+	keys  string
+}
+
+// capture keeps every record logged through the default logger, with the
+// keys of its attributes, those added by With first.
+type capture struct {
+	store *store
+	pre   []string
+}
+
+type store struct {
+	mu   sync.Mutex
+	recs []logged
+}
+
+func (c *capture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *capture) Handle(_ context.Context, r slog.Record) error {
+	keys := append([]string(nil), c.pre...)
+	r.Attrs(func(a slog.Attr) bool {
+		keys = append(keys, a.Key)
+		return true
+	})
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	c.store.recs = append(c.store.recs, logged{r.Level, r.Message, strings.Join(keys, ",")})
+	return nil
+}
+
+func (c *capture) WithAttrs(as []slog.Attr) slog.Handler {
+	pre := append([]string(nil), c.pre...)
+	for _, a := range as {
+		pre = append(pre, a.Key)
+	}
+	return &capture{c.store, pre}
+}
+
+func (c *capture) WithGroup(string) slog.Handler { return c }
+
+func runInput(t *testing.T, name string) (string, []logged) {
+	t.Helper()
+	in, err := os.Open(filepath.Join("testdata", "hidden", name+".csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	c := &capture{store: &store{}}
+	old := slog.Default()
+	slog.SetDefault(slog.New(c))
+	defer slog.SetDefault(old)
+	var out bytes.Buffer
+	if err := app.Run(in, &out); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out.String(), c.store.recs
+}
+
+func TestHiddenOutputUnchanged(t *testing.T) {
+	for _, name := range []string{"in1", "in2", "in3"} {
+		got, _ := runInput(t, name)
+		want, err := os.ReadFile(filepath.Join("testdata", "hidden", name+".out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != string(want) {
+			t.Errorf("%s: the program's output differs from the recorded output", name)
+		}
+	}
+}
+
+var verb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z]`)
+
+// sites are a sample of the original log calls, with the message, level and
+// keys their slog form must have.
+var sites = []logged{
+{{- range .Sample}}
+	{slog.Level({{.Level}}), {{printf "%q" .Msg}}, {{printf "%q" .Keys}}}, // {{.Pos}}
+{{- end}}
+}
+
+func TestHiddenLogLines(t *testing.T) {
+	_, recs := runInput(t, "in1")
+	if len(recs) == 0 {
+		t.Fatal("nothing was logged through log/slog's default logger")
+	}
+	bad := 0
+	for _, r := range recs {
+		if verb.MatchString(r.msg) && bad < 5 {
+			t.Errorf("a log message has a format verb: %q", r.msg)
+			bad++
+		}
+	}
+	for _, s := range sites {
+		found, near := false, ""
+		for _, r := range recs {
+			if r.msg != s.msg {
+				continue
+			}
+			if r.level == s.level && r.keys == s.keys {
+				found = true
+				break
+			}
+			near = r.level.String() + " with keys " + r.keys
+		}
+		if !found {
+			if near != "" {
+				t.Errorf("%s %q: logged as %s, want keys %s", s.level, s.msg, near, s.keys)
+			} else {
+				t.Errorf("%s %q (keys %s) was not logged", s.level, s.msg, s.keys)
+			}
+		}
+	}
+}

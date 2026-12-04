@@ -1,0 +1,39 @@
+package app
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+)
+
+// The sample's output was recorded when the pipeline was last changed on
+// purpose.
+func TestRunSample(t *testing.T) {
+	in, err := os.Open("testdata/sample.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	want, err := os.ReadFile("testdata/sample.out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Run(in, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != string(want) {
+		t.Errorf("output differs from testdata/sample.out:\n%s", out.String())
+	}
+}
+
+func TestRunEmpty(t *testing.T) {
+	var out bytes.Buffer
+	if err := Run(strings.NewReader("# nothing\n\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "records 0 value 0\n" {
+		t.Errorf("output %q", got)
+	}
+}

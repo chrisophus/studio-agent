@@ -29,7 +29,7 @@ func retryable(status int) bool {
 // post sends body and hands the response to read. It retries rate limits,
 // server errors and network errors, including ones that happen while read is
 // consuming the stream.
-func post(ctx context.Context, m Model, url string, body any, ev Events, read func(*http.Response) error) error {
+func post(ctx context.Context, m Model, url string, body any, ev Events, read func(*http.Response, Events) error) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -52,6 +52,7 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 	}
 	wait := RetryBase
 	for try := 0; ; try++ {
+		g := newGate(ev)
 		err := func() error {
 			req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
 			if err != nil {
@@ -92,8 +93,14 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 			if ev.FirstByte != nil {
 				resp.Body = &firstByteReader{ReadCloser: resp.Body, first: ev.FirstByte}
 			}
-			return read(resp)
+			return read(resp, g.events(Events{}))
 		}()
+		shown := 0
+		if err == nil {
+			g.finish()
+		} else {
+			shown = g.abort()
+		}
 		var re *retryError
 		if err == nil || !errors.As(err, &re) || ctx.Err() != nil {
 			if ctx.Err() != nil {
@@ -103,6 +110,9 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 		}
 		if try >= Retries {
 			return re.err
+		}
+		if shown > 0 && ev.Discard != nil {
+			ev.Discard(shown)
 		}
 		if ev.Retry != nil {
 			ev.Retry(re.err)

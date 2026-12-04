@@ -51,7 +51,9 @@ What the sandbox needs:
   toolchain;
 - `redline`, `gorefactor` and `tsrefactor` on PATH, or in the directory of
   the `studio-agent` binary, when the project uses them (commands run with
-  that directory first on PATH, and the prompt lists only what they can run);
+  that directory first on PATH, put back in front after the login shell's
+  profile has run, so a host's own copies on the profile's path never win;
+  the prompt lists only what they can run);
 - nothing more for file edits: `studio-agent edit`, an exact-match replace,
   is part of the binary;
 - a writable state directory, `STUDIO_AGENT_HOME`, kept with the slot so a
@@ -74,6 +76,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
 | spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |
+| which build runs | `studio-agent version`; `agentInfo.version` and `_meta.commit`, `modified` in `initialize`; `commit` on `run -json`'s first event and the `prompt` start event |
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters) |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
@@ -103,10 +106,20 @@ the agent, and what is still the studio's to build:
 | Server-first agent with a typed protocol | ACP. |
 | Multiplayer: several people prompt one session | The studio's. A prompt can carry its author in `_meta`. |
 | Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
-| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time and cache use, and `bench/checks` scores the finish checks against recorded endings (README, "Measuring a change"). |
+| Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time, cache use, peak context and adopted transcript edits; an eleventh, `long-migration`, run only when named, takes 60 to 120 turns so context handling over a long run can be measured; and `bench/checks` scores the finish checks against recorded endings (README, "Measuring a change"). |
 
 ## Not built yet
 
 - A message to a running turn.
 - A studio command inside the sandbox (open a sibling ticket, attach a
   screenshot to the pull request).
+
+## Retried streams
+
+`post` (internal/llm/http.go) gives each try a gate (`hold.go`) that holds the
+try's text and reasoning for `Hold` (2 s) or until the try delivers a complete
+content block (Anthropic `content_block_stop`; OpenAI a tool call or finish
+reason), then passes output through. A failed try drops what is still held. If
+output was already released, `Events.Discard(chars)` is called before the
+retry; the agent forwards it as `Events.Discard`, `run -json` prints it as a
+`retry` event and the ACP server as a thought chunk.

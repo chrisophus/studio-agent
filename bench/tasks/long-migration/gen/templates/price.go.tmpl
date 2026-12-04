@@ -1,0 +1,62 @@
+// Package {{.Pkg}} is a pipeline stage that raises prices.
+package {{.Pkg}}
+
+import (
+	"errors"
+
+	"example.com/pipeline/logx"
+	"example.com/pipeline/rec"
+)
+
+// Name is the stage's name in the pipeline.
+const Name = "{{.Pkg}}"
+
+const (
+	percent = {{.Percent}}
+	ceiling = {{.Ceiling}}
+)
+
+var errFree = errors.New("the item is free")
+
+func adjust(p int) (int, error) {
+	if p == 0 {
+		return 0, errFree
+	}
+	return p + p*percent/100, nil
+}
+
+// Apply raises each price by percent, rounding down, to at most ceiling.
+func Apply(rs []rec.Record) ([]rec.Record, error) {
+	logx.Infof("price start count=%d percent=%d", len(rs), percent)
+	logx.Debugf("price limits ceiling=%d stage=%s", ceiling, Name)
+	note := logx.Debugf
+	out := make([]rec.Record, 0, len(rs))
+	raised := 0
+	for _, r := range rs {
+		p, err := adjust(r.Price)
+		if err != nil {
+			logx.Warnf("price unchanged id=%d: %w", r.ID, err)
+			out = append(out, r)
+			continue
+		}
+		note("price adjusted id=%d from=%d to=%d", r.ID, r.Price, p)
+		if p > ceiling {
+			logx.Warnf("price over ceiling id=%d price=%d ceiling=%d", r.ID, p, ceiling)
+			p = ceiling
+		}
+		if p != r.Price {
+			raised++
+		}
+		r.Price = p
+		out = append(out, r)
+	}
+	sum := 0
+	func() {
+		for _, r := range out {
+			sum += r.Price
+		}
+		logx.Infof("price total sum=%d count=%d", sum, len(out))
+	}()
+	logx.Infof("price done raised=%d", raised)
+	return out, nil
+}

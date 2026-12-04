@@ -19,10 +19,8 @@ import (
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
-
-// Version is reported to the client.
-var Version = "0.1.0"
 
 type server struct {
 	cfg  *config.Config
@@ -50,9 +48,10 @@ var (
 )
 
 func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+	v := version.Get()
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
-		AgentInfo:       &acp.Implementation{Name: "studio-agent", Version: Version},
+		AgentInfo:       &acp.Implementation{Name: "studio-agent", Version: v.String()},
 		AuthMethods:     []acp.AuthMethod{},
 		AgentCapabilities: acp.AgentCapabilities{
 			LoadSession:        true,
@@ -66,7 +65,7 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 		},
 		// The agent runs every command without asking, so a driver need not
 		// wait for session/request_permission.
-		Meta: meta(map[string]any{"requestsPermission": false}),
+		Meta: meta(map[string]any{"requestsPermission": false, "commit": v.Commit, "modified": v.Modified}),
 	}, nil
 }
 
@@ -398,6 +397,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	res, err := sess.Prompt(ctx, text, images, agent.Events{
 		Text:    func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought: func(d string) { send(acp.UpdateAgentThoughtText(d)) },
+		Discard: func(n int) {
+			send(acp.UpdateAgentThoughtText(fmt.Sprintf("The reply so far (%d characters) was discarded and is being sent again.\n", n)))
+		},
 		ToolStart: func(id, command string, timeoutS int) {
 			send(acp.StartToolCall(acp.ToolCallId(id), title(command),
 				acp.WithStartKind(acp.ToolKindExecute),
