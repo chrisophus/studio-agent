@@ -1,0 +1,70 @@
+// Package {{.Pkg}} is a pipeline stage that tags records.
+package {{.Pkg}}
+
+import (
+	"errors"
+	"fmt"
+
+	"example.com/pipeline/logx"
+	"example.com/pipeline/rec"
+)
+
+// Name is the stage's name in the pipeline.
+const Name = "{{.Pkg}}"
+
+const (
+	tag   = "{{.Tag}}"
+	drop  = "{{.Drop}}"
+	least = {{.Least}}
+	every = {{.Every}}
+)
+
+var errFrozen = errors.New("tags are frozen")
+
+var debug logx.Func = logx.Debugf
+
+func frozen(r rec.Record) error {
+	if r.ID%every == {{.Rem}} {
+		return fmt.Errorf("record %d: %w", r.ID, errFrozen)
+	}
+	return nil
+}
+
+// Apply tags records whose quantity is at least least and removes the tag
+// drop, except from frozen records.
+func Apply(rs []rec.Record) ([]rec.Record, error) {
+	logx.Infof("tag start count=%d tag=%s", len(rs), tag)
+	logx.Debugf("tag rules least=%d drop=%s", least, drop)
+	added, removed := 0, 0
+	visit := func(r *rec.Record) {
+		if r.Qty >= least && !r.HasTag(tag) {
+			r.Tags = append(append([]string(nil), r.Tags...), tag)
+			added++
+			logx.Debugf("tag added id=%d tags=%v", r.ID, r.Tags)
+		}
+	}
+	out := make([]rec.Record, 0, len(rs))
+	for _, r := range rs {
+		if err := frozen(r); err != nil {
+			logx.Warnf("tag skipped id=%d tags=%v: %w", r.ID, r.Tags, err)
+			out = append(out, r)
+			continue
+		}
+		debug("tag check id=%d count=%d", r.ID, len(r.Tags))
+		if r.HasTag(drop) {
+			var kept []string
+			for _, t := range r.Tags {
+				if t != drop {
+					kept = append(kept, t)
+				}
+			}
+			r.Tags = kept
+			removed++
+			logx.Infof("tag removed id=%d tag=%s", r.ID, drop)
+		}
+		visit(&r)
+		out = append(out, r)
+	}
+	logx.Infof("tag done added=%d removed=%d", added, removed)
+	return out, nil
+}

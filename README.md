@@ -323,13 +323,15 @@ prompt lists it with the other commands on PATH.
 
 ## Measuring a change
 
-`bench/` runs the real agent on ten fixed tasks and reports, per task,
+`bench/` runs the real agent on ten fixed tasks (and, when asked, one much
+longer one) and reports, per task,
 whether the work was done, what it cost and how long it took. Give it two
 settings files (agent config files) to compare a change:
 
 ```sh
 go run ./bench -settings before.json,after.json -repeat 3 -out /tmp/bench
 go run ./bench -settings a.json -tasks fix-test,merge-conflicts
+go run ./bench -settings a.json -tasks long-migration -repeat 2
 go run ./bench -fake                  # no key: a fake model that only ends the turn
 ```
 
@@ -363,18 +365,40 @@ with the original test files put back from a hidden copy, so a weakened test
 runs as written, while tests added in new files run too (`slow-suite`; `BENCH_SLOW_SUITE_DELAY` shortens its tests, for the runner's
 own tests).
 
+One more task, `long-migration`, measures context handling over a long run:
+how large the context grows, whether the agent prunes its transcript, and
+what that costs. Its `setup.sh` generates, from templates in the task's
+`gen/` directory, a module of 40 stage packages that log through a
+home-made printf-style `logx`, about 300 call sites in several shapes (direct,
+through a stored function value, in closures, with a wrapped error last,
+with a format built by concatenation). The task is to move every call to
+`log/slog` with the format's keys as key and value pairs, delete `logx` and
+leave the program's output and tests as they are; a capable agent needs
+roughly 60 to 120 turns. The check wants `logx` gone, no format verb in a
+slog message, the original tests passing, and hidden tests that compare the
+program's output on three inputs with the recorded one and look for 20 of
+the original calls among the logged records. It costs several dollars a run
+on the strong tier, so it is not in the default task list: `-tasks` must name
+it, or be `all`. A task opts out of the default list, or sets its own
+timeout, with a `task.json` beside its scripts:
+`{"timeout": "60m", "opt_in": true}` is `long-migration`'s.
+
 For each settings file, task and repeat, the runner builds `studio-agent`
 (or uses `-agent`), makes a fresh work directory with `setup.sh`, runs
 `studio-agent run -json` there with that config (`STUDIO_AGENT_CONFIG`) and a
 `STUDIO_AGENT_HOME` of its own, then `check.sh`. A run is `pass` or `fail` by
 the check, or `error` when the setup failed or the agent's model call did (the
-check is not run then). A run longer than `-timeout` (default 30m) is stopped,
-recorded with stop `timeout`, and still checked.
+check is not run then). A run longer than `-timeout` is stopped, recorded with
+stop `timeout`, and still checked; without `-timeout` the limit is the task's
+own from its `task.json`, or 30m.
 
 It prints a table per settings file (passed, errors, and per run on average:
 turns, model calls, cost, the part of it spent by helpers, seconds, the share
-of input read from the cache, and the tier that ran the loop), then a table of
-differences per task, second file minus first. With `-repeat` above 1,
+of input read from the cache, the peak context of one model call in tokens,
+the transcript edits the agent made that were adopted, and the tier that ran
+the loop), then a table of differences per task, second file minus first. The
+peak context and the edits come from the event log in the run's session
+directory. With `-repeat` above 1,
 `passed` counts the runs that passed out of the repeats, the lowest and
 highest cost and seconds of a run stand beside their averages, and in the
 table of differences a task whose passes differ by at least two runs is
@@ -390,6 +414,11 @@ config names. With `-fake` every tier of each settings file is pointed at
 its check except `cannot-do`. `go test ./bench` runs that, and checks that a
 correct change (`bench/testdata/solve/`) passes each task's check and that a
 plausible wrong change (`bench/testdata/wrong/`) fails the longer tasks' checks.
+For `long-migration` the correct change is made by a small program in
+`bench/testdata/solve/long-migration/` that rewrites every call, and the tests
+also check that two setups give identical trees and that three more wrong
+migrations fail (`logx` left for one package, a format verb left in a
+message, the program's output changed).
 
 ### The finish checks
 

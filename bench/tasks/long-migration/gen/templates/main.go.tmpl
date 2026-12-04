@@ -1,0 +1,17 @@
+// Command pipeline reads records on standard input, runs them through every
+// stage and prints the result. Log lines go to standard error.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"example.com/pipeline/app"
+)
+
+func main() {
+	if err := app.Run(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "pipeline:", err)
+		os.Exit(1)
+	}
+}

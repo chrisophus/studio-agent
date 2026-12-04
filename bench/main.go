@@ -9,7 +9,9 @@
 // first, and may write hidden files, such as tests the agent must not read,
 // into the directory it is given second) and check.sh (run in the work
 // directory after the agent ends, with the hidden directory in $BENCH_HIDDEN;
-// exit 0 means the task was done). With -fake every run talks to internal/fakellm,
+// exit 0 means the task was done). An optional task.json may give the task
+// a timeout of its own and keep it out of the default task list (see
+// TaskConfig). With -fake every run talks to internal/fakellm,
 // which only ends the turn, so the runner can be tried without a key.
 package main
 
@@ -35,6 +37,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/stats"
 )
 
 // FakeReply is what the fake model says to every prompt. It changes nothing,
@@ -71,9 +74,14 @@ type Run struct {
 	Seconds       float64 `json:"seconds"`
 	// CacheShare is the share of the main loop's input tokens read from the
 	// prompt cache.
-	CacheShare float64   `json:"cache_share"`
-	Usage      llm.Usage `json:"usage"`
-	Tier       string    `json:"tier"`
+	CacheShare float64 `json:"cache_share"`
+	// PeakContext is the largest context of one model call, in tokens, and
+	// EditsAdopted the transcript edits the agent made that were adopted,
+	// both from the session's event log.
+	PeakContext  int64     `json:"peak_context"`
+	EditsAdopted int       `json:"edits_adopted"`
+	Usage        llm.Usage `json:"usage"`
+	Tier         string    `json:"tier"`
 	// Dir holds the run's work directory, agent home, events and check
 	// output.
 	Dir string `json:"dir"`
@@ -111,16 +119,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	settingsFlag := fs.String("settings", "", "comma-separated agent config files to compare")
-	tasksFlag := fs.String("tasks", "", "comma-separated task names (default: all)")
+	tasksFlag := fs.String("tasks", "", `comma-separated task names, or "all" (default: every task not marked opt_in)`)
 	repeat := fs.Int("repeat", 1, "how many times to run each task under each settings file")
 	outDir := fs.String("out", "", "where results.json and each run's files go (default: a new temporary directory)")
 	fake := fs.Bool("fake", false, "run against a fake model that only ends the turn; needs no key")
 	tasksDir := fs.String("dir", "bench/tasks", "the tasks directory")
 	agentBin := fs.String("agent", "", "the studio-agent binary to run (default: build ./cmd/studio-agent)")
-	timeout := fs.Duration("timeout", 30*time.Minute, "how long one run of the agent may take")
+	timeout := fs.Duration("timeout", DefaultTimeout, "how long one run of the agent may take (default: the task's timeout, or 30m)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	timeoutSet := false
+	fs.Visit(func(f *flag.Flag) { timeoutSet = timeoutSet || f.Name == "timeout" })
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
@@ -189,7 +199,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				if ctx.Err() != nil {
 					break
 				}
-				r := runOnce(ctx, runSpec{bin: bin, settings: s, task: t, repeat: i, timeout: *timeout,
+				limit := *timeout
+				if !timeoutSet && t.Timeout > 0 {
+					limit = t.Timeout
+				}
+				r := runOnce(ctx, runSpec{bin: bin, settings: s, task: t, repeat: i, timeout: limit,
 					dir: filepath.Join(out, "runs", s.Label, t.Name, fmt.Sprint(i)), env: env})
 				fmt.Fprintf(stderr, "%s %s #%d: %s, %s, %d turns, $%.2f, %.0fs\n", s.Label, t.Name, i, r.Status, r.Stop, r.Turns, r.CostUSD, r.Seconds)
 				if r.Error != "" {
@@ -210,12 +224,50 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return ctx.Err()
 }
 
+// DefaultTimeout is how long one run of the agent may take, unless -timeout
+// or the task's task.json says otherwise.
+const DefaultTimeout = 30 * time.Minute
+
 // Task is one directory under the tasks directory.
 type Task struct {
 	Name, Dir, Prompt string
+	TaskConfig
 }
 
-// findTasks reads the tasks named in only, or all of them, in name order.
+// TaskConfig is a task's optional task.json.
+type TaskConfig struct {
+	// Timeout replaces DefaultTimeout for the task when -timeout is not
+	// given.
+	Timeout time.Duration `json:"-"`
+	// OptIn keeps the task out of the default task list: -tasks must name
+	// it, or be "all".
+	OptIn bool `json:"opt_in"`
+}
+
+// UnmarshalJSON reads the timeout as a duration such as "60m".
+func (c *TaskConfig) UnmarshalJSON(b []byte) error {
+	type plain TaskConfig
+	v := struct {
+		*plain
+		Timeout string `json:"timeout"`
+	}{plain: (*plain)(c)}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return err
+	}
+	if v.Timeout != "" {
+		d, err := time.ParseDuration(v.Timeout)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("timeout %q is not a positive duration", v.Timeout)
+		}
+		c.Timeout = d
+	}
+	return nil
+}
+
+// findTasks reads the tasks named in only in name order: with none named,
+// those not marked opt_in; with "all", every one.
 func findTasks(dir string, only []string) ([]Task, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -242,14 +294,27 @@ func findTasks(dir string, only []string) ([]Task, error) {
 			}
 		}
 		t := Task{Name: e.Name(), Dir: d, Prompt: string(prompt)}
+		if b, err := os.ReadFile(filepath.Join(d, "task.json")); err == nil {
+			if err := json.Unmarshal(b, &t.TaskConfig); err != nil {
+				return nil, fmt.Errorf("task %s: task.json: %w", e.Name(), err)
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("task %s: %w", e.Name(), err)
+		}
 		all = append(all, t)
 		byName[t.Name] = t
 	}
-	if len(only) == 0 {
-		if len(all) == 0 {
+	if len(only) == 0 || len(only) == 1 && only[0] == "all" {
+		var picked []Task
+		for _, t := range all {
+			if len(only) == 1 || !t.OptIn {
+				picked = append(picked, t)
+			}
+		}
+		if len(picked) == 0 {
 			return nil, fmt.Errorf("no tasks in %s", dir)
 		}
-		return all, nil
+		return picked, nil
 	}
 	var picked []Task
 	for _, n := range only {
@@ -399,6 +464,14 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 		r.Tier = meta.Tier
 	}
 	r.HelperCostUSD, r.ModelCalls = ledger(final.Session)
+	if row, err := stats.Read(final.Session); err == nil {
+		if row.PeakContext != nil {
+			r.PeakContext = *row.PeakContext
+		}
+		if row.EditsAdopted != nil {
+			r.EditsAdopted = *row.EditsAdopted
+		}
+	}
 	r.ModelCalls += r.Turns
 	if in := r.Usage.In + r.Usage.CacheRead + r.Usage.CacheWrite; in > 0 {
 		r.CacheShare = float64(r.Usage.CacheRead) / float64(in)
@@ -514,6 +587,7 @@ type summary struct {
 	runs, passed, errors   int
 	turns, calls           float64
 	cost, helpers, seconds float64
+	peak, edits            float64
 	// The lowest and highest cost and seconds of one run.
 	minCost, maxCost       float64
 	minSeconds, maxSeconds float64
@@ -548,6 +622,8 @@ func summarize(runs []Run) summary {
 		s.cost += r.CostUSD
 		s.helpers += r.HelperCostUSD
 		s.seconds += r.Seconds
+		s.peak += float64(r.PeakContext)
+		s.edits += float64(r.EditsAdopted)
 		s.cacheRead += r.Usage.CacheRead
 		s.cacheIn += r.Usage.In + r.Usage.CacheRead + r.Usage.CacheWrite
 		if r.Tier != "" {
@@ -595,8 +671,8 @@ func runsOf(res *Results, settings, task string) []Run {
 }
 
 // report prints a table per settings file, then for each further settings
-// file the differences from the first, per task. Costs, turns and seconds
-// are means per run; with more than one repeat the tables also show the
+// file the differences from the first, per task. Costs, turns, seconds,
+// peak context and adopted transcript edits are means per run; with more than one repeat the tables also show the
 // lowest and highest cost and seconds of a run, and a difference in passes
 // of at least two runs is marked with *.
 func report(w io.Writer, res *Results) {
@@ -612,9 +688,9 @@ func report(w io.Writer, res *Results) {
 		fmt.Fprintln(w)
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
 		if spread {
-			fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\tmin\tmax\thelpers $\tseconds\tmin\tmax\tcached\ttier\t")
+			fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\tmin\tmax\thelpers $\tseconds\tmin\tmax\tcached\tpeak ctx\tedits\ttier\t")
 		} else {
-			fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\thelpers $\tseconds\tcached\ttier\t")
+			fmt.Fprintln(tw, "task\tpassed\terrors\tturns\tcalls\tcost $\thelpers $\tseconds\tcached\tpeak ctx\tedits\ttier\t")
 		}
 		row := func(name string, sm summary) {
 			cost := fmt.Sprintf("%.3f", sm.mean(sm.cost))
@@ -623,8 +699,9 @@ func report(w io.Writer, res *Results) {
 				cost += fmt.Sprintf("\t%.3f\t%.3f", sm.minCost, sm.maxCost)
 				seconds += fmt.Sprintf("\t%.0f\t%.0f", sm.minSeconds, sm.maxSeconds)
 			}
-			fmt.Fprintf(tw, "%s\t%d/%d\t%d\t%.1f\t%.1f\t%s\t%.3f\t%s\t%.0f%%\t%s\t\n", name, sm.passed, sm.runs, sm.errors,
-				sm.mean(sm.turns), sm.mean(sm.calls), cost, sm.mean(sm.helpers), seconds, 100*sm.cacheShare(), sm.tierList())
+			fmt.Fprintf(tw, "%s\t%d/%d\t%d\t%.1f\t%.1f\t%s\t%.3f\t%s\t%.0f%%\t%.0f\t%.1f\t%s\t\n", name, sm.passed, sm.runs, sm.errors,
+				sm.mean(sm.turns), sm.mean(sm.calls), cost, sm.mean(sm.helpers), seconds, 100*sm.cacheShare(),
+				sm.mean(sm.peak), sm.mean(sm.edits), sm.tierList())
 		}
 		for _, t := range res.Tasks {
 			row(t, summarize(runsOf(res, s.Label, t)))
@@ -639,16 +716,17 @@ func report(w io.Writer, res *Results) {
 	for _, b := range res.Settings[1:] {
 		fmt.Fprintf(w, "\n== %s minus %s\n", b.Label, a.Label)
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-		fmt.Fprintln(tw, "task\tpassed\tturns\tcost $\tseconds\t")
+		fmt.Fprintln(tw, "task\tpassed\tturns\tcost $\tseconds\tpeak ctx\tedits\t")
 		marked := false
 		row := func(name string, x, y summary) {
 			mark := ""
 			if name != "all" && passGap(x, y) {
 				mark, marked = " *", true
 			}
-			fmt.Fprintf(tw, "%s\t%d/%d → %d/%d%s\t%+.1f\t%+.3f%s\t%+.0f%s\t\n", name, x.passed, x.runs, y.passed, y.runs, mark,
+			fmt.Fprintf(tw, "%s\t%d/%d → %d/%d%s\t%+.1f\t%+.3f%s\t%+.0f%s\t%+.0f%s\t%+.1f\t\n", name, x.passed, x.runs, y.passed, y.runs, mark,
 				y.mean(y.turns)-x.mean(x.turns), y.mean(y.cost)-x.mean(x.cost), pct(x.mean(x.cost), y.mean(y.cost)),
-				y.mean(y.seconds)-x.mean(x.seconds), pct(x.mean(x.seconds), y.mean(y.seconds)))
+				y.mean(y.seconds)-x.mean(x.seconds), pct(x.mean(x.seconds), y.mean(y.seconds)),
+				y.mean(y.peak)-x.mean(x.peak), pct(x.mean(x.peak), y.mean(y.peak)), y.mean(y.edits)-x.mean(x.edits))
 		}
 		for _, t := range res.Tasks {
 			row(t, summarize(runsOf(res, a.Label, t)), summarize(runsOf(res, b.Label, t)))
