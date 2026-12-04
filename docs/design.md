@@ -78,7 +78,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |
 | which build runs | `studio-agent version`; `agentInfo.version` and `_meta.commit`, `modified` in `initialize`; `commit` on `run -json`'s first event and the `prompt` start event |
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
-| which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters) |
+| which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission: false` on `initialize`: none ever comes |
 

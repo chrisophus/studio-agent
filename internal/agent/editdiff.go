@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -292,10 +293,14 @@ var LabelKeys = []string{"ticket", "sandbox", "project", "repo", "pullRequest", 
 // MaxLabel is the longest label value, in characters.
 const MaxLabel = 200
 
-func validLabel(v string) bool { return utf8.RuneCountInString(v) <= MaxLabel }
+// validLabel holds a label value to at most MaxLabel characters, none of
+// them a control character, which would break the rows of stats's table.
+func validLabel(v string) bool {
+	return utf8.RuneCountInString(v) <= MaxLabel && !strings.ContainsFunc(v, unicode.IsControl)
+}
 
 // LabelsFromMeta picks the labels out of a _meta object: each key of
-// LabelKeys that is a string of at most MaxLabel characters.
+// LabelKeys that is a string validLabel accepts.
 func LabelsFromMeta(meta map[string]json.RawMessage) map[string]string {
 	var labels map[string]string
 	for _, k := range LabelKeys {
@@ -320,7 +325,7 @@ func ParseLabels(args []string) (map[string]string, error) {
 			return nil, fmt.Errorf("-label %q: want key=value with key one of %s", a, strings.Join(LabelKeys, ", "))
 		}
 		if !validLabel(v) {
-			return nil, fmt.Errorf("-label %s: the value is longer than %d characters", k, MaxLabel)
+			return nil, fmt.Errorf("-label %s: the value is longer than %d characters or holds a control character", k, MaxLabel)
 		}
 		if labels == nil {
 			labels = map[string]string{}
@@ -328,4 +333,22 @@ func ParseLabels(args []string) (map[string]string, error) {
 		labels[k] = v
 	}
 	return labels, nil
+}
+
+// estimateTokens estimates the tokens of added, at the rate of tokens per
+// byte of the conversation the model call that reported context had read:
+// the messages and the reply. The model API counts no message on its own.
+func estimateTokens(messages []json.RawMessage, reply json.RawMessage, context int64, added []json.RawMessage) int64 {
+	n := len(reply)
+	for _, m := range messages {
+		n += len(m)
+	}
+	a := 0
+	for _, m := range added {
+		a += len(m)
+	}
+	if n == 0 {
+		return 0
+	}
+	return int64(float64(a) * float64(context) / float64(n))
 }

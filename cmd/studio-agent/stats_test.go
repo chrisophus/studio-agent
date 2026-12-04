@@ -205,18 +205,30 @@ func TestStatsPayoffRereadsAndLabels(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	r := rep.Sessions[0]
-	// Context fell from 1100 to 300 at the edit; the call after it wrote 200
-	// tokens to the cache at $5/M instead of reading them at $0.20/M; two
-	// calls came later.
-	cost, saved := 200*(5-0.2)/1e6, 800*2*0.2/1e6
-	if *r.TokensRemoved != 800 || math.Abs(*r.EditCost-cost) > 1e-12 || math.Abs(*r.EditSaved-saved) > 1e-12 ||
+	events, err := agent.ReadEvents(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res int64
+	for _, e := range events {
+		if e.Type == "edit" {
+			res = e.ResultsTokens
+		}
+	}
+	// Context fell from 1100, plus the results that followed the edit, to
+	// 300; of the 200 tokens the call after it wrote to the cache at $5/M
+	// instead of reading them at $0.20/M, the results would have been
+	// written anyway; two calls came later.
+	removed := 1100 + res - 300
+	cost, saved := float64(max(200-res, 0))*(5-0.2)/1e6, float64(removed)*2*0.2/1e6
+	if res <= 0 || *r.TokensRemoved != removed || math.Abs(*r.EditCost-cost) > 1e-12 || math.Abs(*r.EditSaved-saved) > 1e-12 ||
 		math.Abs(*r.EditNet-(saved-cost)) > 1e-12 || len(r.Edits) != 1 || r.Edits[0].LaterCalls != 2 {
-		t.Errorf("payoff: %s", out)
+		t.Errorf("payoff (results %d): %s", res, out)
 	}
 	if *r.Rereads != 1 || r.Ticket != "T-7" || r.Labels["repo"] != "r" {
 		t.Errorf("rereads and labels: %s", out)
 	}
-	if *rep.Totals.Rereads != 1 || *rep.Totals.TokensRemoved != 800 {
+	if *rep.Totals.Rereads != 1 || *rep.Totals.TokensRemoved != removed {
 		t.Errorf("totals: %+v", rep.Totals)
 	}
 	text := captureStdout(t, func() {

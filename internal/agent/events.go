@@ -55,7 +55,7 @@ type Event struct {
 	TimedOut    bool   `json:"timed_out,omitempty"`
 	Cancelled   bool   `json:"cancelled,omitempty"`
 
-	// Outcome is "adopted", "refused" or "unusable" for an edit.
+	// Outcome is "adopted", "refused", "unsettled" or "unusable" for an edit.
 	Outcome        string `json:"outcome,omitempty"`
 	MessagesBefore int    `json:"messages_before,omitempty"`
 	MessagesAfter  int    `json:"messages_after,omitempty"`
@@ -78,6 +78,9 @@ type Event struct {
 	// model call before the edit and the first call after it reported.
 	ContextBefore int64 `json:"context_before,omitempty"`
 	ContextAfter  int64 `json:"context_after,omitempty"`
+	// ResultsTokens estimates the tokens of the command results that
+	// followed an edit: the first call after it carries them either way.
+	ResultsTokens int64 `json:"results_tokens,omitempty"`
 	// PriceCacheWrite and PriceCacheRead are the tier's rates, dollars per
 	// million tokens, on an adopted edit.
 	PriceCacheWrite float64 `json:"price_cache_write,omitempty"`
@@ -196,6 +199,10 @@ type editStat struct {
 	firstChanged                  int
 	diff                          editDiff
 	contextBefore                 int64
+	// resultsTokens estimates the tokens of the command results that
+	// followed the edit, which the next call carries whether or not the
+	// edit was made.
+	resultsTokens int64
 }
 
 // editEvent records how an edit ended. reply is the first model reply after
@@ -212,7 +219,7 @@ func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 		f["assistant_texts"], f["assistant_text_bytes"] = d.assistant, d.assistantByte
 		f["user_texts"], f["user_text_bytes"] = d.user, d.userBytes
 		f["image_removed"] = d.image
-		f["context_before"] = e.contextBefore
+		f["context_before"], f["results_tokens"] = e.contextBefore, e.resultsTokens
 		if reply != nil {
 			f["context_after"] = reply.Context()
 		}

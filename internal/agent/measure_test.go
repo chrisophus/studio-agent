@@ -41,7 +41,8 @@ func TestEditEventCountsWhatWasRemoved(t *testing.T) {
 	if e.Outcome != "adopted" || e.ToolResults != 2 || e.ToolResultBytes != (1092-1+14)+(1492-1+14) /* each output ends with the exit-code line */ ||
 		e.MessagesShortened != 1 || e.MessagesRemoved != 0 || e.MessagesAdded != 0 ||
 		e.AssistantTexts != 0 || e.UserTexts != 0 || e.ImageRemoved ||
-		e.ContextBefore != 1100 || e.ContextAfter != 300 || e.PriceCacheWrite != 5 || e.PriceCacheRead != 0.2 {
+		e.ContextBefore != 1100 || e.ContextAfter != 300 || e.PriceCacheWrite != 5 || e.PriceCacheRead != 0.2 ||
+		e.ResultsTokens <= 0 || e.ResultsTokens >= e.ContextBefore {
 		t.Errorf("edit event: %+v", e)
 	}
 }
@@ -159,19 +160,19 @@ func TestLabelsFromMeta(t *testing.T) {
 		"repo":        json.RawMessage(`"` + strings.Repeat("é", 200) + `"`),
 		"project":     json.RawMessage(`"` + strings.Repeat("x", 201) + `"`),
 		"sandbox":     json.RawMessage(`7`),
-		"requester":   json.RawMessage(`"ann"`),
+		"requester":   json.RawMessage(`"ann\nrow"`),
 		"tier":        json.RawMessage(`"strong"`),
 		"pullRequest": json.RawMessage(`"12"`),
 	}
 	got := LabelsFromMeta(meta)
-	want := map[string]string{"ticket": "T-1", "repo": strings.Repeat("é", 200), "requester": "ann", "pullRequest": "12"}
+	want := map[string]string{"ticket": "T-1", "repo": strings.Repeat("é", 200), "pullRequest": "12"}
 	if !maps.Equal(got, want) {
 		t.Errorf("labels = %v", got)
 	}
 	if l, err := ParseLabels([]string{"ticket=T-2", "repo=a=b"}); err != nil || l["repo"] != "a=b" || l["ticket"] != "T-2" {
 		t.Errorf("ParseLabels = %v, %v", l, err)
 	}
-	for _, bad := range []string{"ticket", "colour=red", "ticket=" + strings.Repeat("x", 201)} {
+	for _, bad := range []string{"ticket", "colour=red", "ticket=" + strings.Repeat("x", 201), "ticket=a\tb"} {
 		if _, err := ParseLabels([]string{bad}); err == nil {
 			t.Errorf("ParseLabels(%q) should fail", bad)
 		}

@@ -227,10 +227,14 @@ type adoptedEdit struct {
 }
 
 func (a adoptedEdit) edit() Edit {
-	removed := a.e.ContextBefore - a.e.ContextAfter
+	// Without the edit, the first call after it would have read the context
+	// before it plus the command results that followed; its own reply is
+	// not input.
+	removed := a.e.ContextBefore + a.e.ResultsTokens - (a.e.ContextAfter - a.first.Out)
 	// Writing the tokens to the cache cost the write rate instead of the
-	// read rate.
-	cost := float64(a.first.CacheWrite) * (a.e.PriceCacheWrite - a.e.PriceCacheRead) / 1e6
+	// read rate. The results would have been written either way.
+	written := max(a.first.CacheWrite-a.e.ResultsTokens, 0)
+	cost := float64(written) * (a.e.PriceCacheWrite - a.e.PriceCacheRead) / 1e6
 	saved := float64(removed) * float64(a.later) * a.e.PriceCacheRead / 1e6
 	return Edit{TokensRemoved: removed, LaterCalls: a.later, Cost: cost, Saved: saved, Net: saved - cost}
 }

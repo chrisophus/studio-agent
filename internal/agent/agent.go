@@ -591,11 +591,16 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// The request after an edit settles it: refused when the API
 			// answers 400, adopted otherwise.
 			var apiErr *llm.APIError
-			if errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil {
-				s.editEvent("refused", edit, nil)
-			} else {
+			switch {
+			case err == nil:
 				s.editEvent("adopted", edit, reply)
 				s.watchEdit(editCommands)
+			case errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil:
+				s.editEvent("refused", edit, nil)
+			default:
+				// A network error, a server error or a cancel says nothing
+				// of the edit: it stays in the transcript, unmeasured.
+				s.editEvent("unsettled", edit, nil)
 			}
 		}
 		if err != nil {
@@ -695,7 +700,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.messages = s.client.StripThinking(withReply, stat.firstChanged)
 		}
 		footer := s.footer()
-		s.messages = append(s.messages, s.client.ToolResults(reply.Calls, outputs, note+footer)...)
+		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
+		if edited != nil {
+			edit.resultsTokens = estimateTokens(before, reply.Message, s.Meta.Context, results)
+		}
+		s.messages = append(s.messages, results...)
 		if err := s.save(); err != nil {
 			return Result{}, err
 		}
