@@ -165,7 +165,7 @@ func TestBrokenEditIsIgnored(t *testing.T) {
 func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
-	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, "", 1, os.Environ(), filepath.Join(dir, "o.log"))
+	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, "", 1, os.Environ(), filepath.Join(dir, "o.log"), nil)
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %s", time.Since(start))
 	}
@@ -241,7 +241,7 @@ func TestCallsOfOneReplyRunAtTheSameTime(t *testing.T) {
 	if !strings.Contains(f.System(0), "Tool: bash; calls made in one reply run at the same time.") {
 		t.Errorf("the system prompt should say calls run at the same time: %.300s", f.System(0))
 	}
-	if !strings.Contains(f.System(0), " edit <file> [-all] [-sep <marker>]: stdin is the old text") {
+	if !strings.Contains(f.System(0), " edit <file> [-all] [-sep <marker>]: replace one exact block of text") {
 		t.Errorf("the system prompt should list the edit command: %s", f.System(0))
 	}
 	for _, id := range []string{"call_1_0", "call_1_1", "call_1_2"} {
@@ -293,7 +293,7 @@ func TestCancelKillsEveryRunningCall(t *testing.T) {
 func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "o.log")
-	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", 20, os.Environ(), log)
+	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", 20, os.Environ(), log, nil)
 	if len(out) > outputCap+500 {
 		t.Errorf("output is %d bytes", len(out))
 	}

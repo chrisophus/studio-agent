@@ -44,6 +44,17 @@ func TestChecksAbsentEmptyAndGiven(t *testing.T) {
 	}
 }
 
+func TestAutoTierSettings(t *testing.T) {
+	c := load(t, `{"decision": {"url": "http://x", "model": "m"}}`)
+	if c.Decision.StrongThreshold() != 0.7 || c.Decision.EscalateTurns() != 60 {
+		t.Errorf("defaults: %v, %v", c.Decision.StrongThreshold(), c.Decision.EscalateTurns())
+	}
+	c = load(t, `{"decision": {"url": "http://x", "model": "m", "auto_strong_threshold": 0.9, "auto_escalate_turns": 20}}`)
+	if c.Decision.StrongThreshold() != 0.9 || c.Decision.EscalateTurns() != 20 {
+		t.Errorf("set: %v, %v", c.Decision.StrongThreshold(), c.Decision.EscalateTurns())
+	}
+}
+
 func TestMaxParallel(t *testing.T) {
 	if c := load(t, `{}`); c.MaxParallel != DefaultMaxParallel {
 		t.Errorf("default max_parallel = %d", c.MaxParallel)

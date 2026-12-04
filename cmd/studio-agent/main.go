@@ -136,7 +136,7 @@ func cmdVersion(args []string) error {
 func cmdRun(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	dir := fs.String("C", ".", "the directory to work in")
-	tier := fs.String("tier", "", "the tier that runs the loop (default: the config's main tier); auto lets the decision model pick medium or strong")
+	tier := fs.String("tier", "", "the tier that runs the loop (default: the config's main tier); auto starts on medium and moves to strong on evidence")
 	resume := fs.String("resume", "", "continue the session in this directory")
 	asJSON := fs.Bool("json", false, "print events as JSON lines instead of text")
 	quiet := fs.Bool("quiet", false, "print only the final reply")

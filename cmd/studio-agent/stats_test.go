@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -313,5 +314,43 @@ func TestRunLabelFlag(t *testing.T) {
 	}
 	if err := cmdRun(context.Background(), []string{"-label", "colour=red", "go"}); err == nil {
 		t.Error("an unknown label key should fail")
+	}
+}
+
+// Commands are counted by the known tool they ran, per session and in total.
+func TestStatsToolUseByName(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"gorefactor --help", "gorefactor rename x y; redline run", "echo hi"}},
+		fakellm.Step{Text: "done"},
+	)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "go", nil, agent.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() {
+		if err := cmdStats([]string{"-json"}); err != nil {
+			t.Error(err)
+		}
+	})
+	var rep stats.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"gorefactor": 2, "redline": 1}
+	if !reflect.DeepEqual(rep.Sessions[0].ToolUse, want) || !reflect.DeepEqual(rep.Totals.ToolUse, want) {
+		t.Errorf("tool use: %s", out)
+	}
+	out = captureStdout(t, func() { _ = cmdStats(nil) })
+	if !strings.Contains(out, "Tool use by name (commands): gorefactor 2, redline 1\n") {
+		t.Errorf("text lacks the tool use line:\n%s", out)
 	}
 }
