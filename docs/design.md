@@ -94,6 +94,14 @@ running between turns and a studio restart loses at most the turn in flight.
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission: false` on `initialize`: none ever comes |
 
+Over ACP the agent edits files through its shell, so a client would see only a
+command. After each command in a git repository the server therefore compares
+the tree with a snapshot taken before it and puts `diff` content blocks on the
+tool call's final update (limits and the `STUDIO_AGENT_NO_DIFF` switch are in
+the README). This lives in `internal/acpserver` only; the transcript and what
+the model reads are unchanged. The studio sets the switch because it reports
+changes itself.
+
 ACP version 1 has no way to hand a running turn a message. The studio's
 existing fallback applies: stop the turn at a safe point and send the message
 as the next prompt in the same session.

@@ -237,6 +237,15 @@ studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, ====
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+When the session's directory is in a git repository, the final update of a call
+also carries a `diff` content block (path, old text, new text) for each file the
+command changed, tracked or new and not ignored: the tree is compared before and
+after the command (`git status`, plus `git cat-file` for the old text of tracked files, read from the commit HEAD named before the command).
+At most 20 files and 200 kB of text are shown per command; beyond that, and for
+binary files, the paths are listed in a text block instead. Commands that run
+at the same time share one tree, so a change may show on more than one of them.
+The model never sees these diffs. `STUDIO_AGENT_NO_DIFF` (set to anything) turns
+this off; the studio sets it, since it has its own Changes report.
 While a command runs, a `tool_call_update` with its output so far goes out at
 most once a second, and only when the output has grown. Each carries the whole
 text so far, not what was added, because ACP says an update's content replaces
