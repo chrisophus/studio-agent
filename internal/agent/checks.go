@@ -200,7 +200,15 @@ func (s *Session) ledger(kind string, u llm.Usage, cost float64, callErr error) 
 // session in dir, so the session's status line and cost include it. A failed
 // call is recorded with its error. With no dir nothing is recorded.
 func Charge(dir, kind, model string, u llm.Usage, cost float64, callErr error) {
+	charge(dir, kind, model, u, cost, callErr, nil)
+}
+
+// charge is Charge with more fields for the entry (a helper's tier and reason).
+func charge(dir, kind, model string, u llm.Usage, cost float64, callErr error, extra map[string]any) {
 	entry := map[string]any{"time": time.Now().UTC(), "kind": kind, "model": model, "usage": u, "cost": cost}
+	for k, v := range extra {
+		entry[k] = v
+	}
 	if callErr != nil {
 		entry["error"] = callErr.Error()
 	}

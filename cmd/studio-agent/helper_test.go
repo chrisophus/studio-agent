@@ -114,3 +114,66 @@ func TestCommandsGetNoKeysAndHelpersStillWork(t *testing.T) {
 		t.Errorf("the socket outlived the prompt: %v", err)
 	}
 }
+
+func TestSubTierDefaultsToMediumAndStrongNeedsAReason(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{
+			`studio-agent sub "no tier"`,
+			`studio-agent sub -tier strong "no reason"`,
+			`studio-agent sub -tier strong -why "needs the deep refactor" "with reason"`,
+		}},
+		fakellm.Step{Text: "default done"},
+		fakellm.Step{Text: "strong done"},
+		fakellm.Step{Text: "All done."},
+	)
+	onPath(t)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{
+		"strong": m, "medium": m, "cheap": m}}
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var outputs []string
+	if _, err := s.Prompt(context.Background(), "go", nil, agent.Events{
+		ToolEnd: func(_, out string, _ int, _ time.Duration) { mu.Lock(); outputs = append(outputs, out); mu.Unlock() },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(outputs) != 3 {
+		t.Fatalf("outputs: %q", outputs)
+	}
+	if !strings.Contains(outputs[1], "-tier strong needs -why") || !strings.Contains(outputs[1], "medium tier by default") {
+		t.Errorf("strong without a reason: %s", outputs[1])
+	}
+	if strings.Contains(outputs[1], "sub-agent:") || !strings.Contains(outputs[2], "strong done") {
+		t.Errorf("outputs: %q", outputs)
+	}
+	ledger, _ := os.ReadFile(filepath.Join(s.Dir, "ledger.jsonl"))
+	lines := strings.Split(strings.TrimSpace(string(ledger)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("ledger: %s", ledger)
+	}
+	if !strings.Contains(lines[0], `"tier":"medium"`) || strings.Contains(lines[0], `"why"`) {
+		t.Errorf("default helper: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"tier":"strong"`) || !strings.Contains(lines[1], `"why":"needs the deep refactor"`) {
+		t.Errorf("strong helper: %s", lines[1])
+	}
+	by := agent.LedgerTiers(s.Dir)
+	if len(by) != 2 || by["medium"] <= 0 || by["strong"] <= 0 {
+		t.Errorf("cost by tier: %v", by)
+	}
+	out := captureStdout(t, func() {
+		if err := cmdStats([]string{s.Dir}); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Helper cost by tier: medium $") || !strings.Contains(out, ", strong $") {
+		t.Errorf("stats:\n%s", out)
+	}
+}
