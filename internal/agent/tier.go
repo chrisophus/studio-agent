@@ -129,8 +129,10 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 // three times (failures counts them by command text) or because the prompt has
 // taken the configured number of model turns. It returns the reason, or "".
 func (s *Session) escalation(failures map[string]int, promptTurns int) string {
-	// Only a session that picked its tier itself moves, and only up.
-	if s.Meta.TierChoice == nil || s.Meta.Tier == config.Strong || s.cfg.Decision == nil {
+	// Only a session that picked its tier itself moves, and only up. One saved
+	// by older code has no Setup (it was cleared once the tier was chosen), so
+	// the strong prompt could not be rebuilt faithfully: it stays where it is.
+	if s.Meta.TierChoice == nil || s.Meta.Setup == nil || s.Meta.Tier == config.Strong || s.cfg.Decision == nil {
 		return ""
 	}
 	for _, n := range failures {
