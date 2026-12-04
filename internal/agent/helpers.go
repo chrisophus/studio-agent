@@ -95,16 +95,18 @@ func helperAsk(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 }
 
 // CheckSubTier fails when a sub-agent is to run on the strong tier without a
-// reason.
+// reason. The auto tier counts as strong, since the decision model may pick
+// strong for it; tier names are compared without regard to case.
 func CheckSubTier(tier, why string) error {
-	if tier == config.Strong && strings.TrimSpace(why) == "" {
+	t := strings.ToLower(strings.TrimSpace(tier))
+	if (t == config.Strong || t == config.Auto) && strings.TrimSpace(why) == "" {
 		return fmt.Errorf("sub runs on the medium tier by default; -tier strong needs -why \"<reason>\" saying why medium will not do")
 	}
 	return nil
 }
 
 func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
-	tier := req.Tier
+	tier := strings.ToLower(strings.TrimSpace(req.Tier))
 	if tier == "" {
 		tier = config.Medium
 	}
