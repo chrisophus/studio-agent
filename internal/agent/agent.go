@@ -49,6 +49,9 @@ type Events struct {
 	Checks func(answers []CheckAnswer)
 	// Tier is called when a session started with tier "auto" picks its tier.
 	Tier func(choice TierChoice)
+	// Deadline, when not zero, is when the driver may cut this prompt. The
+	// agent does not cut it itself; the model is told how much time is left.
+	Deadline time.Time
 }
 
 // SessionUsage is what a session has used and spent, at the end of a model
@@ -104,6 +107,8 @@ type Session struct {
 	socket string
 	// eventErr is set once writing the event log has failed and been reported.
 	eventErr bool
+	// clk is the time limit of the prompt that is running.
+	clk clock
 }
 
 // Result is how a prompt ended.
@@ -122,6 +127,9 @@ type Result struct {
 	CommandSeconds float64
 	// ChecksFlagged names the finish checks this prompt flagged.
 	ChecksFlagged []string
+	// LimitNoteShown says the model was shown the note that little time was
+	// left. It is false when no limit was known.
+	LimitNoteShown bool
 }
 
 // Home is where sessions are kept.
@@ -159,8 +167,15 @@ type Options struct {
 
 // New starts a session in cwd.
 func New(cfg *config.Config, o Options) (*Session, error) {
-	if o.Tier == "" || (o.Tier == config.Auto && cfg.Decision == nil) {
+	noDecision := false
+	if o.Tier == "" {
 		o.Tier = cfg.Main
+	}
+	if o.Tier == config.Auto && cfg.Decision == nil {
+		o.Tier, noDecision = cfg.Main, true
+		if o.Tier == config.Auto {
+			o.Tier = config.Strong
+		}
 	}
 	cwd, err := filepath.Abs(o.Cwd)
 	if err != nil {
@@ -177,6 +192,9 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
+	}
+	if noDecision {
+		s.event("tier", map[string]any{"tier": o.Tier, "reason": "tier auto but no decision model is configured"})
 	}
 	return s, s.save()
 }
@@ -395,6 +413,32 @@ func LedgerCost(dir string) float64 {
 	return total
 }
 
+// LedgerTiers sums what the `ask` and `sub` helpers cost the session in dir,
+// by the tier they ran on. Entries without a tier (the decision model, or a
+// ledger from before tiers were recorded) are left out.
+func LedgerTiers(dir string) map[string]float64 {
+	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var by map[string]float64
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var l struct {
+			Tier string  `json:"tier"`
+			Cost float64 `json:"cost"`
+		}
+		if json.Unmarshal(sc.Bytes(), &l) == nil && l.Tier != "" {
+			if by == nil {
+				by = map[string]float64{}
+			}
+			by[l.Tier] += l.Cost
+		}
+	}
+	return by
+}
+
 // Cost is everything the session has spent, helpers included.
 func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
 
@@ -403,9 +447,9 @@ const footerMark = "[harness] turn "
 
 func (s *Session) footer() string {
 	u := s.Meta.Usage
-	return fmt.Sprintf(footerMark+"%d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed",
+	return fmt.Sprintf(footerMark+"%d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
 		s.Meta.Turn, s.Meta.Context, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
-		s.Cost(), float64(s.Meta.ActiveMS)/60000)
+		s.Cost(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()))
 }
 
 // executable finds the agent's own binary. Tests replace it with a stand-in.
@@ -521,6 +565,9 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
+				if exits[i] != nil {
+					out += s.clk.usage(t0, s.timeout(call), time.Now())
+				}
 				outputs[i] = out
 				if ev.ToolEnd != nil {
 					ev.ToolEnd(call.ID, out, exit, time.Since(t0))
@@ -564,6 +611,8 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		res.Cost = s.Cost() - costBefore
 		res.ModelSeconds, res.CommandSeconds = modelTime.Seconds(), commandTime.Seconds()
 		res.ChecksFlagged = flagged
+		res.LimitNoteShown = s.clk.noted
+		s.clk = clock{}
 		end := map[string]any{"phase": "end", "stop": res.Stop, "seconds": time.Since(started).Seconds(),
 			"usage": res.Usage, "cost": res.Cost}
 		if err != nil {
@@ -571,6 +620,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		s.event("prompt", end)
 	}()
+	s.clk = clock{start: started, deadline: ev.Deadline}
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
 
@@ -726,6 +776,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// Reasoning written after the first changed message was tied to
 			// the old history and would be refused.
 			s.messages = s.client.StripThinking(withReply, stat.firstChanged)
+		}
+		if n := s.clk.note(time.Now()); n != "" {
+			note += n
 		}
 		footer := s.footer()
 		results := s.client.ToolResults(reply.Calls, outputs, note+footer)

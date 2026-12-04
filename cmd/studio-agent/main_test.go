@@ -115,3 +115,40 @@ func captureStdout(t *testing.T, fn func()) string {
 	w.Close()
 	return string(<-done)
 }
+
+func TestRunTimeLimitShowsTimeLeft(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{{[]string{"-time-limit", "2m"}, true}, {nil, false}} {
+		f := fakellm.New(t,
+			fakellm.Step{Commands: []string{"true"}},
+			fakellm.Step{Text: "done"},
+		)
+		llm.Retries = 0
+		t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+		t.Setenv("TEST_KEY", "k")
+		cfgPath := filepath.Join(t.TempDir(), "config.json")
+		cfg := `{"tiers": {"strong": {"api": "anthropic", "base_url": "` + f.URL() + `", "key_env": "TEST_KEY", "model": "claude-opus-5-5"}}}`
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+		args := append(append([]string{"-C", t.TempDir(), "-quiet"}, tc.args...), "go")
+		captureStdout(t, func() {
+			if err := cmdRun(context.Background(), args); err != nil {
+				t.Error(err)
+			}
+		})
+		got := f.Messages(1)[2]
+		if has := strings.Contains(got, "| 2 min left") && strings.Contains(got, "[harness] about 2 minutes left"); has != tc.want {
+			t.Errorf("%v: time left shown = %v: %s", tc.args, has, got)
+		}
+		if !tc.want && strings.Contains(got, "min left") {
+			t.Errorf("no limit, but: %s", got)
+		}
+	}
+	if err := cmdRun(context.Background(), []string{"-time-limit", "-1m", "go"}); err == nil {
+		t.Error("a negative limit was accepted")
+	}
+}

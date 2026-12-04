@@ -1,0 +1,139 @@
+package core
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Services {{.Num}} of the books.
+{{range .Funcs}}
+{{- if eq .Kind "Sum"}}
+// {{.Name}} posts the totals of in to b, counting each use, and stops at the
+// first record that has been used more often than the configuration allows.
+func {{.Name}}(b *Book, cfg {{.C}}, in []{{.R}}) (int, error) {
+	total := 0
+	for i := range in {
+		r := &in[i]
+		if r.bump() > cfg.limit() {
+			return total, fmt.Errorf("{{.Name}}: %s used more than %d times", r.Label(), cfg.limit())
+		}
+		total += b.post(r.key(), r.Total()+{{.A}})
+		if cfg.Enabled && r.note == "" {
+			r.note = cfg.label
+		}
+	}
+	return total, nil
+}
+{{else if eq .Kind "Pick"}}
+// {{.Name}} keeps the records of in worth at least min plus a margin of the
+// configuration's ratio, with their notes marked; a disabled configuration
+// keeps none.
+func {{.Name}}(cfg {{.C}}, in []{{.R}}, min int) []{{.R}} {
+	var out []{{.R}}
+	if !cfg.Enabled {
+		return out
+	}
+	for _, r := range in {
+		if r.Total() < min+cfg.ratio*{{.A}} {
+			continue
+		}
+		r.note = strings.TrimSpace(r.note) + "-{{.Lower}}"
+		out = append(out, r)
+	}
+	return out
+}
+{{else if eq .Kind "Describe"}}
+// {{.Name}} describes a record under a configuration on one line.
+func {{.Name}}(cfg {{.C}}, r {{.R}}) string {
+	var sb strings.Builder
+	sb.WriteString(cfg.label)
+	sb.WriteString(": ")
+	sb.WriteString(r.key())
+	fmt.Fprintf(&sb, " seq=%d ratio=%d limit=%d", r.seq, cfg.ratio, cfg.limit())
+	if r.note != "" {
+		sb.WriteString(" note=" + r.note)
+	}
+	return sb.String()
+}
+{{else if eq .Kind "Mark"}}
+// {{.Name}} tags the record with the configuration's label, tells the engine
+// about both, and returns the number of tags plus the retuned ratio.
+func {{.Name}}(e *Engine, cfg {{.C}}, r *{{.R}}) int {
+	r.Attach(e, cfg.label)
+	cfg.Mark(e)
+	cfg.tune({{.A}})
+	return len(r.Tags) + cfg.ratio
+}
+{{else if eq .Kind "Combine"}}
+// {{.Name}} merges b into a: the amounts add, the notes join and the use
+// counts add to the configuration's ratio.
+func {{.Name}}(a {{.R}}, b {{.R2}}, cfg {{.C}}) {{.R}} {
+	out := New{{.R}}(a.ID, a.Name+"+"+b.Name, a.Amount+b.Amount, a.Qty)
+	out.seq = a.seq + b.seq + cfg.ratio
+	out.Tags = append(append([]string(nil), a.Tags...), b.Tags...)
+	if b.note != "" {
+		out.note = a.note + "+" + b.note
+	}
+	return out
+}
+{{else if eq .Kind "Group"}}
+// {{.Name}} groups the records of in by the first ratio letters of their
+// notes.
+func {{.Name}}(cfg {{.C}}, in []{{.R}}) map[string][]{{.R}} {
+	groups := make(map[string][]{{.R}})
+	for _, r := range in {
+		k := r.note
+		if len(k) > cfg.ratio {
+			k = k[:cfg.ratio]
+		}
+		groups[k] = append(groups[k], r)
+	}
+	return groups
+}
+{{end}}
+{{- end}}
+{{range .Helpers}}
+{{- if eq .Kind 0}}
+// {{.Name}} folds n into one of {{.M}} buckets, the same one for n and -n.
+func {{.Name}}(n int) int {
+	if n < 0 {
+		n = -n
+	}
+	return n % {{.M}}
+}
+{{else if eq .Kind 1}}
+// {{.Name}} adds {{.A}} to n and keeps the result between {{.Lo}} and {{.Hi}}.
+func {{.Name}}(n int) int {
+	n += {{.A}}
+	switch {
+	case n > {{.Hi}}:
+		return {{.Hi}}
+	case n < {{.Lo}}:
+		return {{.Lo}}
+	}
+	return n
+}
+{{else if eq .Kind 2}}
+// {{.Name}} sums {{.S}} steps of n, wrapping the sum past {{.Hi}}.
+func {{.Name}}(n int) int {
+	sum := 0
+	for i := 0; i < {{.S}}; i++ {
+		sum += n*i + {{.A}}
+		if sum > {{.Hi}} {
+			sum -= {{.Hi}}
+		}
+	}
+	return sum
+}
+{{else}}
+// {{.Name}} writes n with zeros in front to a width of {{.W}}, after "{{.P}}".
+func {{.Name}}(n int) string {
+	s := strconv.Itoa(n)
+	for len(s) < {{.W}} {
+		s = "0" + s
+	}
+	return "{{.P}}" + s
+}
+{{end}}
+{{- end}}

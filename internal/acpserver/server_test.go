@@ -285,6 +285,62 @@ func TestPromptCost(t *testing.T) {
 	}
 }
 
+func TestPromptTimeLimitFromMeta(t *testing.T) {
+	soon := time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
+	for _, tc := range []struct {
+		name string
+		meta map[string]any
+		left bool
+		note string
+	}{
+		{"none", nil, false, "false"},
+		{"timeLimitS", map[string]any{"timeLimitS": 120}, true, "true"},
+		{"deadline", map[string]any{"deadline": soon}, true, "true"},
+	} {
+		f := fakellm.New(t, fakellm.Step{Commands: []string{"true"}}, fakellm.Step{Text: "done"})
+		conn, _ := connect(t, f)
+		ctx := context.Background()
+		sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Meta: meta(tc.meta), Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := f.Messages(1)[2]
+		if has := strings.Contains(got, " min left"); has != tc.left {
+			t.Errorf("%s: footer has time left = %v: %s", tc.name, has, got)
+		}
+		if string(resp.Meta["timeLimitNoteShown"]) != tc.note {
+			t.Errorf("%s: timeLimitNoteShown = %s", tc.name, resp.Meta["timeLimitNoteShown"])
+		}
+	}
+}
+
+func TestPromptDeadlineMeta(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	parse := func(m string) (time.Time, error) {
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(m), &raw)
+		return promptDeadline(raw, now)
+	}
+	if d, err := parse(`{"timeLimitS": 90}`); err != nil || !d.Equal(now.Add(90*time.Second)) {
+		t.Errorf("timeLimitS: %v %v", d, err)
+	}
+	if d, err := parse(`{"deadline": "2026-12-04T10:15:00Z", "timeLimitS": 3600}`); err != nil || !d.Equal(now.Add(15*time.Minute)) {
+		t.Errorf("both should take the earlier: %v %v", d, err)
+	}
+	if d, err := parse(`{}`); err != nil || !d.IsZero() {
+		t.Errorf("none: %v %v", d, err)
+	}
+	for _, bad := range []string{`{"deadline": "tomorrow"}`, `{"deadline": 5}`, `{"timeLimitS": 0}`, `{"timeLimitS": "5"}`} {
+		if _, err := parse(bad); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
 // describe is an update in a line, for comparing the order of updates.
 func describe(u acp.SessionUpdate) string {
 	text := func(c acp.ContentBlock) string {
@@ -545,5 +601,114 @@ func TestUsageUpdateAfterEachModelCall(t *testing.T) {
 	_ = json.Unmarshal(resp.Meta["costUSD"], &total)
 	if math.Abs(total-costs[1]) > 1e-9 {
 		t.Errorf("response costUSD %v, last update %v", total, costs[1])
+	}
+}
+
+func TestReplyIsWrittenWhenInputEndsAtOnce(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	cfg := &config.Config{Main: "strong", Tiers: map[string]llm.Model{"strong": {}}}
+	var out strings.Builder
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")
+	if err := Serve(context.Background(), cfg, in, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"id":1`) || !strings.Contains(out.String(), "studio-agent") {
+		t.Fatalf("no reply to initialize: %q", out.String())
+	}
+}
+
+// autoConfig is a config whose main tier is auto, with strong and medium fakes.
+func autoConfig(t *testing.T, strong, medium *fakellm.Model, d *fakellm.Decisions) *config.Config {
+	t.Helper()
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "auto", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: strong.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+		"medium": {API: "anthropic", BaseURL: medium.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"},
+	}}
+	if d != nil {
+		cfg.Decision = &config.Decision{API: "decisions", URL: d.URL(), KeyEnv: "TEST_KEY", Model: "decision-3.0", PerM: 100}
+	}
+	return cfg
+}
+
+func promptOnce(t *testing.T, conn *acp.ClientSideConnection, meta acp.Meta) acp.SessionId {
+	t.Helper()
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}, Meta: meta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("rename x")}}); err != nil {
+		t.Fatal(err)
+	}
+	return sess.SessionId
+}
+
+// tierCalls counts the decision calls that asked for a tier.
+func tierCalls(d *fakellm.Decisions) int {
+	_, names := d.Calls()
+	n := 0
+	for _, q := range names {
+		for _, name := range q {
+			if name == "small_task" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func sessionFile(t *testing.T, id acp.SessionId, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(id), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestMainAutoChoosesByDecisionModel(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
+	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.95})
+	conn, _ := connectWith(t, autoConfig(t, strong, medium, d))
+	id := promptOnce(t, conn, nil)
+	if n := tierCalls(d); n != 1 {
+		t.Fatalf("tier decision calls: %d", n)
+	}
+	if medium.Requests() != 1 || strong.Requests() != 0 {
+		t.Fatalf("requests: medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+	if ev := sessionFile(t, id, "events.jsonl"); !strings.Contains(ev, `"type":"tier"`) || !strings.Contains(ev, `"tier":"medium"`) {
+		t.Errorf("events: %s", ev)
+	}
+}
+
+func TestMetaTierWinsOverMainAuto(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
+	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.95})
+	conn, _ := connectWith(t, autoConfig(t, strong, medium, d))
+	promptOnce(t, conn, acp.Meta{"tier": json.RawMessage(`"strong"`)})
+	if n := tierCalls(d); n != 0 {
+		t.Fatalf("decision model was asked for a tier %d times", n)
+	}
+	if strong.Requests() != 1 || medium.Requests() != 0 {
+		t.Fatalf("requests: medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+}
+
+func TestMainAutoWithoutDecisionModelRunsStrong(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
+	conn, _ := connectWith(t, autoConfig(t, strong, medium, nil))
+	id := promptOnce(t, conn, nil)
+	if strong.Requests() != 1 || medium.Requests() != 0 {
+		t.Fatalf("requests: medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+	if ev := sessionFile(t, id, "events.jsonl"); !strings.Contains(ev, "no decision model") || !strings.Contains(ev, `"tier":"strong"`) {
+		t.Errorf("events: %s", ev)
 	}
 }

@@ -4,6 +4,7 @@
 package acpserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,7 +35,11 @@ type server struct {
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
 	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}}
-	s.conn = acp.NewAgentSideConnection(s, out, in)
+	// On end of input the replies to requests already read are still written.
+	p := newPending()
+	ready := make(chan struct{})
+	s.conn = acp.NewAgentSideConnection(s, answerWriter{out, p}, &drainReader{r: bufio.NewReader(in), p: p, done: ctx.Done(), ready: ready})
+	close(ready)
 	select {
 	case <-s.conn.Done():
 	case <-ctx.Done():
@@ -406,10 +411,15 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		defer sending.Unlock()
 		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
 	}
+	deadline, err := promptDeadline(p.Meta, time.Now())
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
 	text, images := promptParts(p.Prompt)
 	res, err := sess.Prompt(ctx, text, images, agent.Events{
-		Text:    func(d string) { send(acp.UpdateAgentMessageText(d)) },
-		Thought: func(d string) { send(acp.UpdateAgentThoughtText(d)) },
+		Deadline: deadline,
+		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
+		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },
 		Discard: func(n int) {
 			send(acp.UpdateAgentThoughtText(fmt.Sprintf("The reply so far (%d characters) was discarded and is being sent again.\n", n)))
 		},
@@ -450,7 +460,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		// served, which tier ran it and which finish checks it flagged.
 		"modelSeconds": res.ModelSeconds, "commandSeconds": res.CommandSeconds,
 		"cacheReadShare": res.Usage.CacheReadShare(), "tier": sess.Meta.Tier,
-		"checksFlagged": res.ChecksFlagged}
+		"checksFlagged": res.ChecksFlagged, "timeLimitNoteShown": res.LimitNoteShown}
 	if err != nil {
 		// What the prompt spent before it failed goes with the error, so
 		// the client can still count it.
@@ -470,4 +480,33 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		resp.StopReason = acp.StopReasonEndTurn
 	}
 	return resp, nil
+}
+
+// promptDeadline reads the limit a driver set for a prompt: _meta.deadline
+// (RFC 3339) or _meta.timeLimitS (seconds from now). With both, the earlier
+// wins. No limit is the zero time.
+func promptDeadline(m map[string]json.RawMessage, now time.Time) (time.Time, error) {
+	var deadline time.Time
+	if raw, ok := m["deadline"]; ok {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return deadline, invalid("_meta.deadline must be an RFC 3339 time string")
+		}
+		t, err := time.Parse(time.RFC3339, text)
+		if err != nil {
+			return deadline, invalid("_meta.deadline must be an RFC 3339 time: %v", err)
+		}
+		deadline = t
+	}
+	if raw, ok := m["timeLimitS"]; ok {
+		var secs float64
+		if json.Unmarshal(raw, &secs) != nil || secs <= 0 || secs > 365*86400 {
+			return deadline, invalid("_meta.timeLimitS must be a number of seconds above 0")
+		}
+		t := now.Add(time.Duration(secs * float64(time.Second)))
+		if deadline.IsZero() || t.Before(deadline) {
+			deadline = t
+		}
+	}
+	return deadline, nil
 }

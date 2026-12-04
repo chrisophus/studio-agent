@@ -33,6 +33,9 @@ type HelperRequest struct {
 	// Kind is "ask", "sub" or "decide".
 	Kind string `json:"kind"`
 	Tier string `json:"tier,omitempty"`
+	// Why is the reason for running a sub-agent on the strong tier, which
+	// `sub` requires.
+	Why string `json:"why,omitempty"`
 	// System is ask's system prompt.
 	System string `json:"system,omitempty"`
 	// Text is ask's prompt, sub's task, or the text decide judges.
@@ -83,7 +86,7 @@ func helperAsk(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	if err != nil {
 		return HelperResult{}, err
 	}
-	Charge(dir, "ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()), nil)
+	charge(dir, "ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()), nil, map[string]any{"tier": tier})
 	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
 	if reply.Stop != llm.StopEnd {
 		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
@@ -91,10 +94,25 @@ func helperAsk(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	return res, nil
 }
 
+// CheckSubTier fails when a sub-agent is to run on the strong tier without a
+// reason. The auto tier counts as strong, since the decision model may pick
+// strong for it; tier names are compared without regard to case.
+func CheckSubTier(tier, why string) error {
+	t := strings.ToLower(strings.TrimSpace(tier))
+	if (t == config.Strong || t == config.Auto) && strings.TrimSpace(why) == "" {
+		return fmt.Errorf("sub runs on the medium tier by default; -tier strong needs -why \"<reason>\" saying why medium will not do")
+	}
+	return nil
+}
+
 func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
-	tier := req.Tier
+	tier := strings.TrimSpace(req.Tier)
 	if tier == "" {
 		tier = config.Medium
+	}
+	why := strings.TrimSpace(req.Why)
+	if err := CheckSubTier(tier, why); err != nil {
+		return HelperResult{}, err
 	}
 	cwd := req.Cwd
 	if cwd == "" {
@@ -107,7 +125,16 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	}
 	res, err := s.Prompt(ctx, req.Text, nil, Events{})
 	// The parent pays for the sub-agent whether or not it finished.
-	Charge(dir, "sub", s.Meta.Tier, s.Meta.Usage, s.Cost(), nil)
+	// Record the tier that ran, which for auto is the one the decision model picked.
+	ran := s.Meta.Tier
+	if ran == "" {
+		ran = tier
+	}
+	extra := map[string]any{"tier": ran}
+	if why != "" {
+		extra["why"] = why
+	}
+	charge(dir, "sub", s.Meta.Tier, s.Meta.Usage, s.Cost(), nil, extra)
 	if err != nil {
 		return HelperResult{}, err
 	}

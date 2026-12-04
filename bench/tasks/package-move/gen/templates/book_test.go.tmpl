@@ -1,0 +1,39 @@
+package core
+
+import "testing"
+
+func TestBookPost(t *testing.T) {
+	b := NewBook()
+	if got := b.post("a", 5); got != 5 {
+		t.Errorf("post = %d, want 5", got)
+	}
+	if got := b.post("a", 7); got != 12 {
+		t.Errorf("post = %d, want 12", got)
+	}
+	b.post("b", -1)
+	if got := b.Keys(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("Keys = %v", got)
+	}
+	if b.Balance("a") != 12 || b.Balance("zzz") != 0 {
+		t.Errorf("Balance = %d, %d", b.Balance("a"), b.Balance("zzz"))
+	}
+}
+
+func TestEngineRecord(t *testing.T) {
+	e := NewEngine()
+	e.record("x")
+	e.record("y")
+	if e.count != 2 || len(e.log) != 2 || e.log[1] != "y" {
+		t.Errorf("engine = %+v", e)
+	}
+}
+
+func TestReportRender(t *testing.T) {
+	b := NewBook()
+	b.post("b", -20)
+	b.post("a", 0)
+	want := "T\na + 0\nb + -20\n"
+	if got := (Report{Title: "T"}).Render(b); got != want {
+		t.Errorf("Render = %q, want %q", got, want)
+	}
+}
