@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,9 @@ type Row struct {
 	// Rereads counts commands that repeated one an edit had removed the
 	// result of.
 	Rereads *int `json:"rereads"`
+	// ToolUse counts commands by the known tool they ran (see ToolNames).
+	// Nil for a session written before the event log.
+	ToolUse map[string]int `json:"tool_use,omitempty"`
 	// Edits are the adopted edits one by one.
 	Edits []Edit `json:"edits,omitempty"`
 	// Ticket is the session's ticket label; Labels are all of them.
@@ -149,6 +153,7 @@ func Read(dir string) (Row, error) {
 	var modelS, commandS float64
 	var peak int64
 	var rereads int
+	var toolUse map[string]int
 	var lastModel llm.Usage
 	var adopted []adoptedEdit
 	oldEdit := false
@@ -177,6 +182,12 @@ func Read(dir string) (Row, error) {
 		case "command":
 			commands++
 			commandS += e.Seconds
+			for _, name := range ToolNames(e.Command) {
+				if toolUse == nil {
+					toolUse = map[string]int{}
+				}
+				toolUse[name]++
+			}
 		case "edit":
 			if e.Outcome == "adopted" {
 				edits++
@@ -209,6 +220,7 @@ func Read(dir string) (Row, error) {
 		net := saved - cost
 		r.TokensRemoved, r.EditCost, r.EditSaved, r.EditNet, r.Rereads = &removed, &cost, &saved, &net, &rereads
 	}
+	r.ToolUse = toolUse
 	r.Prompts, r.ModelCalls, r.Commands = &prompts, &calls, &commands
 	r.ModelSeconds, r.CommandSeconds = &modelS, &commandS
 	r.PeakContext, r.EditsAdopted, r.ChecksFlagged = &peak, &edits, &flagged
@@ -293,6 +305,12 @@ func total(rows []Row) Row {
 		addInt(&t.EditsAdopted, r.EditsAdopted)
 		addInt(&t.ChecksFlagged, r.ChecksFlagged)
 		addInt(&t.Rereads, r.Rereads)
+		for name, n := range r.ToolUse {
+			if t.ToolUse == nil {
+				t.ToolUse = map[string]int{}
+			}
+			t.ToolUse[name] += n
+		}
 		if r.TokensRemoved != nil {
 			if t.TokensRemoved == nil {
 				t.TokensRemoved = new(int64)
@@ -356,6 +374,11 @@ func WriteText(w io.Writer, rep Report) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
+	if len(rep.Totals.ToolUse) > 0 {
+		if _, err := fmt.Fprintf(w, "Tool use by name (commands): %s\n", toolUseText(rep.Totals.ToolUse)); err != nil {
+			return err
+		}
+	}
 	_, err := fmt.Fprintln(w, "Edit saving counts only the model calls made so far: tokens removed times later calls, at the cache-read rate.")
 	return err
 }
@@ -410,4 +433,54 @@ func secCell(v *float64) string {
 		return ""
 	}
 	return strconv.FormatFloat(*v, 'f', 1, 64)
+}
+
+// toolNames are the tools whose commands are counted. A subcommand of
+// studio-agent counts under its own name: "studio-agent edit".
+var toolNames = []string{"gorefactor", "tsrefactor", "redline", "gh"}
+
+var selfSubs = []string{"edit", "sub", "ask", "decide"}
+
+// ToolNames lists the known tools a command runs, one entry per use. A tool
+// is the first word of a command or of a part after ; & | ( ) { } a backquote
+// or a newline, ignoring a leading path and VAR=value words. The event log
+// keeps a command's first 200 bytes, so a use later in a long command is missed.
+func ToolNames(command string) []string {
+	var out []string
+	seg := strings.FieldsFunc(command, func(r rune) bool {
+		return strings.ContainsRune(";&|()\n`{}", r)
+	})
+	for _, s := range seg {
+		f := strings.Fields(s)
+		for len(f) > 0 && strings.Contains(f[0], "=") && !strings.HasPrefix(f[0], "-") {
+			f = f[1:]
+		}
+		if len(f) == 0 {
+			continue
+		}
+		name := filepath.Base(f[0])
+		if name == "studio-agent" {
+			if len(f) > 1 && slices.Contains(selfSubs, f[1]) {
+				out = append(out, name+" "+f[1])
+			}
+			continue
+		}
+		if slices.Contains(toolNames, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func toolUseText(m map[string]int) string {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, n := range names {
+		parts[i] = fmt.Sprintf("%s %d", n, m[n])
+	}
+	return strings.Join(parts, ", ")
 }

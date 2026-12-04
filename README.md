@@ -291,7 +291,11 @@ running commands, peak and final context size, transcript edits adopted,
 finish checks flagged, how the last prompt ended (`unfinished` when it
 has no end), and the commit that ran it when the log has it. `-since 24h` (or `7d`) keeps the sessions active within that
 time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
-numbers. A session from before the event log shows what `meta.json` and
+numbers. After the table, a line "Tool use by name" counts commands by the
+known tool they ran (`gorefactor`, `tsrefactor`, `redline`, `gh`,
+`studio-agent edit`, `sub`, `ask`, `decide`); in JSON it is `tool_use` on each
+session and on the totals. It reads the first 200 bytes of each logged
+command. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON).
 
 ### Editing files
