@@ -306,3 +306,15 @@ func TestAutoTierWithoutDecisionModelIsTheMainTier(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDefaultCheckThresholds(t *testing.T) {
+	want := map[string]float64{"tests_unverified": 0.75, "partial_work": 0.8, "asks_user": 0.8}
+	if len(DefaultChecks) != len(want) {
+		t.Fatalf("got %d default checks, want %d", len(DefaultChecks), len(want))
+	}
+	for _, c := range DefaultChecks {
+		if w, ok := want[c.Name]; !ok || c.Threshold != w {
+			t.Errorf("check %s threshold %v, want %v", c.Name, c.Threshold, w)
+		}
+	}
+}
