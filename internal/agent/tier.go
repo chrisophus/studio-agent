@@ -70,7 +70,11 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 	}
 	d := s.cfg.Decision
 	if d == nil {
-		return s.setTier(s.cfg.Main, setup)
+		tier := s.cfg.Main
+		if tier == config.Auto {
+			tier = config.Strong
+		}
+		return s.setTier(tier, setup)
 	}
 	choice := TierChoice{Tier: config.Strong, Threshold: d.AutoThreshold}
 	if choice.Threshold == 0 {

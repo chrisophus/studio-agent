@@ -426,3 +426,112 @@ func TestLabelsFromNewSessionMetaSurviveAFork(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyIsWrittenWhenInputEndsAtOnce(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	cfg := &config.Config{Main: "strong", Tiers: map[string]llm.Model{"strong": {}}}
+	var out strings.Builder
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")
+	if err := Serve(context.Background(), cfg, in, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"id":1`) || !strings.Contains(out.String(), "studio-agent") {
+		t.Fatalf("no reply to initialize: %q", out.String())
+	}
+}
+
+// autoConfig is a config whose main tier is auto, with strong and medium fakes.
+func autoConfig(t *testing.T, strong, medium *fakellm.Model, d *fakellm.Decisions) *config.Config {
+	t.Helper()
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "auto", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: strong.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+		"medium": {API: "anthropic", BaseURL: medium.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"},
+	}}
+	if d != nil {
+		cfg.Decision = &config.Decision{API: "decisions", URL: d.URL(), KeyEnv: "TEST_KEY", Model: "decision-3.0", PerM: 100}
+	}
+	return cfg
+}
+
+func promptOnce(t *testing.T, conn *acp.ClientSideConnection, meta acp.Meta) acp.SessionId {
+	t.Helper()
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}, Meta: meta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("rename x")}}); err != nil {
+		t.Fatal(err)
+	}
+	return sess.SessionId
+}
+
+// tierCalls counts the decision calls that asked for a tier.
+func tierCalls(d *fakellm.Decisions) int {
+	_, names := d.Calls()
+	n := 0
+	for _, q := range names {
+		for _, name := range q {
+			if name == "small_task" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func sessionFile(t *testing.T, id acp.SessionId, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(id), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestMainAutoChoosesByDecisionModel(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
+	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.95})
+	conn, _ := connectWith(t, autoConfig(t, strong, medium, d))
+	id := promptOnce(t, conn, nil)
+	if n := tierCalls(d); n != 1 {
+		t.Fatalf("tier decision calls: %d", n)
+	}
+	if medium.Requests() != 1 || strong.Requests() != 0 {
+		t.Fatalf("requests: medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+	if ev := sessionFile(t, id, "events.jsonl"); !strings.Contains(ev, `"type":"tier"`) || !strings.Contains(ev, `"tier":"medium"`) {
+		t.Errorf("events: %s", ev)
+	}
+}
+
+func TestMetaTierWinsOverMainAuto(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
+	d := fakellm.NewDecisions(t, map[string]float64{"small_task": 0.95})
+	conn, _ := connectWith(t, autoConfig(t, strong, medium, d))
+	promptOnce(t, conn, acp.Meta{"tier": json.RawMessage(`"strong"`)})
+	if n := tierCalls(d); n != 0 {
+		t.Fatalf("decision model was asked for a tier %d times", n)
+	}
+	if strong.Requests() != 1 || medium.Requests() != 0 {
+		t.Fatalf("requests: medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+}
+
+func TestMainAutoWithoutDecisionModelRunsStrong(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "medium"})
+	conn, _ := connectWith(t, autoConfig(t, strong, medium, nil))
+	id := promptOnce(t, conn, nil)
+	if strong.Requests() != 1 || medium.Requests() != 0 {
+		t.Fatalf("requests: medium %d, strong %d", medium.Requests(), strong.Requests())
+	}
+	if ev := sessionFile(t, id, "events.jsonl"); !strings.Contains(ev, "no decision model") || !strings.Contains(ev, `"tier":"strong"`) {
+		t.Errorf("events: %s", ev)
+	}
+}
