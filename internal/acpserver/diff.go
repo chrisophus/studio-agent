@@ -1,9 +1,11 @@
 package acpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,12 +89,14 @@ func same(a, b fileState) bool {
 // what they held.
 type snapshot struct {
 	root  string
+	head  string // the commit HEAD named before the command
 	dirty map[string]fileState
 }
 
 // diffs finds each repository's root once per working directory.
+// A directory outside any repository is looked up again each time.
 type diffs struct {
-	roots sync.Map // cwd -> root, "" when there is no repository
+	roots sync.Map // cwd -> root
 }
 
 func git(root string, args ...string) ([]byte, error) {
@@ -112,33 +116,58 @@ func (d *diffs) root(cwd string) string {
 	if out, err := git(cwd, "rev-parse", "--show-toplevel"); err == nil {
 		root = strings.TrimRight(string(out), "\r\n")
 	}
-	d.roots.Store(cwd, root)
+	if root != "" {
+		// A failed lookup is not kept: git may have been busy, or a command
+		// may run git init.
+		d.roots.Store(cwd, root)
+	}
 	return root
 }
 
-// status lists the paths git calls changed or untracked, with their
-// two-letter status. Ignored files are not listed.
-func status(root string) (map[string]string, error) {
-	out, err := git(root, "status", "--porcelain", "-z", "-uall")
+// treeStatus is what git reports: the commit HEAD names ("" in a repository
+// with no commit) and the changed or untracked paths with their status code.
+// Ignored files are not listed.
+type treeStatus struct {
+	head  string
+	paths map[string]string
+}
+
+func status(root string) (treeStatus, error) {
+	out, err := git(root, "status", "--porcelain=v2", "--branch", "-z", "-uall")
 	if err != nil {
-		return nil, err
+		return treeStatus{}, err
 	}
-	paths := map[string]string{}
+	ts := treeStatus{paths: map[string]string{}}
 	entries := strings.Split(string(out), "\x00")
 	for i := 0; i < len(entries); i++ {
 		e := entries[i]
-		if len(e) < 4 {
-			continue
-		}
-		code := e[:2]
-		paths[e[3:]] = code
-		if (code[0] == 'R' || code[0] == 'C') && i+1 < len(entries) {
+		switch {
+		case strings.HasPrefix(e, "# branch.oid "):
+			if oid := e[len("# branch.oid "):]; oid != "(initial)" {
+				ts.head = oid
+			}
+		case strings.HasPrefix(e, "? "):
+			ts.paths[e[2:]] = "??"
+		case strings.HasPrefix(e, "1 "):
+			if f := strings.SplitN(e, " ", 9); len(f) == 9 {
+				ts.paths[f[8]] = f[1]
+			}
+		case strings.HasPrefix(e, "u "):
+			if f := strings.SplitN(e, " ", 11); len(f) == 11 {
+				ts.paths[f[10]] = f[1]
+			}
+		case strings.HasPrefix(e, "2 "):
+			if f := strings.SplitN(e, " ", 10); len(f) == 10 {
+				ts.paths[f[9]] = f[1]
+			}
 			// A rename lists the old path next; it is gone from the tree.
-			i++
-			paths[entries[i]] = " D"
+			if i+1 < len(entries) {
+				i++
+				ts.paths[entries[i]] = " D"
+			}
 		}
 	}
-	return paths, nil
+	return ts, nil
 }
 
 // before takes the snapshot for a command about to run in cwd, or nil when
@@ -151,13 +180,13 @@ func (d *diffs) before(cwd string) *snapshot {
 	if root == "" {
 		return nil
 	}
-	paths, err := status(root)
+	ts, err := status(root)
 	if err != nil {
 		return nil
 	}
 	budget := int64(snapshotBudget)
-	snap := &snapshot{root: root, dirty: map[string]fileState{}}
-	for _, p := range sortedKeys(paths) {
+	snap := &snapshot{root: root, head: ts.head, dirty: map[string]fileState{}}
+	for _, p := range sortedKeys(ts.paths) {
 		snap.dirty[p] = readState(filepath.Join(root, p), &budget)
 	}
 	return snap
@@ -170,12 +199,6 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// headSide is a tracked file as the last commit has it.
-type headSide struct {
-	old    string
-	binary bool
 }
 
 type change struct {
@@ -201,10 +224,33 @@ func (s *snapshot) after() []acp.ToolCallContent {
 	for p := range s.dirty {
 		set[p] = ""
 	}
-	for p, code := range now {
+	for p, code := range now.paths {
 		set[p] = code
 	}
-	var head map[string]headSide // read when a file clean before needs it
+	if s.head != "" && now.head != s.head {
+		// The command moved HEAD (a commit, reset or checkout): files it
+		// changed may be clean now, so name them from the two commits.
+		if out, err := git(s.root, "diff", "--name-only", "-z", "--no-renames", "--no-textconv", s.head, "HEAD"); err == nil {
+			for _, p := range strings.Split(string(out), "\x00") {
+				if _, ok := set[p]; !ok && p != "" {
+					set[p] = ""
+				}
+			}
+		}
+	}
+	// What a file clean before the command held is what the commit HEAD
+	// named before the command has.
+	var clean []string
+	for p, code := range set {
+		if _, ok := s.dirty[p]; !ok && code != "??" {
+			clean = append(clean, p)
+		}
+	}
+	var olds map[string]oldFile
+	if len(clean) > 0 && s.head != "" {
+		sort.Strings(clean)
+		olds = readOld(s.root, s.head, clean)
+	}
 	var changes []change
 	for _, p := range sortedKeys(set) {
 		budget := int64(snapshotBudget)
@@ -212,26 +258,18 @@ func (s *snapshot) after() []acp.ToolCallContent {
 		c := change{path: p, new: cur}
 		if prev, ok := s.dirty[p]; ok {
 			c.old = prev
-			c.oldText = string(prev.data)
 		} else if set[p] != "??" {
-			// Clean before: what it held is what the last commit has.
-			if head == nil {
-				head = readHead(s.root)
-			}
-			h, ok := head[p]
+			o, ok := olds[p]
 			if !ok {
 				continue
 			}
-			c.old = fileState{exists: true, data: []byte(h.old)}
-			c.oldText = h.old
-			if h.binary {
-				c.binary = true
-			}
+			c.old = o.state
 		}
+		c.oldText = string(c.old.data)
 		if same(c.old, c.new) {
 			continue
 		}
-		c.binary = c.binary || c.old.binary() || c.new.binary()
+		c.binary = c.old.binary() || c.new.binary()
 		c.tooBig = c.old.big || c.new.big
 		changes = append(changes, c)
 	}
@@ -271,73 +309,71 @@ func (s *snapshot) after() []acp.ToolCallContent {
 	return blocks
 }
 
-// readHead reads what the last commit held of every tracked file that now
-// differs from it, in one git call. With full-file context, each file's old
-// text is its context and removed lines.
-func readHead(root string) map[string]headSide {
-	out, err := git(root, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-renames", "--unified=2000000000")
+// oldFile is a path as a commit has it.
+type oldFile struct {
+	state fileState
+}
+
+// readOld reads paths as the commit has them, in one git call. A file larger
+// than the limit is not read into memory: it comes back big, and is only
+// listed.
+func readOld(root, commit string, paths []string) map[string]oldFile {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "cat-file", "--batch")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	var in strings.Builder
+	for _, p := range paths {
+		in.WriteString(commit + ":" + p + "\n")
+	}
+	cmd.Stdin = strings.NewReader(in.String())
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil
 	}
-	res := map[string]headSide{}
-	var cur string
-	var side headSide
-	var old []string
-	inHunk, valid, lastWasOld := false, false, false
-	flush := func() {
-		if valid {
-			side.old = strings.Join(old, "")
-			res[cur] = side
-		}
-		side, old, inHunk, valid = headSide{}, nil, false, false
+	if err := cmd.Start(); err != nil {
+		return nil
 	}
-	for _, line := range strings.SplitAfter(string(out), "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			flush()
-			cur, valid = diffPath(strings.TrimRight(line[len("diff --git "):], "\n"))
-		case !valid:
-		case !inHunk && strings.HasPrefix(line, "Binary files "):
-			side.binary = true
-		case !inHunk && strings.HasPrefix(line, "@@"):
-			inHunk = true
-		case !inHunk:
-		case strings.HasPrefix(line, "\\"):
-			// "No newline at end of file" refers to the line before it.
-			if n := len(old); n > 0 && lastWasOld {
-				old[n-1] = strings.TrimSuffix(old[n-1], "\n")
+	res := map[string]oldFile{}
+	r := bufio.NewReader(stdout)
+	budget := int64(snapshotBudget)
+	for _, p := range paths {
+		header, err := r.ReadString('\n')
+		if err != nil {
+			break
+		}
+		f := strings.Fields(header)
+		if len(f) == 2 && f[1] == "missing" {
+			res[p] = oldFile{} // not in that commit: it did not exist
+			continue
+		}
+		if len(f) != 3 {
+			break
+		}
+		size, err := strconv.ParseInt(f[2], 10, 64)
+		if err != nil {
+			break
+		}
+		st := fileState{exists: true, size: size}
+		if f[1] != "blob" || size > maxDiffBytes || size > budget {
+			st.big = true
+			if _, err := io.CopyN(io.Discard, r, size+1); err != nil {
+				break
 			}
-		case strings.HasPrefix(line, "-"), strings.HasPrefix(line, " "):
-			old = append(old, line[1:])
-			lastWasOld = true
-		case strings.HasPrefix(line, "+"):
-			lastWasOld = false
+			if f[1] != "blob" {
+				continue // a submodule or the like: no text to compare
+			}
+		} else {
+			buf := make([]byte, size+1) // the content and its newline
+			if _, err := io.ReadFull(r, buf); err != nil {
+				break
+			}
+			budget -= size
+			st.data = buf[:size]
 		}
+		res[p] = oldFile{state: st}
 	}
-	flush()
+	cmd.Process.Kill()
+	cmd.Wait()
 	return res
-}
-
-// diffPath takes the path out of the rest of a "diff --git a/P b/P" line.
-// Without renames both sides name the same path.
-func diffPath(rest string) (string, bool) {
-	if strings.HasPrefix(rest, `"`) {
-		i := strings.Index(rest, `" "`)
-		if i < 0 {
-			return "", false
-		}
-		p, err := strconv.Unquote(rest[:i+1])
-		if err != nil || !strings.HasPrefix(p, "a/") {
-			return "", false
-		}
-		return p[2:], true
-	}
-	if len(rest) < 5 || len(rest)%2 == 0 {
-		return "", false
-	}
-	half := (len(rest) - 1) / 2
-	if !strings.HasPrefix(rest, "a/") || rest[half] != ' ' || rest[half+1:half+3] != "b/" {
-		return "", false
-	}
-	return rest[2:half], true
 }

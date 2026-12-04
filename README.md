@@ -220,7 +220,7 @@ thought chunks, and each bash call is a `tool_call` of kind `execute`.
 When the session's directory is in a git repository, the final update of a call
 also carries a `diff` content block (path, old text, new text) for each file the
 command changed, tracked or new and not ignored: the tree is compared before and
-after the command (`git status`, plus `git diff HEAD` when a tracked file changed).
+after the command (`git status`, plus `git cat-file` for the old text of tracked files, read from the commit HEAD named before the command).
 At most 20 files and 200 kB of text are shown per command; beyond that, and for
 binary files, the paths are listed in a text block instead. Commands that run
 at the same time share one tree, so a change may show on more than one of them.

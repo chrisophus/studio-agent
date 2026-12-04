@@ -23,7 +23,7 @@ func repo(t *testing.T) string {
 	}
 	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "t@example.com"}, {"config", "user.name", "t"}} {
 		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
-			t.Skipf("git: %v %s", err, out)
+			t.Fatalf("git: %v %s", err, out)
 		}
 	}
 	write(t, dir, ".gitignore", "*.log\n")
@@ -178,5 +178,21 @@ func TestNoDiffWhenSwitchedOff(t *testing.T) {
 	u := runCommand(t, dir, "echo hi > a.txt")
 	if content, _ := u.Content.Value(); len(content) != 1 {
 		t.Errorf("content = %+v", content)
+	}
+}
+
+func TestNoDiffForModeOnlyChange(t *testing.T) {
+	dir := repo(t)
+	d, texts := diffsOf(runCommand(t, dir, "chmod +x tracked.txt"))
+	if len(d) != 0 || len(texts) != 0 {
+		t.Errorf("diffs = %+v, texts = %v", d, texts)
+	}
+}
+
+func TestDiffOfEditThenCommit(t *testing.T) {
+	dir := repo(t)
+	d, _ := diffsOf(runCommand(t, dir, "sed -i s/two/three/ tracked.txt && git commit -qam edit"))
+	if len(d) != 1 || d[0].NewText != "one\nthree\n" || d[0].OldText == nil || *d[0].OldText != "one\ntwo\n" {
+		t.Errorf("diff = %+v", d)
 	}
 }
