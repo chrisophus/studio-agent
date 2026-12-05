@@ -275,3 +275,17 @@ func TestConfirm(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestMode(t *testing.T) {
+	if c := load(t, `{"mode": "interactive"}`); c.Mode != "interactive" {
+		t.Errorf("mode = %q", c.Mode)
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(`{"mode": "interctive"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", p)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "mode") {
+		t.Errorf("err = %v", err)
+	}
+}

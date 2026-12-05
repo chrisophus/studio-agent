@@ -269,6 +269,9 @@ func Load() (*Config, error) {
 	if c.Confirm != "" && c.Confirm != ConfirmDestructive {
 		return nil, fmt.Errorf("confirm %q is not supported (want %q or nothing)", c.Confirm, ConfirmDestructive)
 	}
+	if c.Mode != "" && c.Mode != "task" && c.Mode != "interactive" {
+		return nil, fmt.Errorf("mode %q is not supported (want \"task\", \"interactive\" or nothing)", c.Mode)
+	}
 	if c.DefaultTimeoutS == 0 {
 		c.DefaultTimeoutS = 120
 	}

@@ -133,8 +133,14 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 		return acp.NewSessionResponse{}, invalid("_meta.confirm must be a string")
 	}
 	mode := s.cfg.Mode
-	if raw, ok := p.Meta["mode"]; ok && json.Unmarshal(raw, &mode) != nil {
-		return acp.NewSessionResponse{}, invalid("_meta.mode must be a string")
+	if raw, ok := p.Meta["mode"]; ok {
+		var m string
+		if json.Unmarshal(raw, &m) != nil {
+			return acp.NewSessionResponse{}, invalid("_meta.mode must be a string")
+		}
+		if m != "" {
+			mode = m
+		}
 	}
 	if !agent.ValidMode(mode) {
 		return acp.NewSessionResponse{}, invalid("_meta.mode %q is not supported (want %q or %q)", mode, agent.ModeTask, agent.ModeInteractive)
