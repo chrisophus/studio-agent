@@ -468,7 +468,7 @@ func secCell(v *float64) string {
 // studio-agent counts under its own name: "studio-agent edit".
 var toolNames = []string{"gorefactor", "tsrefactor", "redline", "gh"}
 
-var selfSubs = []string{"edit", "sub", "ask", "decide"}
+var selfSubs = []string{"edit", "sub", "ask", "search", "decide"}
 
 // ToolNames lists the known tools a command runs, one entry per use. A tool
 // is the first word of a command, where commands are split at ; & | ( ) { } a
