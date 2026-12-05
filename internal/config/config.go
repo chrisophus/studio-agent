@@ -114,19 +114,34 @@ func InOpenShell() bool {
 	return err == nil
 }
 
+// HideMemoryEnv reads STUDIO_AGENT_HIDE_MEMORY: 0/1, false/true, off/on or
+// no/yes, in any case, around which spaces are ignored. ok is false when the
+// variable is unset, empty or not understood.
+func HideMemoryEnv() (hide, ok bool) {
+	raw := os.Getenv("STUDIO_AGENT_HIDE_MEMORY")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return false, false
+	case "0", "false", "off", "no":
+		return false, true
+	case "1", "true", "on", "yes":
+		return true, true
+	}
+	return false, false
+}
+
 // HidesMemory decides whether the agent makes itself non-dumpable, and
 // whether it is inside OpenShell, where it does not by default: the
 // supervisor there cannot inspect such a process and refuses its sockets.
-// STUDIO_AGENT_HIDE_MEMORY (0 or 1) wins over the settings file's
+// STUDIO_AGENT_HIDE_MEMORY (see HideMemoryEnv) wins over the settings file's
 // hide_memory, which wins over the default. A file that cannot be read or
 // parsed counts as absent here; Load reports it.
 func HidesMemory() (hide, openshell bool) {
 	openshell = InOpenShell()
-	switch os.Getenv("STUDIO_AGENT_HIDE_MEMORY") {
-	case "0":
-		return false, openshell
-	case "1":
-		return true, openshell
+	if v, ok := HideMemoryEnv(); ok {
+		return v, openshell
+	} else if raw := os.Getenv("STUDIO_AGENT_HIDE_MEMORY"); strings.TrimSpace(raw) != "" {
+		fmt.Fprintf(os.Stderr, "studio-agent: ignoring STUDIO_AGENT_HIDE_MEMORY=%q: use 0 or 1\n", raw)
 	}
 	var c struct {
 		HideMemory *bool `json:"hide_memory"`

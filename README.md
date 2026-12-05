@@ -132,7 +132,7 @@ What helper calls cost is added to the session's meter.
 environment of bash commands. On Linux the agent also makes itself
 non-dumpable, so a command cannot read the keys from `/proc/<pid>/environ`
 (or attach a debugger to the agent). This is the `"hide_memory"` setting
-(`STUDIO_AGENT_HIDE_MEMORY=0|1` overrides it), on by default. Inside OpenShell
+(`STUDIO_AGENT_HIDE_MEMORY=0|1` (also false/true, off/on) overrides it), on by default. Inside OpenShell
 (the directory `/.openshell` exists) the agent turns it off and says so once on
 stderr: OpenShell's supervisor has to inspect a process to decide what it may
 do, and refuses a non-dumpable one its sockets and connections. There the

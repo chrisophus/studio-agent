@@ -222,3 +222,16 @@ func TestOpenShellTurnsHidingMemoryOff(t *testing.T) {
 		t.Error("the variable should turn hiding back on inside OpenShell")
 	}
 }
+
+func TestHideMemoryEnvSpellings(t *testing.T) {
+	for v, want := range map[string]struct{ hide, ok bool }{
+		"0": {false, true}, " false ": {false, true}, "OFF": {false, true}, "no": {false, true},
+		"1": {true, true}, "True": {true, true}, "on": {true, true},
+		"": {false, false}, "maybe": {false, false},
+	} {
+		t.Setenv("STUDIO_AGENT_HIDE_MEMORY", v)
+		if hide, ok := HideMemoryEnv(); hide != want.hide || ok != want.ok {
+			t.Errorf("%q: got %v, %v", v, hide, ok)
+		}
+	}
+}

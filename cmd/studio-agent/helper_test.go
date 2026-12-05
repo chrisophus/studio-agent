@@ -198,7 +198,7 @@ func TestUnbindableHelperSocketStillGivesAWorkingPrompt(t *testing.T) {
 	// there both fail.
 	blocker := filepath.Join(s.Dir, "helpers.sock")
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o755); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	if len(blocker) > 103 {
 		t.Skip("the socket would go to a temporary directory")

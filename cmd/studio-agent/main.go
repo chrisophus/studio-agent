@@ -272,7 +272,7 @@ func printer(asJSON, quiet bool) agent.Events {
 // environment say not to; inside OpenShell it is off by default, and says so.
 func protectMemory() {
 	hide, openshell := config.HidesMemory()
-	if !hide && openshell && os.Getenv("STUDIO_AGENT_HIDE_MEMORY") == "" {
+	if _, set := config.HideMemoryEnv(); !hide && openshell && !set {
 		fmt.Fprintln(os.Stderr, "studio-agent: running inside OpenShell: not hiding this process's memory; keep the model key out of this sandbox (an OpenShell provider or a relay token)")
 	}
 	if hide {
