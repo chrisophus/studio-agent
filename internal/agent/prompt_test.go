@@ -23,7 +23,7 @@ func TestToolLinesOnlyForToolsOnPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "gorefactor"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	list := toolList(systemPrompt("t.json", "img", "studio-agent", nil, false))
+	list := toolList(systemPrompt("t.json", "img", "studio-agent", nil, false, nil))
 	if !strings.Contains(list, "- redline: ") {
 		t.Errorf("no redline line:\n%s", list)
 	}
@@ -45,7 +45,7 @@ func TestToolListStaysShort(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list := toolList(systemPrompt("t.json", "img", "studio-agent", []string{"cheap", "strong"}, true))
+	list := toolList(systemPrompt("t.json", "img", "studio-agent", []string{"cheap", "strong"}, true, nil))
 	if n := len(strings.Fields(list)); n >= 120 {
 		t.Errorf("the tool list is %d words, want under 120:\n%s", n, list)
 	}

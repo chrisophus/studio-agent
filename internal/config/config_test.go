@@ -275,3 +275,27 @@ func TestConfirm(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestMergeMCPSessionWinsOnANameClash(t *testing.T) {
+	base := []MCPServer{{Name: "a", Command: "cfg-a"}, {Name: "b", Command: "cfg-b"}}
+	got := MergeMCP(base, []MCPServer{{Name: "b", Command: "sess-b"}, {Name: "c", Command: "sess-c"}})
+	var names []string
+	for _, m := range got {
+		names = append(names, m.Name+"="+m.Command)
+	}
+	if want := "a=cfg-a b=sess-b c=sess-c"; strings.Join(names, " ") != want {
+		t.Errorf("merged %v, want %s", names, want)
+	}
+	if base[1].Command != "cfg-b" {
+		t.Error("the config's list was changed")
+	}
+}
+
+func TestMCPServerTransportIsInferred(t *testing.T) {
+	for m, want := range map[string]string{`{"name":"a","command":"x"}`: "stdio", `{"name":"a","url":"http://x"}`: "http", `{"name":"a","type":"sse","url":"http://x"}`: "sse"} {
+		var s MCPServer
+		if err := json.Unmarshal([]byte(m), &s); err != nil || s.Transport() != want {
+			t.Errorf("%s: %q %v", m, s.Transport(), err)
+		}
+	}
+}

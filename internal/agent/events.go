@@ -21,7 +21,8 @@ const EventsFile = "events.jsonl"
 // Event is one line of the event log. Which fields are set depends on Type.
 type Event struct {
 	Time time.Time `json:"time"`
-	// Type is "prompt", "model", "command", "edit", "reread", "tier" or "checks".
+	// Type is "prompt", "model", "command", "edit", "reread", "tier",
+	// "checks", "mcp" (a call) or "mcp_start" (a server started or failed).
 	Type string `json:"type"`
 
 	// Phase is "start" or "end" for a prompt event.
@@ -46,6 +47,10 @@ type Event struct {
 	ToolCalls int    `json:"tool_calls,omitempty"`
 	Retries   int    `json:"retries,omitempty"`
 	Error     string `json:"error,omitempty"`
+
+	// Server and Tool are an MCP call's (Server also an mcp_start event's).
+	Server string `json:"server,omitempty"`
+	Tool   string `json:"tool,omitempty"`
 
 	// Command is a command's first 200 bytes.
 	Command     string `json:"command,omitempty"`

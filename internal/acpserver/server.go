@@ -45,6 +45,13 @@ func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer)
 	case <-s.conn.Done():
 	case <-ctx.Done():
 	}
+	s.mu.Lock()
+	open := s.sessions
+	s.sessions = map[acp.SessionId]*agent.Session{}
+	s.mu.Unlock()
+	for _, sess := range open {
+		sess.Close()
+	}
 	return nil
 }
 
@@ -61,6 +68,7 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 		AuthMethods:     []acp.AuthMethod{},
 		AgentCapabilities: acp.AgentCapabilities{
 			LoadSession:        true,
+			McpCapabilities:    acp.McpCapabilities{Http: true},
 			PromptCapabilities: acp.PromptCapabilities{Image: true, EmbeddedContext: true},
 			SessionCapabilities: acp.SessionCapabilities{
 				SystemPrompt: &acp.SessionSystemPromptCapabilities{},
@@ -133,7 +141,7 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 		return acp.NewSessionResponse{}, invalid("_meta.confirm must be a string")
 	}
 	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system,
-		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm})
+		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm, MCPServers: mcpServers(p.McpServers)})
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -146,6 +154,40 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 		resp["confirm"] = map[string]any{"mode": config.ConfirmDestructive, "decisionModel": model}
 	}
 	return acp.NewSessionResponse{SessionId: id, Meta: meta(resp)}, nil
+}
+
+// mcpServers turns the servers a client sent into the agent's own shape. A
+// transport the agent does not speak (sse, acp) is kept with its type, so that
+// it is reported as not started instead of silently dropped.
+func mcpServers(in []acp.McpServer) []config.MCPServer {
+	var out []config.MCPServer
+	pairs := func(env []acp.EnvVariable) []config.NameValue {
+		var nv []config.NameValue
+		for _, e := range env {
+			nv = append(nv, config.NameValue{Name: e.Name, Value: e.Value})
+		}
+		return nv
+	}
+	headers := func(hs []acp.HttpHeader) []config.NameValue {
+		var nv []config.NameValue
+		for _, h := range hs {
+			nv = append(nv, config.NameValue{Name: h.Name, Value: h.Value})
+		}
+		return nv
+	}
+	for _, m := range in {
+		switch {
+		case m.Stdio != nil:
+			out = append(out, config.MCPServer{Name: m.Stdio.Name, Type: "stdio", Command: m.Stdio.Command, Args: m.Stdio.Args, Env: pairs(m.Stdio.Env)})
+		case m.Http != nil:
+			out = append(out, config.MCPServer{Name: m.Http.Name, Type: "http", URL: m.Http.Url, Headers: headers(m.Http.Headers)})
+		case m.Sse != nil:
+			out = append(out, config.MCPServer{Name: m.Sse.Name, Type: "sse", URL: m.Sse.Url})
+		case m.Acp != nil:
+			out = append(out, config.MCPServer{Name: m.Acp.Name, Type: "acp"})
+		}
+	}
+	return out
 }
 
 func sessionDir(id acp.SessionId) (string, error) {
@@ -180,6 +222,9 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	sess, err := s.get(p.SessionId)
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
+	}
+	if len(p.McpServers) > 0 {
+		sess.SetMCPServers(mcpServers(p.McpServers))
 	}
 	// The conversation must not change while it is read.
 	s.mu.Lock()
@@ -306,8 +351,12 @@ func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp
 
 func (s *server) CloseSession(_ context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	s.mu.Lock()
+	sess := s.sessions[p.SessionId]
 	delete(s.sessions, p.SessionId)
 	s.mu.Unlock()
+	if sess != nil {
+		sess.Close()
+	}
 	return acp.CloseSessionResponse{}, nil
 }
 
@@ -317,8 +366,12 @@ func (s *server) DeleteSession(_ context.Context, p acp.DeleteSessionRequest) (a
 		return acp.DeleteSessionResponse{}, err
 	}
 	s.mu.Lock()
+	sess := s.sessions[p.SessionId]
 	delete(s.sessions, p.SessionId)
 	s.mu.Unlock()
+	if sess != nil {
+		sess.Close()
+	}
 	return acp.DeleteSessionResponse{}, os.RemoveAll(dir)
 }
 

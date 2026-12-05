@@ -47,6 +47,12 @@ type HelperRequest struct {
 	// Cwd is where a sub-agent works.
 	Cwd       string   `json:"cwd,omitempty"`
 	Questions []string `json:"questions,omitempty"`
+	// Server, Tool and Args are an MCP call's: the server's name, the tool's,
+	// and the arguments as JSON text. Kind is "mcp_list" (Server optional) or
+	// "mcp_call".
+	Server string `json:"server,omitempty"`
+	Tool   string `json:"tool,omitempty"`
+	Args   string `json:"args,omitempty"`
 }
 
 // HelperResult is what the helper prints and whether it failed.
@@ -68,6 +74,8 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		res, err = helperSub(ctx, cfg, dir, req)
 	case "decide":
 		res, err = helperDecide(ctx, cfg, dir, req)
+	case "mcp_list", "mcp_call":
+		err = fmt.Errorf("MCP servers belong to a session: run this from a command the agent started")
 	default:
 		err = fmt.Errorf("unknown helper %q", req.Kind)
 	}
@@ -286,7 +294,11 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	if err := json.Unmarshal(line, &req); err != nil {
 		res.Error = "bad helper request: " + err.Error()
 	} else {
-		res = RunHelper(ctx, s.cfg, s.Dir, req)
+		if strings.HasPrefix(req.Kind, "mcp_") {
+			res = s.runMCP(ctx, req)
+		} else {
+			res = RunHelper(ctx, s.cfg, s.Dir, req)
+		}
 	}
 	b, _ := json.Marshal(res)
 	_, _ = conn.Write(append(b, '\n'))

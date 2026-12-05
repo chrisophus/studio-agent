@@ -18,6 +18,10 @@ import (
 // TestMain lets the test binary stand in for studio-agent, so commands the
 // loop runs can call `studio-agent ask` and the rest.
 func TestMain(m *testing.M) {
+	if os.Getenv("STUDIO_AGENT_TEST_MCP") == "1" {
+		fakeMCPServer()
+		os.Exit(0)
+	}
 	if os.Getenv("STUDIO_AGENT_TEST_AS_MAIN") == "1" {
 		main()
 		os.Exit(0)

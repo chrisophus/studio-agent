@@ -1,0 +1,410 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+)
+
+// MCP servers are commands, not tools: the agent process starts them (outside
+// --sandbox, with the environment their configuration gives) and holds the
+// connections for the session; the model reaches them with `studio-agent mcp
+// list` and `mcp call`, which go through the helper socket like `ask`.
+
+// mcpServer is one server of a session: its connection, or why there is none.
+type mcpServer struct {
+	name string
+	c    mcpClient
+	err  error
+}
+
+// mcpHub holds a session's MCP connections.
+type mcpHub struct {
+	servers []*mcpServer
+}
+
+func (h *mcpHub) find(name string) *mcpServer {
+	for _, s := range h.servers {
+		if s.name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+func (h *mcpHub) names() string {
+	var n []string
+	for _, s := range h.servers {
+		n = append(n, s.name)
+	}
+	return strings.Join(n, ", ")
+}
+
+func (h *mcpHub) close() {
+	var wg sync.WaitGroup
+	for _, s := range h.servers {
+		if s.c != nil {
+			wg.Add(1)
+			go func() { defer wg.Done(); s.c.close() }()
+		}
+	}
+	wg.Wait()
+}
+
+// startMCP starts the servers at the same time. started is called for each
+// one, from its own goroutine, with how long it took and why it failed.
+func startMCP(ctx context.Context, servers []config.MCPServer, env []string, cwd string, started func(name string, took time.Duration, err error)) *mcpHub {
+	h := &mcpHub{}
+	for _, m := range servers {
+		h.servers = append(h.servers, &mcpServer{name: m.Name})
+	}
+	var wg sync.WaitGroup
+	for i, m := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t0 := time.Now()
+			c, err := connectMCP(ctx, m, env, cwd)
+			h.servers[i].c, h.servers[i].err = c, err
+			started(m.Name, time.Since(t0), err)
+		}()
+	}
+	wg.Wait()
+	return h
+}
+
+// SetMCPServers sets the servers a client sent for this session. They are
+// merged with the config's, theirs winning on a name clash. It takes effect
+// from the next prompt, if the servers have not been started yet.
+func (s *Session) SetMCPServers(servers []config.MCPServer) {
+	s.mcpMu.Lock()
+	s.mcpServers = config.MergeMCP(s.cfg.MCPServers, servers)
+	s.mcpMu.Unlock()
+}
+
+// Close ends what the session holds open: its MCP connections. A session
+// can be prompted again afterwards; its servers are started again.
+func (s *Session) Close() {
+	s.mcpMu.Lock()
+	h := s.mcp
+	s.mcp = nil
+	s.mcpMu.Unlock()
+	if h != nil {
+		h.close()
+	}
+}
+
+// ensureMCP starts the session's MCP servers once. A server that fails is
+// reported as a thought and in the events, and the session goes on without it.
+func (s *Session) ensureMCP(ctx context.Context, ev Events) {
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcp != nil || len(s.mcpServers) == 0 {
+		return
+	}
+	var tmu sync.Mutex
+	h := startMCP(ctx, s.mcpServers, s.mcpEnv(), s.Meta.Cwd, func(name string, took time.Duration, err error) {
+		f := map[string]any{"server": name, "seconds": took.Seconds()}
+		if err != nil {
+			f["error"] = err.Error()
+			if ev.Thought != nil {
+				tmu.Lock()
+				ev.Thought(fmt.Sprintf("MCP server %s did not start: %v\n", name, err))
+				tmu.Unlock()
+			}
+		}
+		s.event("mcp_start", f)
+	})
+	if ctx.Err() != nil {
+		// Cut short by a cancel: start again at the next prompt.
+		h.close()
+		return
+	}
+	s.mcp = h
+}
+
+// mcpEnv is the environment of an MCP server: the agent's own without the
+// model keys, which no server needs.
+func (s *Session) mcpEnv() []string {
+	keys := map[string]bool{}
+	for _, k := range s.cfg.KeyEnvs() {
+		keys[k] = true
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !keys[name] {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+// mcpNames are the servers' names, for the system prompt.
+func mcpNames(servers []config.MCPServer) []string {
+	var n []string
+	for _, m := range servers {
+		n = append(n, m.Name)
+	}
+	return n
+}
+
+// runMCP answers `mcp list` and `mcp call`, and records a call in the events.
+func (s *Session) runMCP(ctx context.Context, req HelperRequest) HelperResult {
+	s.mcpMu.Lock()
+	h := s.mcp
+	s.mcpMu.Unlock()
+	if h == nil {
+		return HelperResult{Error: "this session has no MCP servers"}
+	}
+	switch req.Kind {
+	case "mcp_list":
+		out, err := h.list(ctx, req.Server)
+		return result(out, err)
+	case "mcp_call":
+		t0 := time.Now()
+		out, err := h.call(ctx, req)
+		f := map[string]any{"server": req.Server, "tool": req.Tool, "seconds": time.Since(t0).Seconds(), "output_bytes": len(out)}
+		if err != nil {
+			f["error"] = err.Error()
+		}
+		s.event("mcp", f)
+		return result(out, err)
+	}
+	return HelperResult{Error: "unknown helper " + req.Kind}
+}
+
+func result(out string, err error) HelperResult {
+	res := HelperResult{Stdout: out}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
+}
+
+func (h *mcpHub) server(name string) (*mcpServer, error) {
+	s := h.find(name)
+	switch {
+	case s == nil:
+		return nil, fmt.Errorf("no MCP server %q (there are: %s)", name, h.names())
+	case s.err != nil:
+		return nil, fmt.Errorf("MCP server %s did not start: %w", name, s.err)
+	}
+	return s, nil
+}
+
+type mcpTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+}
+
+// list prints each tool of the server (or of every server) as one line of
+// compact JSON, under a line naming the server.
+func (h *mcpHub) list(ctx context.Context, name string) (string, error) {
+	targets := h.servers
+	if name != "" {
+		s, err := h.server(name)
+		if err != nil {
+			return "", err
+		}
+		targets = []*mcpServer{s}
+	}
+	var b strings.Builder
+	for _, s := range targets {
+		fmt.Fprintf(&b, "# %s\n", s.name)
+		if s.err != nil {
+			fmt.Fprintf(&b, "did not start: %v\n", s.err)
+			continue
+		}
+		cursor := ""
+		for {
+			params := map[string]any{}
+			if cursor != "" {
+				params["cursor"] = cursor
+			}
+			raw, err := s.c.call(ctx, "tools/list", params)
+			if err != nil {
+				if name != "" {
+					return b.String(), err
+				}
+				fmt.Fprintf(&b, "tools/list failed: %v\n", err)
+				break
+			}
+			var page struct {
+				Tools      []mcpTool `json:"tools"`
+				NextCursor string    `json:"nextCursor"`
+			}
+			if err := json.Unmarshal(raw, &page); err != nil {
+				return b.String(), fmt.Errorf("%s: unreadable tools/list answer: %w", s.name, err)
+			}
+			for _, t := range page.Tools {
+				var line bytes.Buffer
+				enc := json.NewEncoder(&line)
+				enc.SetEscapeHTML(false)
+				_ = enc.Encode(t)
+				b.Write(line.Bytes())
+			}
+			if page.NextCursor == "" || page.NextCursor == cursor {
+				break
+			}
+			cursor = page.NextCursor
+		}
+	}
+	return b.String(), nil
+}
+
+type mcpContent struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text"`
+	Data     string          `json:"data"`
+	MimeType string          `json:"mimeType"`
+	URI      string          `json:"uri"`
+	Name     string          `json:"name"`
+	Resource *mcpResource    `json:"resource"`
+	Raw      json.RawMessage `json:"-"`
+}
+
+type mcpResource struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType"`
+	Text     string `json:"text"`
+	Blob     string `json:"blob"`
+}
+
+// call runs one tool and renders its result as text. A tool's own error is
+// returned as an error carrying what the tool said.
+func (h *mcpHub) call(ctx context.Context, req HelperRequest) (string, error) {
+	s, err := h.server(req.Server)
+	if err != nil {
+		return "", err
+	}
+	var args any = map[string]any{}
+	if strings.TrimSpace(req.Args) != "" {
+		var m any
+		if err := json.Unmarshal([]byte(req.Args), &m); err != nil {
+			return "", fmt.Errorf("the arguments are not JSON: %w", err)
+		}
+		if _, ok := m.(map[string]any); !ok {
+			return "", errors.New("the arguments must be a JSON object")
+		}
+		args = m
+	}
+	raw, err := s.c.call(ctx, "tools/call", map[string]any{"name": req.Tool, "arguments": args})
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		Content           []mcpContent    `json:"content"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
+		IsError           bool            `json:"isError"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return "", fmt.Errorf("unreadable tools/call answer: %w", err)
+	}
+	var parts []string
+	for i, c := range r.Content {
+		parts = append(parts, renderContent(c, req, i))
+	}
+	if len(parts) == 0 && len(r.StructuredContent) > 0 && string(r.StructuredContent) != "null" {
+		parts = append(parts, string(r.StructuredContent))
+	}
+	out := strings.Join(parts, "\n")
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	if r.IsError {
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = "the tool failed without a message"
+		}
+		return "", errors.New(msg)
+	}
+	return out, nil
+}
+
+// renderContent turns one content item into text: text as it is, an image
+// saved under out/ in the command's directory with its path printed, anything
+// else named with its size.
+func renderContent(c mcpContent, req HelperRequest, i int) string {
+	switch c.Type {
+	case "text":
+		return strings.TrimRight(c.Text, "\n")
+	case "image":
+		data, err := base64.StdEncoding.DecodeString(c.Data)
+		if err != nil {
+			return fmt.Sprintf("[image %s: unreadable data]", c.MimeType)
+		}
+		rel, err := saveImage(req, i, c.MimeType, data)
+		if err != nil {
+			return fmt.Sprintf("[image %s, %d bytes: not saved: %v]", c.MimeType, len(data), err)
+		}
+		return fmt.Sprintf("[image %s, %d bytes saved to %s]", c.MimeType, len(data), rel)
+	case "audio":
+		return fmt.Sprintf("[audio %s, %d bytes]", c.MimeType, decodedSize(c.Data))
+	case "resource_link":
+		return fmt.Sprintf("[resource_link %s %s]", c.Name, c.URI)
+	case "resource":
+		if r := c.Resource; r != nil {
+			if r.Text != "" {
+				return strings.TrimRight(r.Text, "\n")
+			}
+			return fmt.Sprintf("[resource %s %s, %d bytes]", r.URI, r.MimeType, decodedSize(r.Blob))
+		}
+	}
+	return fmt.Sprintf("[%s content, %d bytes]", c.Type, len(c.Data)+len(c.Text))
+}
+
+func decodedSize(b64 string) int {
+	if b, err := base64.StdEncoding.DecodeString(b64); err == nil {
+		return len(b)
+	}
+	return len(b64)
+}
+
+// saveImage writes an image to out/ under the command's directory and returns
+// the path relative to it.
+func saveImage(req HelperRequest, i int, mime string, data []byte) (string, error) {
+	cwd := req.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	ext := "bin"
+	if _, sub, ok := strings.Cut(strings.ToLower(mime), "/"); ok {
+		sub, _, _ = strings.Cut(sub, ";")
+		switch sub {
+		case "jpeg":
+			ext = "jpg"
+		case "svg+xml":
+			ext = "svg"
+		case "":
+		default:
+			ext = sub
+		}
+	}
+	name := fmt.Sprintf("%s-%s-%s-%d.%s", safeName(req.Server), safeName(req.Tool), time.Now().Format("150405.000"), i, ext)
+	rel := filepath.Join("out", name)
+	if err := os.MkdirAll(filepath.Join(cwd, "out"), 0o755); err != nil {
+		return "", err
+	}
+	return rel, os.WriteFile(filepath.Join(cwd, rel), data, 0o644)
+}
+
+func safeName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, s)
+}

@@ -52,7 +52,7 @@ func onPath(name, path string) bool {
 
 // systemPrompt builds a session's system prompt. It is built once and stored:
 // changing it mid-session would invalidate the model's earlier reasoning.
-func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDecision bool, extra ...string) string {
+func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDecision bool, mcp []string, extra ...string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, corePrompt, transcriptPath, imagePart)
 
@@ -70,6 +70,9 @@ func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDec
 	}
 	if hasDecision {
 		fmt.Fprintf(&b, "- %s decide \"<yes/no question>\" ...: probability of yes per question, about stdin.\n", self)
+	}
+	if len(mcp) > 0 {
+		fmt.Fprintf(&b, "- %[1]s mcp list [server] / mcp call <server> <tool> '<json>': tools of MCP servers (%[2]s); list shows each tool's input schema.\n", self, strings.Join(mcp, ", "))
 	}
 	b.WriteString("What these calls cost is included in the line the framework appends.")
 
