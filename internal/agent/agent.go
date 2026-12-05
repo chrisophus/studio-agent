@@ -100,6 +100,8 @@ type Meta struct {
 	// command, "off" for one that never does, and empty for one that follows
 	// the config.
 	Confirm string `json:"confirm,omitempty"`
+	// Instructions are the instruction files read into the system prompt.
+	Instructions []InstructionFile `json:"instructions,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -217,6 +219,7 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
 	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
+	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
 	if o.Tier == config.Auto {
 		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
 	} else if err := s.setTier(o.Tier, setup); err != nil {
@@ -224,6 +227,9 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
+	}
+	if len(s.Meta.Instructions) > 0 {
+		s.event("instructions", map[string]any{"files": s.Meta.Instructions})
 	}
 	if on, model := s.Confirming(); on {
 		s.event("confirm", map[string]any{"mode": config.ConfirmDestructive, "decision_model": model})

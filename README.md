@@ -31,6 +31,20 @@ runs the loop, and the cheaper models are commands it can call.
   when the driver has set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
   each tool installed in the environment. No workflow and no rules.
+- **Instruction files.** When a session starts, the agent reads notes into the
+  system prompt, after the tool lines, each under a line naming its path:
+  `AGENTS.md` in the directory of the settings file (`~/.config/studio-agent/`
+  or `$STUDIO_AGENT_CONFIG`'s directory), then, from the repository root (the
+  working directory when it is not in a repository) down to the working
+  directory, each directory's `AGENTS.md`, or its `CLAUDE.md` when it has no
+  `AGENTS.md`. The nearest file is last. The total is capped at 40 kB: the
+  nearest files stay whole and the farther ones are replaced by one line
+  listing their paths. Missing or unreadable files are skipped. The files are
+  read once, at `session/new` or `run`; `session/load` and resume keep the
+  prompt the session started with, and a driver's `systemPrompt` (append mode)
+  still comes after them. The files read and their sizes are in `meta.json`
+  (`instructions`) and in an `instructions` event. Set
+  `STUDIO_AGENT_NO_INSTRUCTIONS` (to anything) to turn this off.
 
 No permission system: the sandbox the agent runs in is the boundary. Run it
 where the worst it can do is put up a bad pull request.
