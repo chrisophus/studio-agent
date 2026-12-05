@@ -41,6 +41,9 @@ func onPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Commands run in a login shell whose profile may put an installed
+	// studio-agent in front; the agent puts this directory first again.
+	t.Setenv(agent.TestDirEnv, bin)
 	t.Setenv("STUDIO_AGENT_TEST_AS_MAIN", "1")
 	// Without the socket a helper would fall back to a config file; make
 	// sure there is none to find.
@@ -227,5 +230,48 @@ func TestUnbindableHelperSocketStillGivesAWorkingPrompt(t *testing.T) {
 	events, _ := os.ReadFile(filepath.Join(s.Dir, agent.EventsFile))
 	if !strings.Contains(string(events), `"type":"helpers_unavailable"`) {
 		t.Errorf("events: %s", events)
+	}
+}
+
+// A studio-agent that the login profile puts first on PATH is not the one the
+// commands run.
+func TestAnInstalledStudioAgentDoesNotHideTheOneUnderTest(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`command -v studio-agent; studio-agent ask "hi"`}},
+		fakellm.Step{Text: "the answer"},
+		fakellm.Step{Text: "All done."},
+	)
+	onPath(t)
+	llm.Retries = 0
+	decoy := t.TempDir()
+	if err := os.WriteFile(filepath.Join(decoy, "studio-agent"), []byte("#!/bin/sh\necho DECOY RAN\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := "export PATH=" + decoy + ":$PATH\n"
+	for _, name := range []string{".bash_profile", ".bash_login", ".profile"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(profile), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{
+		"strong": m, "medium": m, "cheap": m}}
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outputs []string
+	if _, err := s.Prompt(context.Background(), "go", nil, agent.Events{
+		ToolEnd: func(_, out string, _ int, _ time.Duration) { outputs = append(outputs, out) },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(outputs) != 1 || strings.Contains(outputs[0], "DECOY") || !strings.Contains(outputs[0], "the answer") ||
+		!strings.Contains(outputs[0], filepath.Join(os.Getenv(agent.TestDirEnv), "studio-agent")) {
+		t.Errorf("outputs: %q", outputs)
 	}
 }

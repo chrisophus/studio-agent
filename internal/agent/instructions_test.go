@@ -28,6 +28,7 @@ func instructionRepo(t *testing.T) (root, cwd, conf string) {
 	root = t.TempDir()
 	conf = t.TempDir()
 	t.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(conf, "config.json"))
+	t.Setenv(NoInstructionsEnv, "") // registers the restore
 	os.Unsetenv(NoInstructionsEnv)
 	put(t, filepath.Join(root, ".git", "HEAD"), "")
 	cwd = filepath.Join(root, "a", "b")
@@ -100,9 +101,13 @@ func TestInstructionsSkipSymlinksAndNonRegular(t *testing.T) {
 
 func TestInstructionsOutsideRepoUseCwdOnly(t *testing.T) {
 	_, _, _ = instructionRepo(t)
-	dir := t.TempDir()
-	put(t, filepath.Join(filepath.Dir(dir), "AGENTS.md"), "PARENT")
-	defer os.Remove(filepath.Join(filepath.Dir(dir), "AGENTS.md"))
+	top := t.TempDir()
+	// Whatever repository or instruction file lies above the temporary
+	// directory is not part of the test.
+	t.Cleanup(func(old string) func() { return func() { instructionCeiling = old } }(instructionCeiling))
+	instructionCeiling = top
+	put(t, filepath.Join(top, "AGENTS.md"), "PARENT")
+	dir := filepath.Join(top, "sub")
 	put(t, filepath.Join(dir, "CLAUDE.md"), "HERE")
 	text, files := instructionFiles(dir)
 	if len(files) != 1 || strings.Contains(text, "PARENT") {
@@ -112,7 +117,7 @@ func TestInstructionsOutsideRepoUseCwdOnly(t *testing.T) {
 
 func TestInstructionCap(t *testing.T) {
 	root, cwd, conf := instructionRepo(t)
-	big := strings.Repeat("x", 31000)
+	big := strings.Repeat("\x01", 31000)
 	put(t, filepath.Join(conf, "AGENTS.md"), "MINE")
 	put(t, filepath.Join(root, "AGENTS.md"), big)
 	put(t, filepath.Join(cwd, "AGENTS.md"), big[:10000])
@@ -120,13 +125,13 @@ func TestInstructionCap(t *testing.T) {
 	if !files[0].Omitted || !files[1].Omitted || files[2].Omitted {
 		t.Fatalf("files = %+v", files)
 	}
-	if strings.Contains(text, "MINE") || strings.Count(text, "x") != 10000 {
+	if strings.Contains(text, "MINE") || strings.Count(text, "\x01") != 10000 {
 		t.Errorf("wrong files kept:\n%.300s", text)
 	}
 	if !strings.Contains(text, "not included") || !strings.Contains(text, filepath.Join(root, "AGENTS.md")+", ") && !strings.Contains(text, filepath.Join(conf, "AGENTS.md")) {
 		t.Errorf("no line listing the omitted files:\n%.300s", text)
 	}
-	if strings.Contains(text[strings.Index(text, "not included"):], "xxx") {
+	if strings.Contains(text[strings.Index(text, "not included"):], "\x01\x01\x01") {
 		t.Errorf("omitted text leaked")
 	}
 }
@@ -134,12 +139,12 @@ func TestInstructionCap(t *testing.T) {
 func TestInstructionNearestOverCapIsTruncated(t *testing.T) {
 	root, cwd, _ := instructionRepo(t)
 	put(t, filepath.Join(root, "AGENTS.md"), "ROOT")
-	put(t, filepath.Join(cwd, "AGENTS.md"), strings.Repeat("x", 50000))
+	put(t, filepath.Join(cwd, "AGENTS.md"), strings.Repeat("\x01", 50000))
 	text, files := instructionFiles(cwd)
 	if files[1].Omitted || files[1].Bytes != 50000 || !files[0].Omitted {
 		t.Fatalf("files = %+v", files)
 	}
-	if n := strings.Count(text, "x"); n < maxInstructionBytes-100 || n > maxInstructionBytes {
+	if n := strings.Count(text, "\x01"); n < maxInstructionBytes-100 || n > maxInstructionBytes {
 		t.Errorf("kept %d bytes of the nearest file, cap %d", n, maxInstructionBytes)
 	}
 	if !strings.Contains(text, "Truncated") {

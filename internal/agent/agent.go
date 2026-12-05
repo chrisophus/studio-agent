@@ -519,6 +519,10 @@ func (s *Session) footer() string {
 		s.Cost(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()))
 }
 
+// TestDirEnv names the directory that goes first on the commands' PATH instead
+// of the binary's own. Only tests set it.
+const TestDirEnv = "STUDIO_AGENT_TEST_DIR"
+
 // executable finds the agent's own binary. Tests replace it with a stand-in.
 var executable = os.Executable
 
@@ -542,6 +546,11 @@ func commandPath() string {
 // be found. Commands get it first on PATH even after the login shell's
 // profile has put its own directories in front.
 func agentDir() string {
+	// Only tests set this: their binary is not called studio-agent, so they
+	// name a directory that holds a link to it.
+	if d := os.Getenv(TestDirEnv); d != "" {
+		return d
+	}
 	exe, err := executable()
 	if err != nil {
 		return ""

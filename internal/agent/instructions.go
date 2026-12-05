@@ -42,10 +42,18 @@ func readable(dir string, names ...string) (path, text string, ok bool) {
 	return "", "", false
 }
 
+// instructionCeiling, when set, is a directory the search for a repository
+// does not go up to. Tests set it so that what lies above their temporary
+// directory does not matter.
+var instructionCeiling string
+
 // repoRoot is the nearest directory at or above cwd that holds a .git, or cwd
 // when there is none.
 func repoRoot(cwd string) string {
 	for dir := cwd; ; {
+		if dir == instructionCeiling {
+			return cwd
+		}
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 			return dir
 		}
