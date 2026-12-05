@@ -434,12 +434,12 @@ func promptUsage(u llm.Usage) *acp.Usage {
 }
 
 // usageUpdate is the session's running cost and token use after a model
-// call, as ACP's usage update. The window size is not known to the agent, so
-// it is 0; `used` is the conversation's size and _meta has the token counts
+// call, as ACP's usage update. `size` is the session's context limit and `used` is the conversation's size and _meta has the token counts
 // of all the session's calls, in the terms of promptUsage.
 func usageUpdate(u agent.SessionUsage) acp.SessionUpdate {
 	total := promptUsage(u.Total)
 	return acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{
+		Size: u.Limit,
 		Used: u.Context,
 		Cost: &acp.Cost{Amount: u.Cost, Currency: "USD"},
 		Meta: meta(map[string]any{"turns": u.Turns, "usage": total}),

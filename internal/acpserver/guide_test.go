@@ -8,6 +8,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -51,5 +52,12 @@ func TestAutoTierAndChecksShowAsThoughts(t *testing.T) {
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "[tier] medium") ||
 		!strings.HasPrefix(lines[1], "[checks] tests_unverified 0.95 (flagged), partial_work 0.00") {
 		t.Errorf("thoughts: %q", lines)
+	}
+}
+
+func TestUsageUpdateSendsTheContextLimitAsSize(t *testing.T) {
+	u := usageUpdate(agent.SessionUsage{Context: 1200, Limit: 300000})
+	if u.UsageUpdate == nil || u.UsageUpdate.Size != 300000 || u.UsageUpdate.Used != 1200 {
+		t.Errorf("usage update = %+v", u.UsageUpdate)
 	}
 }
