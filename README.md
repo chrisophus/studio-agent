@@ -223,7 +223,7 @@ and never moves.
 **Default tier.** `"default_tier"` in the config file (`strong`, `medium`,
 `cheap` or `auto`) is the tier of a new session whose driver names none: `run`
 without `-tier`, and ACP clients that send no `_meta.tier` (Toad, Zed, avante.nvim
-cannot send one). Unset, it is `strong`. A tier the driver names still wins.
+cannot send one). Unset, the config's `main` tier applies, which is `strong` unless set otherwise. A tier the driver names still wins.
 `"default_tier": "auto"` with no `decision` model is an error when the config
 is loaded. `meta.json` keeps `tier_source`: `driver` (`-tier` or `_meta.tier`),
 `config` (`default_tier`) or `default` (nothing set). `ask` and `sub` keep their

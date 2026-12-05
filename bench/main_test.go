@@ -535,3 +535,23 @@ PY`
 		t.Errorf("report has no %q:\n%s", want, stdout.String())
 	}
 }
+
+func TestFakeModeClearsAutoDefaultTier(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "auto.json")
+	body := `{"tiers":{"strong":{"model":"m"}},"default_tier":"auto"}`
+	if err := os.WriteFile(in, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := prepareSettings([]string{in}, filepath.Join(dir, "out"), "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(list[0].Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "default_tier") {
+		t.Errorf("fake settings keep default_tier: %s", b)
+	}
+}
