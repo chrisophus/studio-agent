@@ -89,6 +89,9 @@ type Meta struct {
 	// Setup is kept by a session started with tier "auto": until the first
 	// prompt settles the tier, and after it for the move to strong.
 	Setup *Setup `json:"setup,omitempty"`
+	// TierSource is where the session's starting tier came from: "driver"
+	// (-tier or _meta.tier), "config" (default_tier) or "default" (none set).
+	TierSource string `json:"tier_source,omitempty"`
 	// TierChoice is how an "auto" session picked its starting tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
 	// Escalated is why an "auto" session moved to the strong tier, when it did.
@@ -179,10 +182,17 @@ func newID() string {
 	return time.Now().UTC().Format("20060102-150405-") + hex.EncodeToString(b)
 }
 
+// Where a session's starting tier came from (Meta.TierSource).
+const (
+	TierFromDriver  = "driver"
+	TierFromConfig  = "config"
+	TierFromDefault = "default"
+)
+
 // Options are the choices made when a session starts.
 type Options struct {
 	Cwd string
-	// Tier runs the loop. Empty means the config's main tier; "auto" starts
+	// Tier runs the loop. Empty means the config's default_tier (or its main tier); "auto" starts
 	// on medium (or strong, when the decision model says the first prompt is
 	// large or risky) and moves to strong on evidence.
 	Tier string
@@ -204,8 +214,14 @@ type Options struct {
 // New starts a session in cwd.
 func New(cfg *config.Config, o Options) (*Session, error) {
 	noDecision := false
+	source := TierFromDriver
 	if o.Tier == "" {
-		o.Tier = cfg.Main
+		switch {
+		case cfg.DefaultTier != "":
+			o.Tier, source = cfg.DefaultTier, TierFromConfig
+		default:
+			o.Tier, source = cfg.Main, TierFromDefault
+		}
 	}
 	if o.Tier == config.Auto && cfg.Decision == nil {
 		o.Tier, noDecision = cfg.Main, true
@@ -229,7 +245,7 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
 		s.SetMCPServers(o.MCPServers)
 	}
-	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, TierSource: source}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
 	if o.Tier == config.Auto {

@@ -101,8 +101,12 @@ type Check struct {
 type Config struct {
 	Tiers map[string]llm.Model `json:"tiers"`
 	// Main is the tier that runs the loop. Default: strong.
-	Main     string    `json:"main,omitempty"`
-	Decision *Decision `json:"decision,omitempty"`
+	Main string `json:"main,omitempty"`
+	// DefaultTier is the tier of a new session whose driver names none:
+	// strong, medium, cheap or auto. Empty means Main (strong unless set).
+	// "auto" needs a decision model; Load refuses it without one.
+	DefaultTier string    `json:"default_tier,omitempty"`
+	Decision    *Decision `json:"decision,omitempty"`
 	// Instructions are added to every session's system prompt.
 	Instructions string `json:"instructions,omitempty"`
 	// DefaultTimeoutS is the bash timeout when the model gives none.
@@ -331,6 +335,20 @@ func Load() (*Config, error) {
 	}
 	if _, ok := c.Tiers[c.Main]; !ok && c.Main != Auto {
 		return nil, fmt.Errorf("main tier %q is not one of the tiers (%s) or auto", c.Main, strings.Join(c.TierNames(), ", "))
+	}
+	if c.DefaultTier != "" {
+		switch c.DefaultTier {
+		case Strong, Medium, Cheap:
+			if _, ok := c.Tiers[c.DefaultTier]; !ok {
+				return nil, fmt.Errorf("default_tier %q is not one of the tiers (%s)", c.DefaultTier, strings.Join(c.TierNames(), ", "))
+			}
+		case Auto:
+			if c.Decision == nil {
+				return nil, fmt.Errorf("default_tier is %q but no decision model is configured: add a \"decision\" block or pick strong, medium or cheap", Auto)
+			}
+		default:
+			return nil, fmt.Errorf("default_tier %q is not supported (want strong, medium, cheap or auto)", c.DefaultTier)
+		}
 	}
 	if c.Confirm != "" && c.Confirm != ConfirmDestructive {
 		return nil, fmt.Errorf("confirm %q is not supported (want %q or nothing)", c.Confirm, ConfirmDestructive)

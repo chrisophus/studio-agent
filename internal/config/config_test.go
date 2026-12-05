@@ -203,6 +203,34 @@ func TestMainAutoLoads(t *testing.T) {
 	}
 }
 
+func TestDefaultTier(t *testing.T) {
+	const dec = `"decision": {"url": "http://x", "model": "m"}`
+	for _, tier := range []string{Strong, Medium, Cheap} {
+		if c := load(t, `{"default_tier": "`+tier+`"}`); c.DefaultTier != tier {
+			t.Errorf("default_tier %s loaded as %q", tier, c.DefaultTier)
+		}
+	}
+	if c := load(t, `{"default_tier": "auto", `+dec+`}`); c.DefaultTier != Auto {
+		t.Errorf("auto loaded as %q", c.DefaultTier)
+	}
+	if c := load(t, `{}`); c.DefaultTier != "" {
+		t.Errorf("unset default_tier = %q", c.DefaultTier)
+	}
+	for body, want := range map[string]string{
+		`{"default_tier": "auto"}`: "no decision model",
+		`{"default_tier": "fast"}`: "not supported",
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", p)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", body, err, want)
+		}
+	}
+}
+
 func TestOpenShellTurnsHidingMemoryOff(t *testing.T) {
 	t.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
 	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "")

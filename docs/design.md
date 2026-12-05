@@ -118,7 +118,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
 | which instruction files the prompt holds | `instructions` in `meta.json` and an `instructions` event: each path read and its size (`omitted` when the 40 kB cap left it out); see README, "What the agent is" |
-| which model | `_meta.tier` on `session/new`: a tier name or `auto` |
+| which model | `_meta.tier` on `session/new`: a tier name or `auto`. With none, the config's `default_tier` (else `main`, else strong); `tier_source` in `meta.json` says which: `driver`, `config` or `default` |
 | whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |
 
 Over ACP the agent edits files through its shell, so a client would see only a

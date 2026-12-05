@@ -497,6 +497,39 @@ func TestCommandTextReachesBashUnchanged(t *testing.T) {
 	}
 }
 
+func TestDefaultTierAndItsSource(t *testing.T) {
+	f := fakellm.New(t)
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	tiers := map[string]llm.Model{}
+	for _, n := range []string{"strong", "medium", "cheap"} {
+		tiers[n] = llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: n}
+	}
+	for _, tc := range []struct{ def, driver, tier, source string }{
+		{"", "", "strong", TierFromDefault},
+		{"strong", "", "strong", TierFromConfig},
+		{"medium", "", "medium", TierFromConfig},
+		{"cheap", "", "cheap", TierFromConfig},
+		{"auto", "", "auto", TierFromConfig},
+		{"cheap", "medium", "medium", TierFromDriver},
+		{"", "cheap", "cheap", TierFromDriver},
+	} {
+		cfg := &config.Config{Main: "strong", DefaultTier: tc.def, DefaultTimeoutS: 20, Tiers: tiers,
+			Decision: &config.Decision{URL: "http://127.0.0.1:1", Model: "m"}}
+		s, err := New(cfg, Options{Cwd: t.TempDir(), Tier: tc.driver})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Meta.Tier != tc.tier || s.Meta.TierSource != tc.source {
+			t.Errorf("default %q driver %q: tier %q source %q", tc.def, tc.driver, s.Meta.Tier, s.Meta.TierSource)
+		}
+		data, err := os.ReadFile(filepath.Join(s.Dir, "meta.json"))
+		if err != nil || !strings.Contains(string(data), `"tier_source": "`+tc.source+`"`) && !strings.Contains(string(data), `"tier_source":"`+tc.source+`"`) {
+			t.Errorf("meta.json lacks tier_source %s: %v %s", tc.source, err, data)
+		}
+	}
+}
+
 func TestAutoWithoutDecisionModelRunsStrongAndSaysWhy(t *testing.T) {
 	f := fakellm.New(t)
 	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())

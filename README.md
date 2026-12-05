@@ -219,10 +219,17 @@ If the decision model fails, it starts on medium. Without a decision model,
 `auto` is the main tier (the strong tier when the main tier is itself `auto`)
 and never moves.
 
-Setting `"main": "auto"` in the config file makes this the default for every
-session that names no tier: `run` without `-tier`, and ACP clients that send no
-`_meta.tier` (Toad, Zed). A tier the driver names still wins. `ask` and `sub`
-keep their own defaults (cheap, medium) and are not affected.
+**Default tier.** `"default_tier"` in the config file (`strong`, `medium`,
+`cheap` or `auto`) is the tier of a new session whose driver names none: `run`
+without `-tier`, and ACP clients that send no `_meta.tier` (Toad, Zed, avante.nvim
+cannot send one). Unset, it is `strong`. A tier the driver names still wins.
+`"default_tier": "auto"` with no `decision` model is an error when the config
+is loaded. `meta.json` keeps `tier_source`: `driver` (`-tier` or `_meta.tier`),
+`config` (`default_tier`) or `default` (nothing set). `ask` and `sub` keep their
+own defaults (cheap, medium) and are not affected.
+
+The older `"main": "auto"` still works the same way when `default_tier` is
+unset, but without a decision model it quietly runs strong instead of failing.
 
 During the session it moves to strong, once, when either holds:
 
