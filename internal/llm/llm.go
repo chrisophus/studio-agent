@@ -34,6 +34,10 @@ type Model struct {
 	MaxTokens int    `json:"max_tokens,omitempty"`
 	// Thinking "off" leaves the thinking field out of Anthropic requests.
 	Thinking string `json:"thinking,omitempty"`
+	// ThinkingDisplay "off" stops asking Anthropic for reasoning summaries
+	// ("display": "omitted"); the default asks for "summarized", which is
+	// what makes reasoning text arrive at all on current models.
+	ThinkingDisplay string `json:"thinking_display,omitempty"`
 	// Stream "off" asks the chat completions format for the reply whole,
 	// for a proxy that cannot stream. Anthropic replies always stream.
 	Stream string `json:"stream,omitempty"`
@@ -150,6 +154,21 @@ func (m Model) CheckCacheTTL(tier string) error {
 	}
 	if m.CacheTTL != "5m" && m.CacheTTL != "1h" {
 		return fmt.Errorf(`tier %s: cache_ttl %q is not "5m" or "1h"`, tier, m.CacheTTL)
+	}
+	return nil
+}
+
+// CheckThinkingDisplay refuses a thinking_display other than "off", and any
+// on a tier whose format has no thinking field.
+func (m Model) CheckThinkingDisplay(tier string) error {
+	if m.ThinkingDisplay == "" {
+		return nil
+	}
+	if m.API != "" && m.API != "anthropic" {
+		return fmt.Errorf(`tier %s: thinking_display applies only to "api": "anthropic" tiers (this one is %q)`, tier, m.API)
+	}
+	if m.ThinkingDisplay != "off" {
+		return fmt.Errorf(`tier %s: thinking_display %q is not "off"`, tier, m.ThinkingDisplay)
 	}
 	return nil
 }

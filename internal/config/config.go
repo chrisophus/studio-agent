@@ -316,6 +316,9 @@ func Load() (*Config, error) {
 		if err := m.CheckCacheTTL(name); err != nil {
 			return nil, err
 		}
+		if err := m.CheckThinkingDisplay(name); err != nil {
+			return nil, err
+		}
 		c.Tiers[name] = m
 	}
 	if c.Decision != nil {

@@ -142,6 +142,51 @@ func TestCacheMarkGoesOnACopy(t *testing.T) {
 	}
 }
 
+// The request asks for reasoning summaries unless thinking_display is "off",
+// and a summarized thinking delta is passed on as a thought and stored whole
+// with its signature.
+func TestAnthropicThinkingSummary(t *testing.T) {
+	for _, tc := range []struct{ display, want string }{
+		{"", "summarized"}, {"off", "omitted"},
+	} {
+		t.Run("display="+tc.display, func(t *testing.T) {
+			var body struct {
+				Thinking map[string]string `json:"thinking"`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(raw, &body)
+				sse(w, `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`,
+					`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking "}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"the file."}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig1"}}`,
+					`{"type":"content_block_stop","index":0}`,
+					`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+					`{"type":"message_stop"}`)
+			}))
+			defer srv.Close()
+			c, _ := New(Model{API: "anthropic", BaseURL: srv.URL, Model: "m", ThinkingDisplay: tc.display})
+			var thought string
+			reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false,
+				Events{Thought: func(d string) { thought += d }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body.Thinking["type"] != "adaptive" || body.Thinking["display"] != tc.want {
+				t.Errorf("thinking = %v, want display %s", body.Thinking, tc.want)
+			}
+			if thought != "Checking the file." {
+				t.Errorf("thought = %q", thought)
+			}
+			msg := string(reply.Message)
+			if !strings.Contains(msg, `"thinking":"Checking the file."`) || !strings.Contains(msg, `"signature":"sig1"`) {
+				t.Errorf("stored message = %s", msg)
+			}
+		})
+	}
+}
+
 // With cache_ttl "1h" both breakpoints, the system prompt and the last
 // message, carry the one-hour lifetime; otherwise neither carries a ttl.
 func TestAnthropicCacheTTL(t *testing.T) {

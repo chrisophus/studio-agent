@@ -100,7 +100,8 @@ environment variable and never stored in the file.
 }
 ```
 
-Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
+Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (Anthropic tiers ask for reasoning
+summaries, shown as thought chunks in ACP; `"off"` stops asking), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
 know; `cache_write_1h` sets the one-hour cache write price), `headers`,

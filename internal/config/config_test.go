@@ -84,6 +84,26 @@ func TestCacheTTL(t *testing.T) {
 	}
 }
 
+func TestThinkingDisplay(t *testing.T) {
+	c := load(t, `{"tiers": {"strong": {"api": "anthropic", "model": "m", "thinking_display": "off"}}}`)
+	if c.Tiers["strong"].ThinkingDisplay != "off" {
+		t.Errorf("strong = %+v", c.Tiers["strong"])
+	}
+	for _, tc := range []struct{ body, want string }{
+		{`{"tiers": {"medium": {"api": "anthropic", "model": "m", "thinking_display": "on"}}}`, `tier medium: thinking_display "on" is not "off"`},
+		{`{"tiers": {"cheap": {"api": "openai", "model": "m", "thinking_display": "off"}}}`, `tier cheap: thinking_display applies only to "api": "anthropic" tiers`},
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", p)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.body, err, tc.want)
+		}
+	}
+}
+
 func TestBaseURLEnv(t *testing.T) {
 	t.Setenv("RELAY_ANTHROPIC", "http://relay.example/anthropic")
 	t.Setenv("RELAY_EMPTY", "")
