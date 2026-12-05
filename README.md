@@ -671,7 +671,9 @@ In the box:
   empty read-only tmpfs, a file by an empty read-only file. Hides are bound
   last, so `--sandbox-ro` and `--sandbox-rw` cannot uncover them, a hide inside
   another hide is dropped (it is already empty), and a session
-  whose working directory is inside a hidden directory is refused;
+  whose working directory is inside a hidden directory is refused, as is a
+  hide that is or holds the state directory or the temporary directory (the
+  session files and helper socket live there);
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that live under your home directory are bound read-only, found
   from `PATH` with links resolved, so the usual toolchains work; caches such as

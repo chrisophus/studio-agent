@@ -78,6 +78,14 @@ func EnableSandbox(sb Sandbox) error {
 		if err != nil {
 			return err
 		}
+		// The session files and the helper socket (in the state directory,
+		// or a temporary one) are bound before the hides; a hide holding
+		// them would empty them and break the helper commands.
+		for _, need := range []string{Home(), os.TempDir()} {
+			if within(evalOr(need), abs) {
+				return fmt.Errorf("--sandbox-hide %s: it is or holds %s, which the sandbox needs for the session", d, need)
+			}
+		}
 		clean.Hide = append(clean.Hide, abs)
 	}
 	// A hide inside another is already empty, and binding it would need a

@@ -243,6 +243,16 @@ func TestSandboxHideNested(t *testing.T) {
 	}
 }
 
+func TestSandboxHideSessionState(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	for _, h := range []string{Home(), filepath.Dir(Home()), os.TempDir()} {
+		err := EnableSandbox(Sandbox{Hide: []string{h}})
+		if err == nil || !strings.Contains(err.Error(), "--sandbox-hide") {
+			t.Errorf("hide %s: err = %v, want a refusal", h, err)
+		}
+	}
+}
+
 func TestSandboxRefusals(t *testing.T) {
 	home := sandboxed(t, Sandbox{})
 	cfg := &config.Config{Main: "strong", Tiers: map[string]llm.Model{
