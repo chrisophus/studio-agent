@@ -235,3 +235,25 @@ func TestHideMemoryEnvSpellings(t *testing.T) {
 		}
 	}
 }
+
+func TestHideMemoryChosen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	t.Setenv("STUDIO_AGENT_CONFIG", path)
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "")
+	if HideMemoryChosen() {
+		t.Error("nothing set, but chosen")
+	}
+	if err := os.WriteFile(path, []byte(`{"hide_memory": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HideMemoryChosen() {
+		t.Error("the file's hide_memory should count as chosen")
+	}
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "no")
+	if !HideMemoryChosen() {
+		t.Error("the variable should count as chosen")
+	}
+}

@@ -141,15 +141,34 @@ func HidesMemory() (hide, openshell bool) {
 	if v, ok := HideMemoryEnv(); ok {
 		return v, openshell
 	} else if raw := os.Getenv("STUDIO_AGENT_HIDE_MEMORY"); strings.TrimSpace(raw) != "" {
-		fmt.Fprintf(os.Stderr, "studio-agent: ignoring STUDIO_AGENT_HIDE_MEMORY=%q: use 0 or 1\n", raw)
+		fmt.Fprintf(os.Stderr, "studio-agent: ignoring STUDIO_AGENT_HIDE_MEMORY=%q: use 0/1, false/true, off/on or no/yes\n", raw)
 	}
+	if v := fileHideMemory(); v != nil {
+		return *v, openshell
+	}
+	return !openshell, openshell
+}
+
+// HideMemoryChosen reports whether the environment or the settings file
+// states hide_memory, so that the result of HidesMemory is not just the
+// default.
+func HideMemoryChosen() bool {
+	if _, ok := HideMemoryEnv(); ok {
+		return true
+	}
+	return fileHideMemory() != nil
+}
+
+// fileHideMemory is the settings file's hide_memory, nil when absent or when
+// the file cannot be read or parsed.
+func fileHideMemory() *bool {
 	var c struct {
 		HideMemory *bool `json:"hide_memory"`
 	}
-	if data, err := os.ReadFile(Path()); err == nil && json.Unmarshal(data, &c) == nil && c.HideMemory != nil {
-		return *c.HideMemory, openshell
+	if data, err := os.ReadFile(Path()); err == nil && json.Unmarshal(data, &c) == nil {
+		return c.HideMemory
 	}
-	return !openshell, openshell
+	return nil
 }
 
 // DefaultMaxParallel is how many bash calls of one reply run at once when
