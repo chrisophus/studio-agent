@@ -77,11 +77,11 @@ func TestHTTPServerThatWantsSignInIsReportedSo(t *testing.T) {
 }
 
 func TestPromptNamesMCPOnlyWithServers(t *testing.T) {
-	with := systemPrompt("t.json", "img", "studio-agent", nil, false, false, []string{"files", "git"})
+	with := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false, []string{"files", "git"})
 	if !strings.Contains(with, "studio-agent mcp list [server]") || !strings.Contains(with, "(files, git)") {
 		t.Errorf("prompt:\n%s", with)
 	}
-	if without := systemPrompt("t.json", "img", "studio-agent", nil, false, false, nil); strings.Contains(without, "mcp") {
+	if without := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false, nil); strings.Contains(without, "mcp") {
 		t.Errorf("prompt names mcp with no servers:\n%s", without)
 	}
 }

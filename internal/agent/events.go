@@ -255,3 +255,40 @@ func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 	}
 	s.event("edit", f)
 }
+
+// editPayoff is the line that tells the model what an adopted transcript edit
+// did: the tokens it removed, what writing the changed conversation to the
+// prompt cache cost beyond reading it, and after how many more model calls
+// the smaller context has paid that back. It is "" when the edit removed
+// nothing that can be measured.
+func editPayoff(e editStat, reply *llm.Reply, p llm.Price) string {
+	removed := e.contextBefore + e.resultsTokens - reply.Context()
+	if removed <= 0 {
+		return ""
+	}
+	rewrite := float64(reply.Usage.CacheWrite) * (p.CacheWrite - p.CacheRead) / 1e6
+	perCall := float64(removed) * p.CacheRead / 1e6
+	line := fmt.Sprintf("[harness] your transcript edit removed about %d tokens", removed)
+	if rewrite > 0 && perCall > 0 {
+		calls := int(rewrite/perCall) + 1
+		unit := "calls"
+		if calls == 1 {
+			unit = "call"
+		}
+		line += fmt.Sprintf("; rewriting the prompt cache cost $%.3f, which the smaller context pays back after about %d more model %s", rewrite, calls, unit)
+	}
+	return line + ".\n"
+}
+
+// saveBeforeEdit writes the conversation as it was before a transcript edit
+// to edits/<turn>.json in the session directory, so that an edit loses
+// nothing for good, and returns that path relative to the session directory.
+func (s *Session) saveBeforeEdit(messages []json.RawMessage) string {
+	rel := filepath.Join("edits", fmt.Sprintf("%04d.json", s.Meta.Turn))
+	b, err := json.Marshal(messages)
+	if err != nil || os.MkdirAll(filepath.Join(s.Dir, "edits"), 0o700) != nil ||
+		os.WriteFile(filepath.Join(s.Dir, rel), b, 0o600) != nil {
+		return ""
+	}
+	return rel
+}

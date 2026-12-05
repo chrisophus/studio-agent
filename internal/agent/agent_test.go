@@ -65,7 +65,7 @@ func TestLoopRunsCommandsAndEnds(t *testing.T) {
 	if !strings.Contains(msgs[1], `"thinking":"plan"`) || !strings.Contains(msgs[1], `"signature":"sig"`) {
 		t.Errorf("assistant message lost its reasoning: %s", msgs[1])
 	}
-	for _, want := range []string{`wrote\n[exit code: 0]`, `[exit code: 3]`, `[harness] turn 1 | context 135 of 300000 tokens | total in 115 (cached 100) out 20 | $`} {
+	for _, want := range []string{`wrote\n[exit code: 0]`, `[exit code: 3]`, `[harness] turn 1 | context 135 of 300000 tokens | last call cached 100, written 5 | total in 115 (cached 100) out 20 | $`} {
 		if !strings.Contains(msgs[2], want) {
 			t.Errorf("results message lacks %q: %s", want, msgs[2])
 		}

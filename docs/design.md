@@ -120,6 +120,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | which build runs | `studio-agent version`; `agentInfo.version` and `_meta.commit`, `modified` in `initialize`; `commit` on `run -json`'s first event and the `prompt` start event |
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
+| which prompt mode a session runs | `mode` in `meta.json`: `task` (`run`, the default) or `interactive` (`_meta.mode` on `session/new`, or `"mode"` in the config file); only the core paragraph differs, in whether a tool-less reply ends the task or hands the turn back to the person |
 | which instruction files the prompt holds | `instructions` in `meta.json` and an `instructions` event: each path read and its size (`omitted` when the 40 kB cap left it out); see README, "What the agent is" |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |

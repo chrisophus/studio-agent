@@ -168,7 +168,13 @@ func (c *anthropicClient) send(ctx context.Context, system string, messages []js
 		body["tools"] = tools
 	}
 	if c.m.Thinking != "off" {
-		body["thinking"] = map[string]any{"type": "adaptive"}
+		// Current models return no reasoning text unless a summary is asked
+		// for: without it a client sees nothing while the model thinks.
+		thinking := map[string]any{"type": "adaptive"}
+		if c.m.ThinkingDisplay != "off" {
+			thinking["display"] = "summarized"
+		}
+		body["thinking"] = thinking
 	}
 	if c.m.Effort != "" {
 		body["output_config"] = map[string]any{"effort": c.m.Effort}

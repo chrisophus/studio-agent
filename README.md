@@ -47,6 +47,23 @@ runs the loop, and the cheaper models are commands it can call.
   (`instructions`) and in an `instructions` event. Set
   `STUDIO_AGENT_NO_INSTRUCTIONS` (to anything) to turn this off.
 
+The core of the system prompt (about 200 words) comes in two modes, chosen by
+the driver:
+
+- `task` (the default, and what `run` uses): "You are a coding agent"; a reply
+  without a tool call ends the task.
+- `interactive`: "You are an agent working with a person"; the person can see
+  and interrupt the work; ask when the request is ambiguous or before something
+  hard to undo, otherwise carry on; a reply without a tool call hands the turn
+  back to the person and ends nothing.
+
+Under ACP a session is `interactive` when `session/new` has
+`_meta.mode: "interactive"`, or the config file has `"mode": "interactive"`
+(for a person using Toad or Zed). `_meta.mode` wins over the config file;
+without either the mode is `task`. Anything else is refused. Everything after
+the core (tools, instruction files) is the same in both. The mode is in
+`meta.json` (`mode`).
+
 No permission system: the sandbox the agent runs in is the boundary. Run it
 where the worst it can do is put up a bad pull request.
 
@@ -80,6 +97,8 @@ Four roles, all set in `~/.config/studio-agent/config.json` (or
 | `cheap` | `claude-haiku-5-5` | `studio-agent ask`: one reply, for reading, summarizing, sorting; `studio-agent search`: web search |
 | decision | none | `studio-agent decide`: probability of yes for each question |
 
+`"main"` in the config file names the tier that runs the loop when the driver names none (`strong` by default; `medium`, `cheap` or `auto`, for which see "Guidance"). An ACP client such as Zed cannot ask for a tier, so this is how to keep everyday sessions off the strong model. `_meta.tier` and `run -tier` win over it.
+
 With no config file, the three tiers use `ANTHROPIC_API_KEY` at
 `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`).
 
@@ -101,7 +120,7 @@ environment variable and never stored in the file.
 }
 ```
 
-Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
+Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
 know; `cache_write_1h` sets the one-hour cache write price), `headers`,
@@ -333,7 +352,7 @@ gate on (see "Using the agent outside a sandbox") it is `true`.
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
-(see below), `out/` (each command's full output) and, while a prompt runs,
+(see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and, while a prompt runs,
 `helpers.sock`. A fork starts with copies of the original's ledger and event
 log.
 
@@ -390,8 +409,22 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 ### The status line
 
 The line the model reads after each command round is
-`[harness] turn N | context X of Y tokens | total in … out … | $… | X min elapsed`,
+`[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`,
 where Y is the context limit (see "The context limit").
+
+After the model call that follows a transcript edit, one more line says what
+the edit did: `[harness] your transcript edit removed about N tokens;
+rewriting the prompt cache cost $…, which the smaller context pays back after
+about K more model calls. The conversation before the edit is in
+$STUDIO_AGENT_SESSION/edits/NNNN.json, and each command's full output stays in
+$STUDIO_AGENT_SESSION/out.` So the model can judge an edit by its real cost,
+and an edit loses nothing for good: the conversation as it was is saved in
+`edits/` before each one.
+
+With `--sandbox`, the system prompt lists only the tools that run inside the
+box (each is tried there once, when the session starts) and states the box's
+rules in one sentence: where commands may write, and that `/tmp` is private
+to each command.
 
 A driver may cut a turn at a time limit. It can tell the agent, so the model
 does not learn of the limit by being cut in the middle of a test run: a
@@ -539,7 +572,7 @@ and the session goes on without it.
 The model reaches them through the helper socket, like `ask`:
 
 - `studio-agent mcp list [server]`: each server's tools, one line of compact
-  JSON each (`name`, `description`, `inputSchema`). A long list is cut like any
+  JSON each (`name`, `description`, `inputSchema`, and `outputSchema` when the server gives one). A long list is cut like any
   long command output.
 - `studio-agent mcp call <server> <tool> '<json>'`: calls the tool with the JSON
   object as its arguments and prints the result. Text content is printed as

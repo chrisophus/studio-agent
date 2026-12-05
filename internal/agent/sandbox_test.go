@@ -522,3 +522,37 @@ func TestSandboxBuildGitAndTLS(t *testing.T) {
 		t.Errorf("https by name: %d %q", exit, out)
 	}
 }
+
+// A tool can be on PATH outside the box and not run inside it (gh behind a
+// version manager's shim, 2026-12-05): the prompt must list only what runs
+// where the commands run, and say how the box behaves.
+func TestSandboxPromptListsOnlyToolsThatRunInTheBox(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	cwd := evalOr(t.TempDir())
+	outside := evalOr(t.TempDir()) // under /tmp, which is private in the box
+	script := "#!/bin/sh\necho 1.0\n"
+	mustWrite(t, filepath.Join(outside, "gh"), script)
+	mustWrite(t, filepath.Join(cwd, "bin", "redline"), script)
+	for _, p := range []string{filepath.Join(outside, "gh"), filepath.Join(cwd, "bin", "redline")} {
+		if err := os.Chmod(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", outside+string(os.PathListSeparator)+filepath.Join(cwd, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_KEY", "k")
+	s := sandboxSession(t, cwd)
+	if strings.Contains(s.Meta.System, "\n- gh: ") {
+		t.Errorf("gh does not run in the box but the prompt lists it")
+	}
+	if !strings.Contains(s.Meta.System, "\n- redline: ") {
+		t.Errorf("redline runs in the box but the prompt does not list it:\n%s", s.Meta.System)
+	}
+	if !strings.Contains(s.Meta.System, sandboxRules) {
+		t.Errorf("the prompt does not state the sandbox's rules")
+	}
+	DisableSandbox()
+	plain := sandboxSession(t, cwd)
+	if !strings.Contains(plain.Meta.System, "\n- gh: ") || strings.Contains(plain.Meta.System, sandboxRules) {
+		t.Errorf("without a sandbox the prompt should list gh and no sandbox rules:\n%s", plain.Meta.System)
+	}
+}

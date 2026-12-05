@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,6 +33,11 @@ func TestEditEventCountsWhatWasRemoved(t *testing.T) {
 	s := newSession(t, f)
 	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
 		t.Fatal(err)
+	}
+	// The conversation before the edit is kept, with what the edit removed.
+	saved, err := os.ReadFile(filepath.Join(s.Dir, "edits", "0002.json"))
+	if err != nil || !strings.Contains(string(saved), `300\n[exit code: 0]`) {
+		t.Errorf("the conversation before the edit was not saved whole: %v", err)
 	}
 	var e Event
 	for _, ev := range readEvents(t, s) {

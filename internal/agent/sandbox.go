@@ -573,3 +573,45 @@ func toolDirs(home, path string) []string {
 	}
 	return out
 }
+
+// sandboxRules is the line that tells the model how its commands are boxed.
+const sandboxRules = "Your commands run in a sandbox: only this working directory (and the session directory) can be written and what is written elsewhere is lost; /tmp is private to each command and emptied after it, so keep files you need later in the working directory; the home directory is empty apart from the toolchains."
+
+// fitPromptToSandbox makes a system prompt true for boxed commands: it drops
+// the line of each known tool that does not run inside the box (a tool can be
+// on PATH outside and still fail inside, as gh behind a version manager's
+// shim did), and adds the box's rules. Without a sandbox the prompt is
+// returned as it is.
+func (s *Session) fitPromptToSandbox(prompt string) string {
+	prefix := s.sandboxPrefix()
+	if prefix == nil {
+		return prompt
+	}
+	var listed []string
+	for _, t := range knownTools {
+		if strings.Contains(prompt, "\n- "+t.name+": ") {
+			listed = append(listed, t.name)
+		}
+	}
+	if len(listed) > 0 {
+		works := map[string]bool{}
+		// The box binds the session directory, which a new session has not made yet.
+		_ = os.MkdirAll(s.Dir, 0o700)
+		if dir, err := os.MkdirTemp("", "studio-agent-probe"); err == nil {
+			defer os.RemoveAll(dir)
+			probe := "for t in " + strings.Join(listed, " ") + "; do \"$t\" --version >/dev/null 2>&1 && echo \"works:$t\"; done"
+			out, _, _ := runBash(context.Background(), probe, s.Meta.Cwd, agentDir(), prefix, 20, s.env(), filepath.Join(dir, "probe.log"), nil)
+			for _, line := range strings.Split(out, "\n") {
+				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "works:"); ok {
+					works[name] = true
+				}
+			}
+		}
+		for _, t := range knownTools {
+			if !works[t.name] {
+				prompt = strings.Replace(prompt, "\n- "+t.name+": "+t.what, "", 1)
+			}
+		}
+	}
+	return prompt + "\n\n" + sandboxRules
+}

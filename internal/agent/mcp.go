@@ -215,6 +215,9 @@ type mcpTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	// OutputSchema is the shape of the tool's structured result, when the
+	// server gives one: it tells the model what a call returns.
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
 }
 
 // list prints each tool of the server (or of every server) as one line of

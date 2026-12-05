@@ -719,6 +719,58 @@ func TestMainAutoWithoutDecisionModelRunsStrong(t *testing.T) {
 	}
 }
 
+// A session's prompt mode: _meta.mode, else the config's mode, else task.
+func TestSessionPromptMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfgMode, meta, want string
+		bad                       bool
+	}{
+		{"absent", "", "", agent.ModeTask, false},
+		{"task", "", `"task"`, agent.ModeTask, false},
+		{"interactive", "", `"interactive"`, agent.ModeInteractive, false},
+		{"config", agent.ModeInteractive, "", agent.ModeInteractive, false},
+		{"meta over config", agent.ModeInteractive, `"task"`, agent.ModeTask, false},
+		{"unknown", "", `"chat"`, "", true},
+		{"not a string", "", `3`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			llm.Retries = 0
+			t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+			t.Setenv("TEST_KEY", "k")
+			f := fakellm.New(t)
+			cfg := &config.Config{Main: "strong", Mode: tc.cfgMode, Tiers: map[string]llm.Model{
+				"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+			}}
+			conn, _ := connectWith(t, cfg)
+			req := acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}}
+			if tc.meta != "" {
+				req.Meta = acp.Meta{"mode": json.RawMessage(tc.meta)}
+			}
+			sess, err := conn.NewSession(context.Background(), req)
+			if tc.bad {
+				if err == nil {
+					t.Fatal("bad mode accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(sess.SessionId), "meta.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m agent.Meta
+			if err := json.Unmarshal(data, &m); err != nil || m.Mode != tc.want {
+				t.Errorf("mode %q, want %q (%v)", m.Mode, tc.want, err)
+			}
+			if got := strings.Contains(m.System, "working with a person"); got != (tc.want == agent.ModeInteractive) {
+				t.Errorf("interactive text present = %v", got)
+			}
+		})
+	}
+}
+
 func TestMCPServersFromSessionNew(t *testing.T) {
 	var in []acp.McpServer
 	raw := `[{"name":"fs","command":"/bin/fs","args":["-x"],"env":[{"name":"K","value":"v"}]},
