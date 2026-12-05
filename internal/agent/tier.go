@@ -17,6 +17,9 @@ import (
 type Setup struct {
 	Instructions string `json:"instructions,omitempty"`
 	NoHelpers    bool   `json:"no_helpers,omitempty"`
+	// Project is the instruction files' text, read once when the session
+	// started.
+	Project string `json:"project,omitempty"`
 }
 
 // ReasonStart is the reason of a session's first tier choice.
@@ -75,7 +78,7 @@ func (s *Session) setTier(tier string, setup Setup) error {
 	s.client = client
 	s.Meta.Tier = tier
 	s.Meta.System = systemPrompt(transcriptRef, client.ImagePart(), selfName(), tiers,
-		s.cfg.Decision != nil && !setup.NoHelpers, mcp, s.cfg.Instructions, setup.Instructions)
+		s.cfg.Decision != nil && !setup.NoHelpers, mcp, setup.Project, s.cfg.Instructions, setup.Instructions)
 	return nil
 }
 
