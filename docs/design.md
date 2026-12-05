@@ -60,6 +60,21 @@ session directory (see the README). The studio still makes the commit and the
 push from outside, with a token the sandbox never sees, so the most a bad run
 can do is put up a bad pull request.
 
+Outside a studio there is no such boundary, so `--sandbox` makes one for the
+commands alone: each is started through `bwrap` (see the README). The agent
+process stays outside it, because it holds the keys and needs the network; the
+helper socket's directory is bound back so `ask`, `sub` and `decide` still
+work. The setting is per process, so sub-agents and resumed sessions are boxed
+too, and a session whose directory the sandbox refuses is not started. Commands
+cannot steer the agent across turns: the state directory is read-only except
+the session's own directory, whose `meta.json` (which holds the working
+directory) is read-only again, so no session can be rewritten or made to name
+another directory; the git common directory is trusted only when it points back
+at the worktree; the repository's git `config` and `hooks` are read-only (the
+agent runs git outside the box, and a config could name a program to run); a
+`sub` request may name only a directory inside the session's working directory
+or a `--sandbox-rw` directory; and the box has no controlling terminal.
+
 What the sandbox needs:
 
 - the `studio-agent` binary (one static file) and bash, git and the project's

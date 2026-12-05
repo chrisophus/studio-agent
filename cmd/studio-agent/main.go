@@ -44,7 +44,7 @@ func main() {
 	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
 	case "acp":
 		guardKeys()
-		err = cmdACP(ctx)
+		err = cmdACP(ctx, args)
 	case "run":
 		guardKeys()
 		err = cmdRun(ctx, args)
@@ -76,7 +76,9 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `studio-agent: a coding agent driven by another program
 
-  studio-agent acp                        speak the Agent Client Protocol on stdin/stdout
+  studio-agent acp [--sandbox [--sandbox-rw dir] [--sandbox-ro dir]]
+                                          speak the Agent Client Protocol on stdin/stdout
+                                          (--sandbox: commands run inside bubblewrap; also on run)
   studio-agent run [-C dir] [-tier T] [-resume dir] [-json] [-label key=value ...] "<task>"
                                           run one task and print the final reply
   studio-agent ask -tier T [-system S] "<prompt>"
@@ -98,7 +100,34 @@ Models are set in `+config.Path()+` (or $STUDIO_AGENT_CONFIG).
 `)
 }
 
-func cmdACP(ctx context.Context) error {
+// sandboxFlags registers --sandbox, --sandbox-rw and --sandbox-ro on fs and
+// returns what turns them on once fs is parsed.
+func sandboxFlags(fs *flag.FlagSet) func() error {
+	on := fs.Bool("sandbox", false, "run each command the model runs inside bubblewrap (Linux): the system read-only, an empty home, only the working directory and the agent's state writable")
+	var rw, ro stringList
+	fs.Var(&rw, "sandbox-rw", "with --sandbox, a directory commands may also write (repeatable)")
+	fs.Var(&ro, "sandbox-ro", "with --sandbox, a directory commands may read though it is under home (repeatable)")
+	return func() error {
+		if !*on {
+			if len(rw)+len(ro) > 0 {
+				return fmt.Errorf("--sandbox-rw and --sandbox-ro need --sandbox")
+			}
+			return nil
+		}
+		return agent.EnableSandbox(agent.Sandbox{RW: rw, RO: ro})
+	}
+}
+
+func cmdACP(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("acp", flag.ExitOnError)
+	enable := sandboxFlags(fs)
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("acp takes no arguments, got %q", fs.Arg(0))
+	}
+	if err := enable(); err != nil {
+		return err
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -143,6 +172,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	timeLimit := fs.Duration("time-limit", 0, "the time the driver gives this prompt, such as 15m; the model is told how much is left, and nothing is cut")
 	var labelArgs stringList
 	fs.Var(&labelArgs, "label", "a label for the session, key=value (repeatable); keys: "+strings.Join(agent.LabelKeys, ", "))
+	enableSandbox := sandboxFlags(fs)
 	_ = fs.Parse(args)
 	task, err := taskText(fs.Args())
 	if err != nil {
@@ -160,6 +190,9 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	if *resume != "" && len(labelArgs) > 0 {
 		return fmt.Errorf("-label cannot be used with -resume: a session keeps the labels it was created with")
+	}
+	if err := enableSandbox(); err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {

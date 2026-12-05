@@ -208,6 +208,9 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkSandboxCwd(cwd); err != nil {
+		return nil, err
+	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
 	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
@@ -266,6 +269,9 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 	}
 	if err := json.Unmarshal(data, &s.Meta); err != nil {
 		return nil, fmt.Errorf("meta.json: %w", err)
+	}
+	if err := checkSandboxCwd(s.Meta.Cwd); err != nil {
+		return nil, err
 	}
 	if s.Meta.Tier != config.Auto {
 		if s.client, err = cfg.Client(s.Meta.Tier); err != nil {
@@ -556,6 +562,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	}
 	env := s.env()
 	first := agentDir()
+	prefix := s.sandboxPrefix()
 	var started []int
 	for i, call := range calls {
 		switch {
@@ -599,7 +606,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 						progress = func(out string) { ev.ToolOutput(call.ID, out) }
 					}
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.timeout(call), env, log, progress)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, prefix, s.timeout(call), env, log, progress)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}

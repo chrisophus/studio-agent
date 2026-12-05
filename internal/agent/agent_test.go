@@ -165,7 +165,7 @@ func TestBrokenEditIsIgnored(t *testing.T) {
 func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
-	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, "", 1, os.Environ(), filepath.Join(dir, "o.log"), nil)
+	out, exit, run := runBash(context.Background(), "(sleep 30; echo late > late.txt) & sleep 30", dir, "", nil, 1, os.Environ(), filepath.Join(dir, "o.log"), nil)
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %s", time.Since(start))
 	}
@@ -293,7 +293,7 @@ func TestCancelKillsEveryRunningCall(t *testing.T) {
 func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "o.log")
-	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", 20, os.Environ(), log, nil)
+	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", nil, 20, os.Environ(), log, nil)
 	if len(out) > outputCap+500 {
 		t.Errorf("output is %d bytes", len(out))
 	}
