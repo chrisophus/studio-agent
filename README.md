@@ -484,7 +484,8 @@ The model reaches them through the helper socket, like `ask`:
   long command output.
 - `studio-agent mcp call <server> <tool> '<json>'`: calls the tool with the JSON
   object as its arguments and prints the result. Text content is printed as
-  text; an image is saved under `out/` in the command's directory and its path
+  text; an image is saved in the session's `out/` directory
+  (`$STUDIO_AGENT_SESSION/out`, never the project) and its absolute path
   printed; audio and binary resources are named with their size. A tool's own
   error prints its message and exits non-zero.
 

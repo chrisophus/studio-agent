@@ -52,7 +52,7 @@ func TestHTTPServerAnswersWithJSONAndEventStreams(t *testing.T) {
 	}
 	defer c.close()
 	h := &mcpHub{servers: []*mcpServer{{name: "web", c: c}}}
-	out, err := h.call(context.Background(), HelperRequest{Server: "web", Tool: "x", Args: "{}"})
+	out, err := h.call(context.Background(), HelperRequest{Server: "web", Tool: "x", Args: "{}"}, t.TempDir())
 	if err != nil || out != "streamed\n" {
 		t.Fatalf("out %q err %v", out, err)
 	}
@@ -87,11 +87,12 @@ func TestPromptNamesMCPOnlyWithServers(t *testing.T) {
 }
 
 func TestSaveImageRefusesSymlinkedOut(t *testing.T) {
-	cwd, target := t.TempDir(), t.TempDir()
-	if err := os.Symlink(target, filepath.Join(cwd, "out")); err != nil {
+	sess, target := t.TempDir(), t.TempDir()
+	out := filepath.Join(sess, "out")
+	if err := os.Symlink(target, out); err != nil {
 		t.Skip(err)
 	}
-	_, err := saveImage(HelperRequest{Cwd: cwd, Server: "s", Tool: "t"}, 0, "image/png", []byte("x"))
+	_, err := saveImage(out, HelperRequest{Server: "s", Tool: "t"}, 0, "image/png", []byte("x"))
 	if err == nil {
 		t.Fatal("saveImage followed a symlinked out")
 	}

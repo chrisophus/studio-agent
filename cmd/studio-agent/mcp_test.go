@@ -124,7 +124,7 @@ func TestMCPListAndCallThroughTheSocket(t *testing.T) {
 		`studio-agent mcp list files`,
 		`studio-agent mcp call files echo '{"text":"hi"}'`,
 		`studio-agent mcp call files fail '{}'`,
-		`studio-agent mcp call files pic '{}'; cat out/files-pic-*.png`,
+		`studio-agent mcp call files pic '{}'; cat "$STUDIO_AGENT_SESSION"/out/files-pic-*.png`,
 		`studio-agent mcp call broken echo '{}'`,
 		`studio-agent mcp call nosuch echo '{}'`,
 		`studio-agent mcp call files echo 'not json'`,
@@ -142,7 +142,7 @@ func TestMCPListAndCallThroughTheSocket(t *testing.T) {
 	if !strings.Contains(out[3], "the tool broke") || strings.Contains(out[3], "[exit code: 0]") {
 		t.Errorf("a tool error should exit non-zero with its message: %s", out[3])
 	}
-	if !strings.Contains(out[4], "here\n") || !strings.Contains(out[4], "[image image/png, 7 bytes saved to out/files-pic-") ||
+	if !strings.Contains(out[4], "here\n") || !strings.Contains(out[4], "[image image/png, 7 bytes saved to "+filepath.Join(s.Dir, "out")+"/files-pic-") ||
 		!strings.Contains(out[4], "[audio audio/wav, 10 bytes]") || !strings.Contains(out[4], "PNGDATA") {
 		t.Errorf("call pic: %s", out[4])
 	}

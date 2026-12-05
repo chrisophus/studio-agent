@@ -421,11 +421,7 @@ func cmdMCP(ctx context.Context, args []string) error {
 		if len(args) < 3 || len(args) > 4 {
 			return errors.New(use)
 		}
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		req := agent.HelperRequest{Kind: "mcp_call", Server: args[1], Tool: args[2], Cwd: cwd}
+		req := agent.HelperRequest{Kind: "mcp_call", Server: args[1], Tool: args[2]}
 		if len(args) == 4 {
 			req.Args = args[3]
 		}

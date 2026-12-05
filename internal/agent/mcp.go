@@ -172,17 +172,8 @@ func (s *Session) runMCP(ctx context.Context, req HelperRequest) HelperResult {
 		out, err := h.list(ctx, req.Server)
 		return result(out, err)
 	case "mcp_call":
-		// Images are saved under the command's directory, by the agent, outside
-		// any sandbox: hold that directory to the same rule as a sub-agent's.
-		cwd := req.Cwd
-		if cwd == "" {
-			cwd = "."
-		}
-		if err := checkSubCwd(s.Dir, cwd); err != nil {
-			return HelperResult{Error: err.Error()}
-		}
 		t0 := time.Now()
-		out, err := h.call(ctx, req)
+		out, err := h.call(ctx, req, filepath.Join(s.Dir, "out"))
 		f := map[string]any{"server": req.Server, "tool": req.Tool, "seconds": time.Since(t0).Seconds(), "output_bytes": len(out)}
 		if err != nil {
 			f["error"] = err.Error()
@@ -301,7 +292,7 @@ type mcpResource struct {
 
 // call runs one tool and renders its result as text. A tool's own error is
 // returned as an error carrying what the tool said.
-func (h *mcpHub) call(ctx context.Context, req HelperRequest) (string, error) {
+func (h *mcpHub) call(ctx context.Context, req HelperRequest, outDir string) (string, error) {
 	s, err := h.server(req.Server)
 	if err != nil {
 		return "", err
@@ -331,7 +322,7 @@ func (h *mcpHub) call(ctx context.Context, req HelperRequest) (string, error) {
 	}
 	var parts []string
 	for i, c := range r.Content {
-		parts = append(parts, renderContent(c, req, i))
+		parts = append(parts, renderContent(c, req, outDir, i))
 	}
 	if len(parts) == 0 && len(r.StructuredContent) > 0 && string(r.StructuredContent) != "null" {
 		parts = append(parts, string(r.StructuredContent))
@@ -351,9 +342,9 @@ func (h *mcpHub) call(ctx context.Context, req HelperRequest) (string, error) {
 }
 
 // renderContent turns one content item into text: text as it is, an image
-// saved under out/ in the command's directory with its path printed, anything
+// saved in the session's out/ directory with its absolute path printed, anything
 // else named with its size.
-func renderContent(c mcpContent, req HelperRequest, i int) string {
+func renderContent(c mcpContent, req HelperRequest, outDir string, i int) string {
 	switch c.Type {
 	case "text":
 		return strings.TrimRight(c.Text, "\n")
@@ -362,7 +353,7 @@ func renderContent(c mcpContent, req HelperRequest, i int) string {
 		if err != nil {
 			return fmt.Sprintf("[image %s: unreadable data]", c.MimeType)
 		}
-		rel, err := saveImage(req, i, c.MimeType, data)
+		rel, err := saveImage(outDir, req, i, c.MimeType, data)
 		if err != nil {
 			return fmt.Sprintf("[image %s, %d bytes: not saved: %v]", c.MimeType, len(data), err)
 		}
@@ -389,13 +380,9 @@ func decodedSize(b64 string) int {
 	return len(b64)
 }
 
-// saveImage writes an image to out/ under the command's directory and returns
-// the path relative to it.
-func saveImage(req HelperRequest, i int, mime string, data []byte) (string, error) {
-	cwd := req.Cwd
-	if cwd == "" {
-		cwd = "."
-	}
+// saveImage writes an image to the session's out/ directory (outDir) and
+// returns its absolute path.
+func saveImage(outDir string, req HelperRequest, i int, mime string, data []byte) (string, error) {
 	ext := "bin"
 	if _, sub, ok := strings.Cut(strings.ToLower(mime), "/"); ok {
 		sub, _, _ = strings.Cut(sub, ";")
@@ -410,10 +397,13 @@ func saveImage(req HelperRequest, i int, mime string, data []byte) (string, erro
 		}
 	}
 	name := fmt.Sprintf("%s-%s-%s-%d.%s", safeName(req.Server), safeName(req.Tool), time.Now().Format("150405.000"), i, ext)
-	rel := filepath.Join("out", name)
-	// A boxed command can make out a symlink in its writable directory; the
-	// agent writes outside the box, so refuse to follow it.
-	outDir := filepath.Join(cwd, "out")
+	outDir, err := filepath.Abs(outDir)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(outDir, name)
+	// A boxed command could replace out with a symlink; the agent writes
+	// outside the box, so refuse to follow it.
 	if fi, err := os.Lstat(outDir); err == nil {
 		if !fi.IsDir() {
 			return "", fmt.Errorf("%s is a symlink or not a directory; not saving there", outDir)
@@ -426,7 +416,7 @@ func saveImage(req HelperRequest, i int, mime string, data []byte) (string, erro
 		return "", err
 	}
 	// O_EXCL does not follow a symlink planted at the file name either.
-	f, err := os.OpenFile(filepath.Join(cwd, rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return "", err
 	}
@@ -434,7 +424,7 @@ func saveImage(req HelperRequest, i int, mime string, data []byte) (string, erro
 		f.Close()
 		return "", err
 	}
-	return rel, f.Close()
+	return path, f.Close()
 }
 
 func safeName(s string) string {
