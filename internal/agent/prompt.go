@@ -69,7 +69,7 @@ func systemPrompt(transcriptPath, imagePart, self string, tiers []string, hasDec
 		fmt.Fprintf(&b, "- %[1]s sub [-tier <%[2]s>] \"<task>\": a separate agent does the task. Medium model unless -tier strong -why \"<reason>\".\n", self, strings.Join(tiers, "|"))
 	}
 	if hasSearch {
-		fmt.Fprintf(&b, "- %s search \"<query>\" [-n 5]: web search: title, URL, summary per result.\n", self)
+		fmt.Fprintf(&b, "- %s search [-n 5] \"<query>\": web search: title, URL, summary per result.\n", self)
 	}
 	if hasDecision {
 		fmt.Fprintf(&b, "- %s decide \"<yes/no question>\" ...: probability of yes per question, about stdin.\n", self)

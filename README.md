@@ -150,7 +150,7 @@ so and why, and the event log records `helpers_unavailable`. Run outside a
 session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
 
-`search "<query>" [-n 5]` searches the web: it sends the query to the cheap tier
+`search [-n 5] "<query>"` searches the web: it sends the query to the cheap tier
 with Anthropic's web search server tool (`web_search_20260209`, at most 3
 searches) and prints a short list of up to `-n` results, each with a title, a
 URL and a sentence or two on what the page says about the query. Only a tier
