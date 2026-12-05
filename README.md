@@ -669,7 +669,8 @@ In the box:
   works too) and wins over the rest; `--sandbox-hide <path>` (repeatable, the
   path must exist) hides a path from the box: a directory is replaced by an
   empty read-only tmpfs, a file by an empty read-only file. Hides are bound
-  last, so `--sandbox-ro` and `--sandbox-rw` cannot uncover them, and a session
+  last, so `--sandbox-ro` and `--sandbox-rw` cannot uncover them, a hide inside
+  another hide is dropped (it is already empty), and a session
   whose working directory is inside a hidden directory is refused;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that live under your home directory are bound read-only, found

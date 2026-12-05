@@ -80,6 +80,22 @@ func EnableSandbox(sb Sandbox) error {
 		}
 		clean.Hide = append(clean.Hide, abs)
 	}
+	// A hide inside another is already empty, and binding it would need a
+	// mount point on a read-only tmpfs, which fails; drop it (and repeats).
+	var top []string
+	for i, h := range clean.Hide {
+		nested := false
+		for j, o := range clean.Hide {
+			if i != j && within(h, o) && (h != o || j < i) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			top = append(top, h)
+		}
+	}
+	clean.Hide = top
 	sandboxMu.Lock()
 	sandbox = &clean
 	sandboxMu.Unlock()

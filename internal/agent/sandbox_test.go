@@ -220,6 +220,29 @@ func TestSandboxHide(t *testing.T) {
 	}
 }
 
+func TestSandboxHideNested(t *testing.T) {
+	home := evalOr(t.TempDir())
+	outer := filepath.Join(home, "etc")
+	inner := filepath.Join(outer, "redline", "env")
+	mustWrite(t, inner, "TOKEN=abc")
+	sandboxed(t, Sandbox{})
+	// The inner one first and the outer one again: only the outer is bound.
+	if err := EnableSandbox(Sandbox{Hide: []string{inner, outer, outer}}); err != nil {
+		t.Fatal(err)
+	}
+	sandboxMu.Lock()
+	hide := sandbox.Hide
+	sandboxMu.Unlock()
+	if len(hide) != 1 || hide[0] != outer {
+		t.Fatalf("Hide = %v, want only %s", hide, outer)
+	}
+	s := sandboxSession(t, t.TempDir())
+	out, exit := runIn(t, s, "ls -A "+outer+" | wc -l")
+	if exit != 0 || !strings.HasPrefix(strings.TrimSpace(out), "0") {
+		t.Errorf("hidden directory: exit %d, output %q", exit, out)
+	}
+}
+
 func TestSandboxRefusals(t *testing.T) {
 	home := sandboxed(t, Sandbox{})
 	cfg := &config.Config{Main: "strong", Tiers: map[string]llm.Model{
