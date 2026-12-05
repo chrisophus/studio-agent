@@ -718,3 +718,18 @@ func TestMainAutoWithoutDecisionModelRunsStrong(t *testing.T) {
 		t.Errorf("events: %s", ev)
 	}
 }
+
+func TestMCPServersFromSessionNew(t *testing.T) {
+	var in []acp.McpServer
+	raw := `[{"name":"fs","command":"/bin/fs","args":["-x"],"env":[{"name":"K","value":"v"}]},
+	{"type":"http","name":"web","url":"http://h/mcp","headers":[{"name":"A","value":"b"}]},
+	{"type":"sse","name":"old","url":"http://h/sse","headers":[]}]`
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		t.Fatal(err)
+	}
+	got := mcpServers(in)
+	if len(got) != 3 || got[0].Transport() != "stdio" || got[0].Command != "/bin/fs" || got[0].Env[0].Value != "v" ||
+		got[1].Transport() != "http" || got[1].URL != "http://h/mcp" || got[1].Headers[0].Name != "A" || got[2].Transport() != "sse" {
+		t.Errorf("servers: %+v", got)
+	}
+}

@@ -424,6 +424,8 @@ per event. Every line has `time` (UTC) and `type`:
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
+| `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
+| `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
 
 Writing an event never fails a prompt: on a write error the agent says so once
 on stderr and goes on without the log.
@@ -460,6 +462,47 @@ command. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON). Below the
 table, a line gives the helper cost by tier (`ask` and `sub`; `-json` has it
 as `helper_cost_by_tier`).
+
+### MCP servers
+
+The agent has one tool, bash, and MCP servers are commands too. A session's
+servers come from two places, in the same shape (that of ACP's `session/new`
+`mcpServers`): the `mcp_servers` list of the config file, and the `mcpServers`
+an ACP client sends in `session/new` (or `session/load`). When both name a
+server, the session's wins. Stdio and HTTP servers (`"type": "http"`, no
+sign-in) are supported:
+
+```json
+{"mcp_servers": [
+  {"name": "files", "command": "/usr/local/bin/files-mcp", "args": ["--root", "."], "env": [{"name": "TOKEN", "value": "x"}]},
+  {"type": "http", "name": "docs", "url": "https://docs.example.com/mcp", "headers": [{"name": "Authorization", "value": "Bearer x"}]}
+]}
+```
+
+The agent process starts the servers at the session's first prompt and holds
+the connections until the session is closed (or `run` ends). They run outside
+`--sandbox`, in the session's working directory, with the agent's environment
+without the model keys, plus the server's own `env`. A server that does not
+start (a missing command, an HTTP server that asks for OAuth sign-in, which is
+not supported, an `sse` server) is reported as a thought and in the event log,
+and the session goes on without it.
+
+The model reaches them through the helper socket, like `ask`:
+
+- `studio-agent mcp list [server]`: each server's tools, one line of compact
+  JSON each (`name`, `description`, `inputSchema`). A long list is cut like any
+  long command output.
+- `studio-agent mcp call <server> <tool> '<json>'`: calls the tool with the JSON
+  object as its arguments and prints the result. Text content is printed as
+  text; an image is saved in the session's `out/` directory
+  (`$STUDIO_AGENT_SESSION/out`, never the project) and its absolute path
+  printed; audio and binary resources are named with their size. A tool's own
+  error prints its message and exits non-zero.
+
+The system prompt names `mcp` and the servers' names only when there are
+servers. The prompt is written when the session starts, so a session resumed
+with other servers keeps its old prompt; the commands still work. Each call is
+an `mcp` event in the event log.
 
 ### Editing files
 

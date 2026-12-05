@@ -56,6 +56,8 @@ func main() {
 		err = cmdSub(ctx, args)
 	case "decide":
 		err = cmdDecide(ctx, args)
+	case "mcp":
+		err = cmdMCP(ctx, args)
 	case "stats":
 		err = cmdStats(args)
 	case "version":
@@ -89,6 +91,9 @@ func usage() {
   studio-agent sub [-tier T [-why R]] "<task>"  a separate agent works on a task and prints its reply
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
+  studio-agent mcp list [server]          the tools of the session's MCP servers, with schemas
+  studio-agent mcp call <server> <tool> '<json>'
+                                          call an MCP tool and print its result
   studio-agent version [-json]
   studio-agent stats [-json] [-since 24h] [dir ...]
                                           (-curve <session>: context size of each model call)
@@ -210,6 +215,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer s.Close()
 	fmt.Fprintln(os.Stderr, "session:", s.Dir)
 	if *asJSON {
 		emit(map[string]any{"type": "start", "session": s.Dir, "commit": version.Get().Commit})
@@ -411,6 +417,34 @@ func cmdDecide(ctx context.Context, args []string) error {
 		return fmt.Errorf("decide needs at least one yes/no question; the text to judge is read from stdin")
 	}
 	return helper(ctx, agent.HelperRequest{Kind: "decide", Text: stdinText(), Questions: fs.Args()})
+}
+
+func cmdMCP(ctx context.Context, args []string) error {
+	const use = "usage: studio-agent mcp list [server] | mcp call <server> <tool> '<json>'"
+	if len(args) == 0 {
+		return errors.New(use)
+	}
+	switch args[0] {
+	case "list":
+		if len(args) > 2 {
+			return errors.New(use)
+		}
+		req := agent.HelperRequest{Kind: "mcp_list"}
+		if len(args) == 2 {
+			req.Server = args[1]
+		}
+		return helper(ctx, req)
+	case "call":
+		if len(args) < 3 || len(args) > 4 {
+			return errors.New(use)
+		}
+		req := agent.HelperRequest{Kind: "mcp_call", Server: args[1], Tool: args[2]}
+		if len(args) == 4 {
+			req.Args = args[3]
+		}
+		return helper(ctx, req)
+	}
+	return errors.New(use)
 }
 
 func cmdStats(args []string) error {

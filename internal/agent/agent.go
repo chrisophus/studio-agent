@@ -133,6 +133,11 @@ type Session struct {
 	// refuseUnasked makes a flagged command count as declined when the driver
 	// cannot be asked (a sub-agent has no one to ask).
 	refuseUnasked bool
+	// mcpServers are the session's MCP servers (the config's and the
+	// client's); mcp holds their connections once a prompt has started them.
+	mcpServers []config.MCPServer
+	mcpMu      sync.Mutex
+	mcp        *mcpHub
 }
 
 // Result is how a prompt ended.
@@ -191,6 +196,9 @@ type Options struct {
 	// Confirm is "destructive" to ask the driver before a destructive command,
 	// "off" to never ask, or empty to follow the config.
 	Confirm string
+	// MCPServers are the client's MCP servers; they win over the config's of
+	// the same name.
+	MCPServers []config.MCPServer
 }
 
 // New starts a session in cwd.
@@ -217,6 +225,10 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
+	if !o.NoHelpers {
+		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
+		s.SetMCPServers(o.MCPServers)
+	}
 	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
@@ -249,7 +261,7 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 		return nil, err
 	}
 	id := newID()
-	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages}
+	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
@@ -271,6 +283,7 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 // Load reopens a session from its directory.
 func Load(cfg *config.Config, dir string) (*Session, error) {
 	s := &Session{Dir: dir, cfg: cfg}
+	s.SetMCPServers(nil)
 	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		return nil, err
@@ -694,6 +707,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			ev.Thought(note + "\n")
 		}
 	}
+	s.ensureMCP(ctx, ev)
 	stopHelpers, err := s.serveHelpers(ctx)
 	if err != nil {
 		// The prompt still runs; the helpers answer that they are unavailable.
