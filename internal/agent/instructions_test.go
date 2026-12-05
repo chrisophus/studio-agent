@@ -77,6 +77,27 @@ func TestInstructionOrderAndFallback(t *testing.T) {
 	}
 }
 
+func TestInstructionsSkipSymlinksAndNonRegular(t *testing.T) {
+	root, cwd, conf := instructionRepo(t)
+	secret := filepath.Join(t.TempDir(), "id_rsa")
+	put(t, secret, "SECRET")
+	if err := os.Symlink(secret, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	// A directory named AGENTS.md is not a regular file either.
+	if err := os.MkdirAll(filepath.Join(conf, "AGENTS.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(root, "CLAUDE.md"), "ROOT-CLAUDE")
+	text, files := instructionFiles(cwd)
+	if strings.Contains(text, "SECRET") {
+		t.Fatalf("symlink target leaked:\n%s", text)
+	}
+	if len(files) != 1 || !strings.Contains(text, "ROOT-CLAUDE") {
+		t.Fatalf("files = %v, text:\n%s", files, text)
+	}
+}
+
 func TestInstructionsOutsideRepoUseCwdOnly(t *testing.T) {
 	_, _, _ = instructionRepo(t)
 	dir := t.TempDir()

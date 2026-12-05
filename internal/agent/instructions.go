@@ -30,6 +30,11 @@ type InstructionFile struct {
 func readable(dir string, names ...string) (path, text string, ok bool) {
 	for _, n := range names {
 		p := filepath.Join(dir, n)
+		// Only a regular file: a symlink could point at a secret and a FIFO
+		// would block the read.
+		if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
 		if b, err := os.ReadFile(p); err == nil {
 			return p, string(b), true
 		}
