@@ -69,9 +69,10 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 				Fork:         &acp.SessionForkCapabilities{},
 			},
 		},
-		// The agent runs every command without asking, so a driver need not
-		// wait for session/request_permission.
-		Meta: meta(map[string]any{"requestsPermission": false, "commit": v.Commit, "modified": v.Modified}),
+		// Unless the config turns the gate on, the agent runs every command
+		// without asking, so a driver need not wait for
+		// session/request_permission.
+		Meta: meta(map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "commit": v.Commit, "modified": v.Modified}),
 	}, nil
 }
 
@@ -127,8 +128,12 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 	}
 	var tier string
 	_ = json.Unmarshal(p.Meta["tier"], &tier)
+	var confirm string
+	if raw, ok := p.Meta["confirm"]; ok && json.Unmarshal(raw, &confirm) != nil {
+		return acp.NewSessionResponse{}, invalid("_meta.confirm must be a string")
+	}
 	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system,
-		Labels: agent.LabelsFromMeta(p.Meta)})
+		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm})
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -136,7 +141,11 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 	s.mu.Lock()
 	s.sessions[id] = sess
 	s.mu.Unlock()
-	return acp.NewSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": sess.Dir})}, nil
+	resp := map[string]any{"sessionDir": sess.Dir}
+	if on, model := sess.Confirming(); on {
+		resp["confirm"] = map[string]any{"mode": config.ConfirmDestructive, "decisionModel": model}
+	}
+	return acp.NewSessionResponse{SessionId: id, Meta: meta(resp)}, nil
 }
 
 func sessionDir(id acp.SessionId) (string, error) {
@@ -462,6 +471,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		},
 		// The framework's own guidance shows as reasoning: the client sees
 		// it without it becoming part of the agent's answer.
+		Confirm: func(ctx context.Context, r agent.ConfirmRequest) agent.ConfirmAnswer {
+			return s.askPermission(ctx, p.SessionId, r)
+		},
 		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
 		Tier:   func(c agent.TierChoice) { send(acp.UpdateAgentThoughtText(c.String() + "\n")) },
 	})
@@ -523,4 +535,43 @@ func promptDeadline(m map[string]json.RawMessage, now time.Time) (time.Time, err
 		}
 	}
 	return deadline, nil
+}
+
+// Permission option ids; the client answers with one of them.
+const (
+	optAllowOnce    = "allow_once"
+	optAllowSession = "allow_session"
+	optReject       = "reject"
+)
+
+// askPermission puts a flagged command to the client. A client that does not
+// support the request, fails it, or does not answer before the prompt ends
+// counts as rejecting.
+func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.ConfirmRequest) agent.ConfirmAnswer {
+	resp, err := s.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+		SessionId: id,
+		ToolCall: acp.ToolCallUpdate{
+			ToolCallId: acp.ToolCallId(r.ID),
+			Title:      acp.PatchSet("Allow: " + title(r.Command)),
+			Kind:       acp.PatchSet(acp.ToolKindExecute),
+			Status:     acp.PatchSet(acp.ToolCallStatusPending),
+			Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(
+				"This command looks destructive: " + r.Reason + ".\nWorking directory: " + r.Cwd + "\n\n" + r.Command))}),
+		},
+		Options: []acp.PermissionOption{
+			{OptionId: optAllowOnce, Name: "Allow once", Kind: acp.PermissionOptionKindAllowOnce},
+			{OptionId: optAllowSession, Name: "Allow this command for the session", Kind: acp.PermissionOptionKindAllowAlways},
+			{OptionId: optReject, Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+		},
+	})
+	if err != nil || resp.Outcome.Selected == nil {
+		return agent.ConfirmReject
+	}
+	switch resp.Outcome.Selected.OptionId {
+	case optAllowOnce:
+		return agent.ConfirmAllowOnce
+	case optAllowSession:
+		return agent.ConfirmAllowSession
+	}
+	return agent.ConfirmReject
 }

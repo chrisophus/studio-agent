@@ -45,6 +45,10 @@ type Decision struct {
 	// AutoThreshold is no longer used: an "auto" session starts on the medium
 	// tier. It is still read so that an old config loads; Load says so on stderr.
 	AutoThreshold float64 `json:"auto_threshold,omitempty"`
+	// ConfirmThreshold is how sure the decision model must be that a command
+	// is destructive before the client is asked (see Config.Confirm). Zero
+	// means 0.6.
+	ConfirmThreshold float64 `json:"confirm_threshold,omitempty"`
 	// AutoStrongThreshold is how sure the decision model must be that a task
 	// is large, open-ended or high-risk before a session started with tier
 	// "auto" starts on the strong tier. Zero means 0.7.
@@ -77,6 +81,14 @@ func (d Decision) EscalateTurns() int {
 	return d.AutoEscalateTurns
 }
 
+// ConfirmDestructive is the one value of Config.Confirm that turns the
+// gate on.
+const ConfirmDestructive = "destructive"
+
+// DefaultConfirmThreshold applies when the decision model gives no
+// confirm_threshold.
+const DefaultConfirmThreshold = 0.6
+
 // Check is one yes/no question about how the model ended a prompt. A yes at
 // or above Threshold sends the model back to look again.
 type Check struct {
@@ -98,6 +110,10 @@ type Config struct {
 	// MaxParallel is how many bash calls of one model reply run at once.
 	// Default: 8; 1 runs them one after another.
 	MaxParallel int `json:"max_parallel,omitempty"`
+	// Confirm, "destructive", makes an ACP session ask its client before a
+	// command that looks destructive runs. Empty (the default) runs every
+	// command at once. A session can override it with _meta.confirm.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // DefaultMaxParallel is how many bash calls of one reply run at once when
@@ -175,6 +191,9 @@ func Load() (*Config, error) {
 	}
 	if _, ok := c.Tiers[c.Main]; !ok && c.Main != Auto {
 		return nil, fmt.Errorf("main tier %q is not one of the tiers (%s) or auto", c.Main, strings.Join(c.TierNames(), ", "))
+	}
+	if c.Confirm != "" && c.Confirm != ConfirmDestructive {
+		return nil, fmt.Errorf("confirm %q is not supported (want %q or nothing)", c.Confirm, ConfirmDestructive)
 	}
 	if c.DefaultTimeoutS == 0 {
 		c.DefaultTimeoutS = 120

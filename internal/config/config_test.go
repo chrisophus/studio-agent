@@ -202,3 +202,21 @@ func TestMainAutoLoads(t *testing.T) {
 		t.Errorf("main = %q", c.Main)
 	}
 }
+
+func TestConfirm(t *testing.T) {
+	if c := load(t, `{}`); c.Confirm != "" {
+		t.Errorf("confirm defaults to %q, want off", c.Confirm)
+	}
+	c := load(t, `{"confirm": "destructive", "decision": {"url": "http://x", "model": "m", "confirm_threshold": 0.7}}`)
+	if c.Confirm != ConfirmDestructive || c.Decision.ConfirmThreshold != 0.7 {
+		t.Errorf("config = %+v, decision %+v", c, c.Decision)
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(`{"confirm": "always"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", p)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "confirm") {
+		t.Errorf("err = %v", err)
+	}
+}
