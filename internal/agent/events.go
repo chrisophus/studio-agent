@@ -21,7 +21,9 @@ const EventsFile = "events.jsonl"
 // Event is one line of the event log. Which fields are set depends on Type.
 type Event struct {
 	Time time.Time `json:"time"`
-	// Type is "prompt", "model", "command", "edit", "reread", "tier" or "checks".
+	// Type is "prompt", "model", "command", "edit", "reread", "tier",
+	// "checks", "mcp" (a call), "mcp_start" (a server started or failed),
+	// "context_warning" or "compact".
 	Type string `json:"type"`
 
 	// Phase is "start" or "end" for a prompt event.
@@ -46,6 +48,10 @@ type Event struct {
 	ToolCalls int    `json:"tool_calls,omitempty"`
 	Retries   int    `json:"retries,omitempty"`
 	Error     string `json:"error,omitempty"`
+
+	// Server and Tool are an MCP call's (Server also an mcp_start event's).
+	Server string `json:"server,omitempty"`
+	Tool   string `json:"tool,omitempty"`
 
 	// Command is a command's first 200 bytes.
 	Command     string `json:"command,omitempty"`
@@ -95,6 +101,21 @@ type Event struct {
 	Threshold float64 `json:"threshold,omitempty"`
 	Reason    string  `json:"reason,omitempty"`
 	From      string  `json:"from,omitempty"`
+	// Limit is the context limit in tokens, on a "context_warning" or
+	// "compact" event. A compact event's ContextAfter is an estimate (the
+	// context before, scaled by how much of the conversation's bytes are
+	// left); MessagesRemoved is the messages the note replaced and
+	// SummaryBytes its size; SummaryBy is the model that wrote it ("main" or
+	// "cheap"). Fallback is set when no note was used and the oldest command
+	// results were shortened instead (BytesSaved), and Error says why. Cost is
+	// the note calls', also in the ledger.
+	Limit        int64  `json:"limit,omitempty"`
+	SummaryBytes int    `json:"summary_bytes,omitempty"`
+	SummaryBy    string `json:"summary_by,omitempty"`
+	BytesSaved   int    `json:"bytes_saved,omitempty"`
+	Fallback     bool   `json:"fallback,omitempty"`
+	// TurnsKept is how many of the latest turns a compaction left as they were.
+	TurnsKept int `json:"turns_kept,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }

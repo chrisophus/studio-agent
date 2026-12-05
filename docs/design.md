@@ -156,9 +156,23 @@ the agent, and what is still the studio's to build:
 | Commits and pull requests in the requester's name | The studio's: it commits and pushes, as the team's bot or as the requester. |
 | Measure by merged pull requests | The agent reports cost and turns per session, and logs every model call and command in `events.jsonl`, so the studio can report dollars per merged pull request per tier and `studio-agent stats` shows where they went. Before that, `bench/` runs ten fixed tasks, six short and four long, under two settings files and compares passes, cost, time, cache use, peak context and adopted transcript edits; an eleventh, `long-migration`, run only when named, gives each of 40 packages its own change request beside a logging migration, so that no one script does the work and it takes 60 to 120 turns, and context handling over a long run can be measured; a twelfth, `package-move`, also run only when named, recreates a real ticket (moving two groups of types out of a 120-file, 30k-line Go package, which took the agent past 147k tokens) on generated code, so that peak context and transcript edits can be compared at that size; and `bench/checks` scores the finish checks against recorded endings (README, "Measuring a change"). |
 
+## MCP servers are commands
+
+MCP servers are not tools: the model keeps the one bash tool, and `studio-agent
+mcp list` and `mcp call` go through the helper socket like `ask`. The agent
+process, not the command, holds the connections, because the servers need
+their own environment and credentials, and because under `--sandbox` the
+commands cannot start them. The client in `internal/agent/mcp_client.go` is
+small (initialize, `tools/list`, `tools/call`; stdio, and streamable HTTP
+without OAuth) so that no dependency was added. Servers start at a session's
+first prompt, not in `New`, because there is no event sink yet to report a
+failure to; the prompt lists their names from the configuration, before they
+have started.
+
 ## Not built yet
 
 - A message to a running turn.
+- MCP servers that need OAuth sign-in, and the `sse` transport.
 - A studio command inside the sandbox (open a sibling ticket, attach a
   screenshot to the pull request).
 

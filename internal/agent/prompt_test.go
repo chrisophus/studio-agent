@@ -24,7 +24,7 @@ func TestToolLinesOnlyForToolsOnPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "gorefactor"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	list := toolList(systemPrompt("", "t.json", "img", "studio-agent", nil, false, false))
+	list := toolList(systemPrompt("", "t.json", "img", "studio-agent", nil, false, false, nil))
 	if !strings.Contains(list, "- redline: ") {
 		t.Errorf("no redline line:\n%s", list)
 	}
@@ -46,7 +46,7 @@ func TestToolListStaysShort(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list := toolList(systemPrompt("", "t.json", "img", "studio-agent", []string{"cheap", "strong"}, true, true))
+	list := toolList(systemPrompt("", "t.json", "img", "studio-agent", []string{"cheap", "strong"}, true, true, nil))
 	if n := len(strings.Fields(list)); n >= 120 {
 		t.Errorf("the tool list is %d words, want under 120:\n%s", n, list)
 	}
@@ -64,11 +64,11 @@ func core(prompt string) string {
 }
 
 func TestPromptModes(t *testing.T) {
-	task := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false)
-	if explicit := systemPrompt(ModeTask, "t.json", "img", "studio-agent", nil, false, false); explicit != task {
+	task := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false, nil)
+	if explicit := systemPrompt(ModeTask, "t.json", "img", "studio-agent", nil, false, false, nil); explicit != task {
 		t.Errorf("mode task differs from the default:\n%s\n---\n%s", explicit, task)
 	}
-	inter := systemPrompt(ModeInteractive, "t.json", "img", "studio-agent", nil, false, false)
+	inter := systemPrompt(ModeInteractive, "t.json", "img", "studio-agent", nil, false, false, nil)
 	for _, want := range []string{"You are a coding agent", "that reply ends the task"} {
 		if !strings.Contains(task, want) {
 			t.Errorf("task prompt lacks %q", want)

@@ -68,6 +68,8 @@ type SessionUsage struct {
 	Total llm.Usage
 	// Context is the conversation's size in tokens after the last reply.
 	Context int64
+	// Limit is the context size in tokens the session may reach.
+	Limit int64
 	// Turns is the number of model replies.
 	Turns int
 }
@@ -135,6 +137,19 @@ type Session struct {
 	// refuseUnasked makes a flagged command count as declined when the driver
 	// cannot be asked (a sub-agent has no one to ask).
 	refuseUnasked bool
+	// mcpServers are the session's MCP servers (the config's and the
+	// client's); mcp holds their connections once a prompt has started them.
+	mcpServers []config.MCPServer
+	mcpMu      sync.Mutex
+	mcp        *mcpHub
+	// warned is set from the call that crossed the context warning level until
+	// the context drops below it again; warning is the sentence the next
+	// status line carries.
+	warned  bool
+	warning string
+	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
+	// failed attempt is not repeated before the next reply.
+	compactTried int
 }
 
 // Result is how a prompt ended.
@@ -196,6 +211,9 @@ type Options struct {
 	// Mode is the prompt mode: "interactive" for a person at the driver, or
 	// "task" (also the default when empty).
 	Mode string
+	// MCPServers are the client's MCP servers; they win over the config's of
+	// the same name.
+	MCPServers []config.MCPServer
 }
 
 // New starts a session in cwd.
@@ -228,6 +246,10 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
+	if !o.NoHelpers {
+		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
+		s.SetMCPServers(o.MCPServers)
+	}
 	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
@@ -260,7 +282,7 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 		return nil, err
 	}
 	id := newID()
-	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages}
+	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
@@ -282,6 +304,7 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 // Load reopens a session from its directory.
 func Load(cfg *config.Config, dir string) (*Session, error) {
 	s := &Session{Dir: dir, cfg: cfg}
+	s.SetMCPServers(nil)
 	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		return nil, err
@@ -502,8 +525,8 @@ const footerMark = "[harness] turn "
 
 func (s *Session) footer() string {
 	u := s.Meta.Usage
-	return fmt.Sprintf(footerMark+"%d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
-		s.Meta.Turn, s.Meta.Context, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
+		s.Meta.Turn, s.Meta.Context, s.contextLimit(), u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.Cost(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()))
 }
 
@@ -705,6 +728,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			ev.Thought(note + "\n")
 		}
 	}
+	s.ensureMCP(ctx, ev)
 	stopHelpers, err := s.serveHelpers(ctx)
 	if err != nil {
 		// The prompt still runs; the helpers answer that they are unavailable.
@@ -743,6 +767,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				// The fallback holds the medium model's reasoning blocks too.
 				fallback = s.client.StripThinking(fallback, 0)
 			}
+		}
+		if s.compactIfDue(ctx, ev) && fallback != nil {
+			// The conversation the edit would fall back to is gone.
+			s.editEvent("unsettled", edit, nil)
+			fallback = nil
 		}
 		call := &modelCall{start: time.Now()}
 		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
@@ -798,8 +827,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.Meta.Usage.Add(reply.Usage)
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
+		s.watchContext()
 		if ev.Usage != nil {
-			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Turns: s.Meta.Turn})
+			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn})
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
@@ -872,6 +902,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if n := s.clk.note(time.Now()); n != "" {
 			note += n
 		}
+		note += s.takeWarning()
 		footer := s.footer()
 		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
 		if edited != nil {

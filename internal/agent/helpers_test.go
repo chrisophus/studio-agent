@@ -112,8 +112,8 @@ func TestSearchNeedsAnAnthropicTier(t *testing.T) {
 
 func TestSearchIsListedOnlyWhenATierCanRun(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	with := systemPrompt("", "t.json", "img", "studio-agent", nil, false, true)
-	without := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false)
+	with := systemPrompt("", "t.json", "img", "studio-agent", nil, false, true, nil)
+	without := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false, nil)
 	if !strings.Contains(with, "studio-agent search ") || strings.Contains(without, "studio-agent search") {
 		t.Errorf("with:\n%s\nwithout:\n%s", with, without)
 	}

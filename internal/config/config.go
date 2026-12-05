@@ -121,6 +121,118 @@ type Config struct {
 	// Mode is the prompt mode of ACP sessions: "task" (default) or
 	// "interactive". A session can override it with _meta.mode.
 	Mode string `json:"mode,omitempty"`
+	// MCPServers are MCP servers every session may use through `studio-agent
+	// mcp`. A server a client sends in session/new with the same name wins.
+	MCPServers []MCPServer `json:"mcp_servers,omitempty"`
+	// ContextLimit is the context size, in tokens, the person is willing to
+	// carry: never more than the model's window, when that is known. A tier's
+	// own context_limit wins. Default: 300000.
+	ContextLimit int `json:"context_limit,omitempty"`
+	// CompactWarn is the share of the limit at which the model is told to
+	// shorten its transcript (default 0.6); CompactAt the share at which the
+	// framework compacts the conversation itself (default 0.85).
+	CompactWarn float64 `json:"compact_warn,omitempty"`
+	CompactAt   float64 `json:"compact_at,omitempty"`
+}
+
+// Defaults of the context limit and its two steps.
+const (
+	DefaultContextLimit = 300000
+	DefaultCompactWarn  = 0.6
+	DefaultCompactAt    = 0.85
+)
+
+// LimitOf is the context limit in tokens for a model: the tier's own, else
+// the config's, never more than the model's window when that is known.
+func (c *Config) LimitOf(m llm.Model) int {
+	limit := m.ContextLimit
+	if limit <= 0 {
+		limit = c.ContextLimit
+	}
+	if limit <= 0 {
+		limit = DefaultContextLimit
+	}
+	if w := m.Window(); w > 0 && limit > w {
+		limit = w
+	}
+	return limit
+}
+
+// WarnFraction is CompactWarn or its default.
+func (c *Config) WarnFraction() float64 {
+	if c.CompactWarn <= 0 {
+		return DefaultCompactWarn
+	}
+	return c.CompactWarn
+}
+
+// CompactFraction is CompactAt or its default.
+func (c *Config) CompactFraction() float64 {
+	if c.CompactAt <= 0 {
+		return DefaultCompactAt
+	}
+	return c.CompactAt
+}
+
+// NameValue is an environment variable or an HTTP header, in the shape ACP
+// uses for both.
+type NameValue struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// MCPServer is one MCP server, in the shape of ACP's session/new
+// `mcpServers`: a stdio server has a command, its arguments and environment;
+// an HTTP server has a url and headers (and "type": "http"). Type is
+// inferred when empty: "http" with a url, "stdio" otherwise.
+type MCPServer struct {
+	Name    string      `json:"name"`
+	Type    string      `json:"type,omitempty"`
+	Command string      `json:"command,omitempty"`
+	Args    []string    `json:"args,omitempty"`
+	Env     []NameValue `json:"env,omitempty"`
+	URL     string      `json:"url,omitempty"`
+	Headers []NameValue `json:"headers,omitempty"`
+}
+
+// Transport is "stdio", "http", or another type as the config or client gave
+// it ("sse"), which the agent does not speak.
+func (m MCPServer) Transport() string {
+	switch {
+	case m.Type != "":
+		return m.Type
+	case m.URL != "":
+		return "http"
+	}
+	return "stdio"
+}
+
+// MergeMCP joins the config's servers with a session's: a session's server
+// replaces the config's of the same name, in its place; the rest of the
+// session's follow. The first of equal names within one list is kept.
+func MergeMCP(base, session []MCPServer) []MCPServer {
+	var out []MCPServer
+	at := map[string]int{}
+	for _, m := range base {
+		if _, dup := at[m.Name]; !dup {
+			at[m.Name] = len(out)
+			out = append(out, m)
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range session {
+		if seen[m.Name] {
+			continue
+		}
+		seen[m.Name] = true
+		if i, ok := at[m.Name]; ok {
+			out[i] = m
+		} else {
+			at[m.Name] = len(out)
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // OpenShellDir is the directory whose presence says the agent runs inside an
@@ -225,6 +337,11 @@ func Load() (*Config, error) {
 	if c.Tiers == nil {
 		c.Tiers = map[string]llm.Model{}
 	}
+	for i, m := range c.MCPServers {
+		if m.Name == "" || strings.ContainsAny(m.Name, " \t\r\n") {
+			return nil, fmt.Errorf("%s: mcp_servers[%d]: a server needs a name without spaces", p, i)
+		}
+	}
 	base := os.Getenv("ANTHROPIC_BASE_URL")
 	keyEnv, auth := "ANTHROPIC_API_KEY", ""
 	if os.Getenv("ANTHROPIC_API_KEY") == "" && os.Getenv("ANTHROPIC_AUTH_TOKEN") != "" {
@@ -271,6 +388,17 @@ func Load() (*Config, error) {
 	}
 	if c.Mode != "" && c.Mode != "task" && c.Mode != "interactive" {
 		return nil, fmt.Errorf("mode %q is not supported (want \"task\", \"interactive\" or nothing)", c.Mode)
+	}
+	if c.ContextLimit < 0 {
+		return nil, fmt.Errorf("context_limit %d is negative", c.ContextLimit)
+	}
+	for _, name := range c.TierNames() {
+		if c.Tiers[name].ContextLimit < 0 {
+			return nil, fmt.Errorf("tier %s: context_limit %d is negative", name, c.Tiers[name].ContextLimit)
+		}
+	}
+	if c.CompactWarn < 0 || c.CompactAt < 0 || c.CompactAt > 1 || c.WarnFraction() >= c.CompactFraction() {
+		return nil, fmt.Errorf("compact_warn (%g) must be above 0 and below compact_at (%g), which may be at most 1", c.WarnFraction(), c.CompactFraction())
 	}
 	if c.DefaultTimeoutS == 0 {
 		c.DefaultTimeoutS = 120
