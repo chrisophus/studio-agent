@@ -121,6 +121,54 @@ type Config struct {
 	// MCPServers are MCP servers every session may use through `studio-agent
 	// mcp`. A server a client sends in session/new with the same name wins.
 	MCPServers []MCPServer `json:"mcp_servers,omitempty"`
+	// ContextLimit is the context size, in tokens, the person is willing to
+	// carry: never more than the model's window, when that is known. A tier's
+	// own context_limit wins. Default: 300000.
+	ContextLimit int `json:"context_limit,omitempty"`
+	// CompactWarn is the share of the limit at which the model is told to
+	// shorten its transcript (default 0.6); CompactAt the share at which the
+	// framework compacts the conversation itself (default 0.85).
+	CompactWarn float64 `json:"compact_warn,omitempty"`
+	CompactAt   float64 `json:"compact_at,omitempty"`
+}
+
+// Defaults of the context limit and its two steps.
+const (
+	DefaultContextLimit = 300000
+	DefaultCompactWarn  = 0.6
+	DefaultCompactAt    = 0.85
+)
+
+// LimitOf is the context limit in tokens for a model: the tier's own, else
+// the config's, never more than the model's window when that is known.
+func (c *Config) LimitOf(m llm.Model) int {
+	limit := m.ContextLimit
+	if limit <= 0 {
+		limit = c.ContextLimit
+	}
+	if limit <= 0 {
+		limit = DefaultContextLimit
+	}
+	if w := m.Window(); w > 0 && limit > w {
+		limit = w
+	}
+	return limit
+}
+
+// WarnFraction is CompactWarn or its default.
+func (c *Config) WarnFraction() float64 {
+	if c.CompactWarn <= 0 {
+		return DefaultCompactWarn
+	}
+	return c.CompactWarn
+}
+
+// CompactFraction is CompactAt or its default.
+func (c *Config) CompactFraction() float64 {
+	if c.CompactAt <= 0 {
+		return DefaultCompactAt
+	}
+	return c.CompactAt
 }
 
 // NameValue is an environment variable or an HTTP header, in the shape ACP
@@ -337,6 +385,17 @@ func Load() (*Config, error) {
 	}
 	if c.Confirm != "" && c.Confirm != ConfirmDestructive {
 		return nil, fmt.Errorf("confirm %q is not supported (want %q or nothing)", c.Confirm, ConfirmDestructive)
+	}
+	if c.ContextLimit < 0 {
+		return nil, fmt.Errorf("context_limit %d is negative", c.ContextLimit)
+	}
+	for _, name := range c.TierNames() {
+		if c.Tiers[name].ContextLimit < 0 {
+			return nil, fmt.Errorf("tier %s: context_limit %d is negative", name, c.Tiers[name].ContextLimit)
+		}
+	}
+	if c.CompactWarn < 0 || c.CompactAt < 0 || c.CompactAt > 1 || c.WarnFraction() >= c.CompactFraction() {
+		return nil, fmt.Errorf("compact_warn (%g) must be above 0 and below compact_at (%g), which may be at most 1", c.WarnFraction(), c.CompactFraction())
 	}
 	if c.DefaultTimeoutS == 0 {
 		c.DefaultTimeoutS = 120
