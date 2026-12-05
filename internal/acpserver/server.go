@@ -132,8 +132,15 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 	if raw, ok := p.Meta["confirm"]; ok && json.Unmarshal(raw, &confirm) != nil {
 		return acp.NewSessionResponse{}, invalid("_meta.confirm must be a string")
 	}
+	mode := s.cfg.Mode
+	if raw, ok := p.Meta["mode"]; ok && json.Unmarshal(raw, &mode) != nil {
+		return acp.NewSessionResponse{}, invalid("_meta.mode must be a string")
+	}
+	if !agent.ValidMode(mode) {
+		return acp.NewSessionResponse{}, invalid("_meta.mode %q is not supported (want %q or %q)", mode, agent.ModeTask, agent.ModeInteractive)
+	}
 	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system,
-		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm})
+		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm, Mode: mode})
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}

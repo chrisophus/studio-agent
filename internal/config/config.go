@@ -118,6 +118,9 @@ type Config struct {
 	// command that looks destructive runs. Empty (the default) runs every
 	// command at once. A session can override it with _meta.confirm.
 	Confirm string `json:"confirm,omitempty"`
+	// Mode is the prompt mode of ACP sessions: "task" (default) or
+	// "interactive". A session can override it with _meta.mode.
+	Mode string `json:"mode,omitempty"`
 }
 
 // OpenShellDir is the directory whose presence says the agent runs inside an

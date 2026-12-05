@@ -46,6 +46,23 @@ runs the loop, and the cheaper models are commands it can call.
   (`instructions`) and in an `instructions` event. Set
   `STUDIO_AGENT_NO_INSTRUCTIONS` (to anything) to turn this off.
 
+The core of the system prompt (about 200 words) comes in two modes, chosen by
+the driver:
+
+- `task` (the default, and what `run` uses): "You are a coding agent"; a reply
+  without a tool call ends the task.
+- `interactive`: "You are an agent working with a person"; the person can see
+  and interrupt the work; ask when the request is ambiguous or before something
+  hard to undo, otherwise carry on; a reply without a tool call hands the turn
+  back to the person and ends nothing.
+
+Under ACP a session is `interactive` when `session/new` has
+`_meta.mode: "interactive"`, or the config file has `"mode": "interactive"`
+(for a person using Toad or Zed). `_meta.mode` wins over the config file;
+without either the mode is `task`. Anything else is refused. Everything after
+the core (tools, instruction files) is the same in both. The mode is in
+`meta.json` (`mode`).
+
 No permission system: the sandbox the agent runs in is the boundary. Run it
 where the worst it can do is put up a bad pull request.
 
