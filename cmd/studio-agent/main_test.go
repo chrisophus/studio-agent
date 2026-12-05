@@ -171,3 +171,12 @@ func TestSandboxFlagsNeedSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSearchRejectsABadQueryOrCount(t *testing.T) {
+	if err := cmdSearch(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "needs a query") {
+		t.Fatalf("empty query: err = %v", err)
+	}
+	if err := cmdSearch(context.Background(), []string{"-n", "0", "go"}); err == nil || !strings.Contains(err.Error(), "at least 1") {
+		t.Fatalf("n=0: err = %v", err)
+	}
+}
