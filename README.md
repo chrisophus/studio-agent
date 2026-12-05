@@ -62,7 +62,7 @@ Four roles, all set in `~/.config/studio-agent/config.json` (or
 | --- | --- | --- |
 | `strong` | `claude-opus-5-5`, effort high | runs the loop |
 | `medium` | `claude-sonnet-5-5` | `studio-agent sub`: a separate agent with its own context |
-| `cheap` | `claude-haiku-5-5` | `studio-agent ask`: one reply, for reading, summarizing, sorting |
+| `cheap` | `claude-haiku-5-5` | `studio-agent ask`: one reply, for reading, summarizing, sorting; `studio-agent search`: web search |
 | decision | none | `studio-agent decide`: probability of yes for each question |
 
 With no config file, the three tiers use `ANTHROPIC_API_KEY` at
@@ -141,14 +141,24 @@ environment altogether (an OpenShell provider or a relay token).
 The helpers still work: while a prompt runs, the session listens on a unix
 socket, `helpers.sock` in the session directory (or in a private temporary
 directory when that path is too long for a socket), and gives commands its
-path in `STUDIO_AGENT_SOCKET`. `ask`, `sub` and `decide` started from bash send
+path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
 the cost in the ledger, and hands back the output. A sub-agent runs inside
 the agent's process, so its commands get no keys either. If the socket cannot be bound the prompt still runs,
-without helpers: `ask`, `sub` and `decide` answer with a one-line error saying
+without helpers: `ask`, `search`, `sub` and `decide` answer with a one-line error saying
 so and why, and the event log records `helpers_unavailable`. Run outside a
 session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
+
+`search "<query>" [-n 5]` searches the web: it sends the query to the cheap tier
+with Anthropic's web search server tool (`web_search_20260209`, at most 3
+searches) and prints a short list of up to `-n` results, each with a title, a
+URL and a sentence or two on what the page says about the query. Only a tier
+with `"api": "anthropic"` can run it: when the cheap tier is not one, `search`
+tries medium, then strong, and fails with "search needs an Anthropic tier" when
+none is. The prompt lists `search` among the commands only when some tier can
+run it. Its ledger line (`"kind": "search"`) carries the tier, the number of
+`searches` and a cost of the tokens plus $0.01 per search.
 
 `sub` runs on the medium tier. `sub -tier strong` fails unless it has
 `-why "<reason>"`; the reason is written to the helper's line in
@@ -430,7 +440,7 @@ has no end), and the commit that ran it when the log has it. `-since 24h` (or `7
 time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. After the table, a line "Tool use by name" counts commands by the
 known tool they ran (`gorefactor`, `tsrefactor`, `redline`, `gh`,
-`studio-agent edit`, `sub`, `ask`, `decide`); in JSON it is `tool_use` on each
+`studio-agent edit`, `sub`, `ask`, `search`, `decide`); in JSON it is `tool_use` on each
 session and on the totals. It reads the first 200 bytes of each logged
 command. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON). Below the

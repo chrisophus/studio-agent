@@ -21,7 +21,7 @@ Three consequences for this agent:
   the work shows trouble: one command failing three times, or a prompt passing
   60 model turns. Only a task the decision model finds plainly large or risky
   starts on strong.
-- **Cheaper models are tools, not stages.** `ask`, `sub` and `decide` are
+- **Cheaper models are tools, not stages.** `ask`, `search`, `sub` and `decide` are
   commands on PATH. The strong model chooses when reading a log is worth
   cheap tokens. Nothing in the framework schedules them.
 - **Guidance is evidence, not rules.** The status line reports cost and never
@@ -65,7 +65,7 @@ can do is put up a bad pull request.
 Outside a studio there is no such boundary, so `--sandbox` makes one for the
 commands alone: each is started through `bwrap` (see the README). The agent
 process stays outside it, because it holds the keys and needs the network; the
-helper socket's directory is bound back so `ask`, `sub` and `decide` still
+helper socket's directory is bound back so `ask`, `search`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
 too, and a session whose directory the sandbox refuses is not started. Commands
 cannot steer the agent across turns: the state directory is read-only except
