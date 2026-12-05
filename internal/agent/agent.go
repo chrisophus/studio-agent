@@ -223,7 +223,10 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
-	s.SetMCPServers(o.MCPServers)
+	if !o.NoHelpers {
+		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
+		s.SetMCPServers(o.MCPServers)
+	}
 	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	if o.Tier == config.Auto {

@@ -123,7 +123,7 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 				tmu.Unlock()
 			}
 		}
-		s.event("mcp_start", f)
+		s.mcpEvent("mcp_start", f)
 	})
 	if ctx.Err() != nil {
 		// Cut short by a cancel: start again at the next prompt.
@@ -172,16 +172,33 @@ func (s *Session) runMCP(ctx context.Context, req HelperRequest) HelperResult {
 		out, err := h.list(ctx, req.Server)
 		return result(out, err)
 	case "mcp_call":
+		// Images are saved under the command's directory, by the agent, outside
+		// any sandbox: hold that directory to the same rule as a sub-agent's.
+		cwd := req.Cwd
+		if cwd == "" {
+			cwd = "."
+		}
+		if err := checkSubCwd(s.Dir, cwd); err != nil {
+			return HelperResult{Error: err.Error()}
+		}
 		t0 := time.Now()
 		out, err := h.call(ctx, req)
 		f := map[string]any{"server": req.Server, "tool": req.Tool, "seconds": time.Since(t0).Seconds(), "output_bytes": len(out)}
 		if err != nil {
 			f["error"] = err.Error()
 		}
-		s.event("mcp", f)
+		s.mcpEvent("mcp", f)
 		return result(out, err)
 	}
 	return HelperResult{Error: "unknown helper " + req.Kind}
+}
+
+// mcpEvent logs from a worker goroutine (a server's start, a helper request):
+// the event log's error flag is not safe to set from two of them.
+func (s *Session) mcpEvent(typ string, f map[string]any) {
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
+	s.event(typ, f)
 }
 
 func result(out string, err error) HelperResult {
