@@ -102,6 +102,8 @@ type Meta struct {
 	// command, "off" for one that never does, and empty for one that follows
 	// the config.
 	Confirm string `json:"confirm,omitempty"`
+	// Mode is the prompt mode, "task" or "interactive" (see ModeTask).
+	Mode string `json:"mode,omitempty"`
 	// Instructions are the instruction files read into the system prompt.
 	Instructions []InstructionFile `json:"instructions,omitempty"`
 }
@@ -206,6 +208,9 @@ type Options struct {
 	// Confirm is "destructive" to ask the driver before a destructive command,
 	// "off" to never ask, or empty to follow the config.
 	Confirm string
+	// Mode is the prompt mode: "interactive" for a person at the driver, or
+	// "task" (also the default when empty).
+	Mode string
 	// MCPServers are the client's MCP servers; they win over the config's of
 	// the same name.
 	MCPServers []config.MCPServer
@@ -226,6 +231,12 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	if o.Confirm != "" && o.Confirm != ConfirmOff && o.Confirm != config.ConfirmDestructive {
 		return nil, fmt.Errorf("confirm %q is not supported (want %q or %q)", o.Confirm, config.ConfirmDestructive, ConfirmOff)
 	}
+	if !ValidMode(o.Mode) {
+		return nil, fmt.Errorf("mode %q is not supported (want %q or %q)", o.Mode, ModeTask, ModeInteractive)
+	}
+	if o.Mode == "" {
+		o.Mode = ModeTask
+	}
 	cwd, err := filepath.Abs(o.Cwd)
 	if err != nil {
 		return nil, err
@@ -239,7 +250,7 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
 		s.SetMCPServers(o.MCPServers)
 	}
-	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
 	if o.Tier == config.Auto {
