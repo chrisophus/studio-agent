@@ -666,7 +666,11 @@ In the box:
   directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
   helper socket, and each `--sandbox-rw <dir>`; the git `config` and `hooks`
   of the repository are read-only, since the agent runs git outside the box; `--sandbox-ro <dir>` adds read-only directories (a file
-  works too) and wins over the rest;
+  works too) and wins over the rest; `--sandbox-hide <path>` (repeatable, the
+  path must exist) hides a path from the box: a directory is replaced by an
+  empty read-only tmpfs, a file by an empty read-only file. Hides are bound
+  last, so `--sandbox-ro` and `--sandbox-rw` cannot uncover them, and a session
+  whose working directory is inside a hidden directory is refused;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that live under your home directory are bound read-only, found
   from `PATH` with links resolved, so the usual toolchains work; caches such as
@@ -693,6 +697,10 @@ session's directory, the `--sandbox-rw` directories) can be changed or deleted
 exist yet, are not protected, and a `.gitattributes` or file in the work tree
 is read by git outside the box); a `sub` helper request from a command may only
 name a directory inside the working directory or a `--sandbox-rw` directory; and what is read-only can still be read.
+Outside the home directory that is everything the user can read, such as key
+files like `/etc/sandbox-studio/env` or `/etc/redline/env`. Name them with
+`--sandbox-hide` (`--sandbox-hide /etc/sandbox-studio/env --sandbox-hide
+/etc/redline/env`); nothing is hidden unless you do.
 
 ## Building
 

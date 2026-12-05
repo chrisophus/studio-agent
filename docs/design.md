@@ -73,7 +73,11 @@ another directory; the git common directory is trusted only when it points back
 at the worktree; the repository's git `config` and `hooks` are read-only (the
 agent runs git outside the box, and a config could name a program to run); a
 `sub` request may name only a directory inside the session's working directory
-or a `--sandbox-rw` directory; and the box has no controlling terminal.
+or a `--sandbox-rw` directory; the box has no controlling terminal; and each
+`--sandbox-hide` path (a file as an empty read-only file, a directory as an
+empty tmpfs) is bound after every other mount so none can uncover it, with a
+working directory inside one refused. Outside home the box reads the whole
+file system otherwise, so key files must be named.
 
 What the sandbox needs:
 

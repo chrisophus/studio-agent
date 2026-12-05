@@ -76,7 +76,7 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `studio-agent: a coding agent driven by another program
 
-  studio-agent acp [--sandbox [--sandbox-rw dir] [--sandbox-ro dir]]
+  studio-agent acp [--sandbox [--sandbox-rw dir] [--sandbox-ro dir] [--sandbox-hide path]]
                                           speak the Agent Client Protocol on stdin/stdout
                                           (--sandbox: commands run inside bubblewrap; also on run)
   studio-agent run [-C dir] [-tier T] [-resume dir] [-json] [-label key=value ...] "<task>"
@@ -104,17 +104,18 @@ Models are set in `+config.Path()+` (or $STUDIO_AGENT_CONFIG).
 // returns what turns them on once fs is parsed.
 func sandboxFlags(fs *flag.FlagSet) func() error {
 	on := fs.Bool("sandbox", false, "run each command the model runs inside bubblewrap (Linux): the system read-only, an empty home, only the working directory and the agent's state writable")
-	var rw, ro stringList
+	var rw, ro, hide stringList
+	fs.Var(&hide, "sandbox-hide", "with --sandbox, a path commands cannot read: a directory shows empty, a file shows empty (repeatable)")
 	fs.Var(&rw, "sandbox-rw", "with --sandbox, a directory commands may also write (repeatable)")
 	fs.Var(&ro, "sandbox-ro", "with --sandbox, a directory commands may read though it is under home (repeatable)")
 	return func() error {
 		if !*on {
-			if len(rw)+len(ro) > 0 {
-				return fmt.Errorf("--sandbox-rw and --sandbox-ro need --sandbox")
+			if len(rw)+len(ro)+len(hide) > 0 {
+				return fmt.Errorf("--sandbox-rw, --sandbox-ro and --sandbox-hide need --sandbox")
 			}
 			return nil
 		}
-		return agent.EnableSandbox(agent.Sandbox{RW: rw, RO: ro})
+		return agent.EnableSandbox(agent.Sandbox{RW: rw, RO: ro, Hide: hide})
 	}
 }
 
