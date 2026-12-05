@@ -9,3 +9,9 @@ import "syscall"
 func guardKeys() {
 	_, _, _ = syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0)
 }
+
+// dumpable reports whether the process is dumpable.
+func dumpable() bool {
+	r, _, _ := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_GET_DUMPABLE, 0, 0)
+	return r == 1
+}

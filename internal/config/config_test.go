@@ -203,6 +203,61 @@ func TestMainAutoLoads(t *testing.T) {
 	}
 }
 
+func TestOpenShellTurnsHidingMemoryOff(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "")
+	old := OpenShellDir
+	defer func() { OpenShellDir = old }()
+
+	OpenShellDir = filepath.Join(t.TempDir(), "none")
+	if hide, in := HidesMemory(); !hide || in {
+		t.Errorf("outside OpenShell: hide=%v in=%v", hide, in)
+	}
+	OpenShellDir = t.TempDir()
+	if hide, in := HidesMemory(); hide || !in {
+		t.Errorf("inside OpenShell: hide=%v in=%v", hide, in)
+	}
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "1")
+	if hide, _ := HidesMemory(); !hide {
+		t.Error("the variable should turn hiding back on inside OpenShell")
+	}
+}
+
+func TestHideMemoryEnvSpellings(t *testing.T) {
+	for v, want := range map[string]struct{ hide, ok bool }{
+		"0": {false, true}, " false ": {false, true}, "OFF": {false, true}, "no": {false, true},
+		"1": {true, true}, "True": {true, true}, "on": {true, true},
+		"": {false, false}, "maybe": {false, false},
+	} {
+		t.Setenv("STUDIO_AGENT_HIDE_MEMORY", v)
+		if hide, ok := HideMemoryEnv(); hide != want.hide || ok != want.ok {
+			t.Errorf("%q: got %v, %v", v, hide, ok)
+		}
+	}
+}
+
+func TestHideMemoryChosen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	t.Setenv("STUDIO_AGENT_CONFIG", path)
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "")
+	if HideMemoryChosen() {
+		t.Error("nothing set, but chosen")
+	}
+	if err := os.WriteFile(path, []byte(`{"hide_memory": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HideMemoryChosen() {
+		t.Error("the file's hide_memory should count as chosen")
+	}
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "no")
+	if !HideMemoryChosen() {
+		t.Error("the variable should count as chosen")
+	}
+}
+
 func TestConfirm(t *testing.T) {
 	if c := load(t, `{}`); c.Confirm != "" {
 		t.Errorf("confirm defaults to %q, want off", c.Confirm)

@@ -25,6 +25,10 @@ import (
 // SocketEnv names the variable that tells a helper where the socket is.
 const SocketEnv = "STUDIO_AGENT_SOCKET"
 
+// UnavailableEnv, when set in a command's environment, says why the session
+// could not serve helper commands; the helpers then answer with that.
+const UnavailableEnv = "STUDIO_AGENT_NO_HELPERS"
+
 // SessionEnv names the variable that holds the session directory.
 const SessionEnv = "STUDIO_AGENT_SESSION"
 

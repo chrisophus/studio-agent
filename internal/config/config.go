@@ -110,10 +110,81 @@ type Config struct {
 	// MaxParallel is how many bash calls of one model reply run at once.
 	// Default: 8; 1 runs them one after another.
 	MaxParallel int `json:"max_parallel,omitempty"`
+	// HideMemory makes the agent process non-dumpable (Linux), so commands
+	// cannot read its keys from /proc. Default: on, except inside OpenShell
+	// (see HidesMemory).
+	HideMemory *bool `json:"hide_memory,omitempty"`
 	// Confirm, "destructive", makes an ACP session ask its client before a
 	// command that looks destructive runs. Empty (the default) runs every
 	// command at once. A session can override it with _meta.confirm.
 	Confirm string `json:"confirm,omitempty"`
+}
+
+// OpenShellDir is the directory whose presence says the agent runs inside an
+// OpenShell sandbox. A variable so that a test can point it elsewhere.
+var OpenShellDir = "/.openshell"
+
+// InOpenShell reports whether the agent runs inside OpenShell.
+func InOpenShell() bool {
+	_, err := os.Stat(OpenShellDir)
+	return err == nil
+}
+
+// HideMemoryEnv reads STUDIO_AGENT_HIDE_MEMORY: 0/1, false/true, off/on or
+// no/yes, in any case, around which spaces are ignored. ok is false when the
+// variable is unset, empty or not understood.
+func HideMemoryEnv() (hide, ok bool) {
+	raw := os.Getenv("STUDIO_AGENT_HIDE_MEMORY")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return false, false
+	case "0", "false", "off", "no":
+		return false, true
+	case "1", "true", "on", "yes":
+		return true, true
+	}
+	return false, false
+}
+
+// HidesMemory decides whether the agent makes itself non-dumpable, and
+// whether it is inside OpenShell, where it does not by default: the
+// supervisor there cannot inspect such a process and refuses its sockets.
+// STUDIO_AGENT_HIDE_MEMORY (see HideMemoryEnv) wins over the settings file's
+// hide_memory, which wins over the default. A file that cannot be read or
+// parsed counts as absent here; Load reports it.
+func HidesMemory() (hide, openshell bool) {
+	openshell = InOpenShell()
+	if v, ok := HideMemoryEnv(); ok {
+		return v, openshell
+	} else if raw := os.Getenv("STUDIO_AGENT_HIDE_MEMORY"); strings.TrimSpace(raw) != "" {
+		fmt.Fprintf(os.Stderr, "studio-agent: ignoring STUDIO_AGENT_HIDE_MEMORY=%q: use 0/1, false/true, off/on or no/yes\n", raw)
+	}
+	if v := fileHideMemory(); v != nil {
+		return *v, openshell
+	}
+	return !openshell, openshell
+}
+
+// HideMemoryChosen reports whether the environment or the settings file
+// states hide_memory, so that the result of HidesMemory is not just the
+// default.
+func HideMemoryChosen() bool {
+	if _, ok := HideMemoryEnv(); ok {
+		return true
+	}
+	return fileHideMemory() != nil
+}
+
+// fileHideMemory is the settings file's hide_memory, nil when absent or when
+// the file cannot be read or parsed.
+func fileHideMemory() *bool {
+	var c struct {
+		HideMemory *bool `json:"hide_memory"`
+	}
+	if data, err := os.ReadFile(Path()); err == nil && json.Unmarshal(data, &c) == nil {
+		return c.HideMemory
+	}
+	return nil
 }
 
 // DefaultMaxParallel is how many bash calls of one reply run at once when
