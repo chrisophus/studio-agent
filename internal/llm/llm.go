@@ -40,9 +40,12 @@ type Model struct {
 	// CacheTTL is how long Anthropic keeps the prompt cache: "5m" (the
 	// default) or "1h", for sessions whose commands run longer than five
 	// minutes. Only Anthropic tiers take it.
-	CacheTTL string            `json:"cache_ttl,omitempty"`
-	Price    *Price            `json:"price,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
+	CacheTTL string `json:"cache_ttl,omitempty"`
+	// ContextLimit is this tier's own context limit in tokens; it wins over
+	// the config's context_limit. Zero means the config's.
+	ContextLimit int               `json:"context_limit,omitempty"`
+	Price        *Price            `json:"price,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
 	// Extra is merged into every request body, for proxy-specific fields.
 	Extra map[string]json.RawMessage `json:"extra,omitempty"`
 }
@@ -106,6 +109,34 @@ var knownPrices = []struct {
 	{"claude-haiku-5-5", Price{0.10, 0.50, 0.01, 0.125, 0.20}},
 	{"claude-fable-5-2", Price{8, 40, 0.20, 10, 16}},
 	{"gpt-6-luna", Price{0.10, 0.50, 0.01, 0, 0}},
+}
+
+// knownWindows are the context windows, in tokens, of models whose window is
+// known. A model not listed here has no known window.
+var knownWindows = []struct {
+	prefix string
+	tokens int
+}{
+	{"claude-opus-5-5", 1_000_000},
+	{"claude-sonnet-5-5", 1_000_000},
+	{"claude-haiku-5-5", 200_000},
+	{"claude-fable-5-2", 1_000_000},
+	{"gpt-6-luna", 256_000},
+}
+
+// Window is the model's context window in tokens, or 0 when it is not known.
+func (m Model) Window() int {
+	name := m.Model
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimPrefix(name, "anthropic.")
+	for _, k := range knownWindows {
+		if strings.HasPrefix(name, k.prefix) {
+			return k.tokens
+		}
+	}
+	return 0
 }
 
 // PriceOf is the model's configured price, or the list price if known. With

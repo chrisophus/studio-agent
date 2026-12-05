@@ -68,6 +68,8 @@ type SessionUsage struct {
 	Total llm.Usage
 	// Context is the conversation's size in tokens after the last reply.
 	Context int64
+	// Limit is the context size in tokens the session may reach.
+	Limit int64
 	// Turns is the number of model replies.
 	Turns int
 }
@@ -131,6 +133,14 @@ type Session struct {
 	// refuseUnasked makes a flagged command count as declined when the driver
 	// cannot be asked (a sub-agent has no one to ask).
 	refuseUnasked bool
+	// warned is set from the call that crossed the context warning level until
+	// the context drops below it again; warning is the sentence the next
+	// status line carries.
+	warned  bool
+	warning string
+	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
+	// failed attempt is not repeated before the next reply.
+	compactTried int
 }
 
 // Result is how a prompt ended.
@@ -485,8 +495,8 @@ const footerMark = "[harness] turn "
 
 func (s *Session) footer() string {
 	u := s.Meta.Usage
-	return fmt.Sprintf(footerMark+"%d | context %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
-		s.Meta.Turn, s.Meta.Context, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
+		s.Meta.Turn, s.Meta.Context, s.contextLimit(), u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.Cost(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()))
 }
 
@@ -727,6 +737,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				fallback = s.client.StripThinking(fallback, 0)
 			}
 		}
+		if s.compactIfDue(ctx, ev) && fallback != nil {
+			// The conversation the edit would fall back to is gone.
+			s.editEvent("unsettled", edit, nil)
+			fallback = nil
+		}
 		call := &modelCall{start: time.Now()}
 		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
 		took := time.Since(call.start)
@@ -781,8 +796,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.Meta.Usage.Add(reply.Usage)
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
+		s.watchContext()
 		if ev.Usage != nil {
-			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Turns: s.Meta.Turn})
+			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn})
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
@@ -855,6 +871,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if n := s.clk.note(time.Now()); n != "" {
 			note += n
 		}
+		note += s.takeWarning()
 		footer := s.footer()
 		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
 		if edited != nil {

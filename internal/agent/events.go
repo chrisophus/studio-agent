@@ -21,7 +21,8 @@ const EventsFile = "events.jsonl"
 // Event is one line of the event log. Which fields are set depends on Type.
 type Event struct {
 	Time time.Time `json:"time"`
-	// Type is "prompt", "model", "command", "edit", "reread", "tier" or "checks".
+	// Type is "prompt", "model", "command", "edit", "reread", "tier", "checks",
+	// "context_warning" or "compact".
 	Type string `json:"type"`
 
 	// Phase is "start" or "end" for a prompt event.
@@ -95,6 +96,17 @@ type Event struct {
 	Threshold float64 `json:"threshold,omitempty"`
 	Reason    string  `json:"reason,omitempty"`
 	From      string  `json:"from,omitempty"`
+	// Limit is the context limit in tokens, on a "context_warning" or
+	// "compact" event. A compact event's ContextAfter is an estimate (the
+	// context before, scaled by how much of the conversation's bytes are
+	// left); MessagesRemoved is the messages the summary replaced and
+	// SummaryBytes its size. Fallback is set when the summary was not used and
+	// the oldest command results were shortened instead (BytesSaved), and
+	// Error says why. Cost is the summary's, also in the ledger.
+	Limit        int64 `json:"limit,omitempty"`
+	SummaryBytes int   `json:"summary_bytes,omitempty"`
+	BytesSaved   int   `json:"bytes_saved,omitempty"`
+	Fallback     bool  `json:"fallback,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }
