@@ -110,6 +110,22 @@ func TestInstructionCap(t *testing.T) {
 	}
 }
 
+func TestInstructionNearestOverCapIsTruncated(t *testing.T) {
+	root, cwd, _ := instructionRepo(t)
+	put(t, filepath.Join(root, "AGENTS.md"), "ROOT")
+	put(t, filepath.Join(cwd, "AGENTS.md"), strings.Repeat("x", 50000))
+	text, files := instructionFiles(cwd)
+	if files[1].Omitted || files[1].Bytes != 50000 || !files[0].Omitted {
+		t.Fatalf("files = %+v", files)
+	}
+	if n := strings.Count(text, "x"); n < maxInstructionBytes-100 || n > maxInstructionBytes {
+		t.Errorf("kept %d bytes of the nearest file, cap %d", n, maxInstructionBytes)
+	}
+	if !strings.Contains(text, "Truncated") {
+		t.Errorf("no truncation note")
+	}
+}
+
 func TestInstructionsOff(t *testing.T) {
 	_, cwd, conf := instructionRepo(t)
 	put(t, filepath.Join(conf, "AGENTS.md"), "MINE")

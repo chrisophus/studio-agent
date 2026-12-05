@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 )
@@ -94,6 +95,21 @@ func instructionFiles(cwd string) (string, []InstructionFile) {
 		return "", nil
 	}
 
+	// The nearest file alone may be over the cap: cut it rather than lose it.
+	sizes := make([]int, len(files))
+	for i := range files {
+		sizes[i] = len(files[i].text)
+		files[i].text = strings.TrimSpace(files[i].text)
+	}
+	if last := &files[len(files)-1]; len(last.text) > maxInstructionBytes {
+		const note = "\n\n[Truncated: over the size limit.]"
+		cut := maxInstructionBytes - len(note)
+		for cut > 0 && !utf8.RuneStart(last.text[cut]) {
+			cut--
+		}
+		last.text = last.text[:cut] + note
+	}
+
 	// Keep files from the nearest outward while they fit.
 	first, total := len(files), 0
 	for first > 0 && total+len(files[first-1].text) <= maxInstructionBytes {
@@ -105,7 +121,7 @@ func instructionFiles(cwd string) (string, []InstructionFile) {
 	var dropped []string
 	for i, f := range files {
 		omitted := i < first
-		list = append(list, InstructionFile{Path: f.path, Bytes: len(f.text), Omitted: omitted})
+		list = append(list, InstructionFile{Path: f.path, Bytes: sizes[i], Omitted: omitted})
 		if omitted {
 			dropped = append(dropped, f.path)
 			continue
@@ -113,7 +129,7 @@ func instructionFiles(cwd string) (string, []InstructionFile) {
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
-		fmt.Fprintf(&b, "Instructions from %s:\n\n%s", f.path, strings.TrimSpace(f.text))
+		fmt.Fprintf(&b, "Instructions from %s:\n\n%s", f.path, f.text)
 	}
 	if len(dropped) > 0 {
 		if b.Len() > 0 {
