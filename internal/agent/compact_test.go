@@ -1,0 +1,411 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// limitSession is a session whose context limit is 1000 tokens, with a cheap
+// tier on its own fake model.
+func limitSession(t *testing.T, f, cheap *fakellm.Model) *Session {
+	t.Helper()
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, ContextLimit: 1000, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+		"cheap":  {API: "anthropic", BaseURL: cheap.URL(), KeyEnv: "TEST_KEY", Model: "claude-haiku-5-5"},
+	}}
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func ctxUsage(n int) *fakellm.Usage { return &fakellm.Usage{In: n} }
+
+// resultsOf is the user message of request i that answers calls, as text.
+func lastMessage(f *fakellm.Model, i int) string {
+	m := f.Messages(i)
+	return m[len(m)-1]
+}
+
+func TestWarningFiresOncePerCrossing(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo a"}, Usage: ctxUsage(700)}, // crosses 60%
+		fakellm.Step{Commands: []string{"echo b"}, Usage: ctxUsage(750)}, // still above
+		fakellm.Step{Commands: []string{"echo c"}, Usage: ctxUsage(100)}, // drops below
+		fakellm.Step{Commands: []string{"echo d"}, Usage: ctxUsage(650)}, // crosses again
+		fakellm.Step{Text: "done", Usage: ctxUsage(650)},
+	)
+	s := limitSession(t, f, fakellm.New(t))
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	const warn = "is at "
+	for i, want := range []bool{true, false, false, true} {
+		got := strings.Contains(lastMessage(f, i+1), warn)
+		if got != want {
+			t.Errorf("results after call %d: warning shown = %v, want %v: %s", i+1, got, want, lastMessage(f, i+1))
+		}
+	}
+	if m := lastMessage(f, 1); !strings.Contains(m, "70% of its limit") || !strings.Contains(m, "transcript.json") || !strings.Contains(m, "context 700 of 1000 tokens") {
+		t.Errorf("warning text: %s", m)
+	}
+	events, _ := ReadEvents(s.Dir)
+	n := 0
+	for _, e := range events {
+		if e.Type == "context_warning" {
+			n++
+			if e.Limit != 1000 || e.ContextBefore == 0 {
+				t.Errorf("warning event = %+v", e)
+			}
+		}
+		if e.Type == "compact" {
+			t.Errorf("nothing should compact below 85%%: %+v", e)
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d warning events, want 2", n)
+	}
+}
+
+// toolPairsWhole checks that each tool call in the messages has its result.
+func toolPairsWhole(t *testing.T, msgs []string) {
+	t.Helper()
+	all := strings.Join(msgs, "\n")
+	for i := 1; i <= 20; i++ {
+		id := `"id":"call_` + itoa(i) + `_0"`
+		res := `"tool_use_id":"call_` + itoa(i) + `_0"`
+		if strings.Contains(all, id) != strings.Contains(all, res) {
+			t.Errorf("call_%d_0: call and result are not both present", i)
+		}
+	}
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
+
+func TestCompactionKeepsLastTurnsAndPairs(t *testing.T) {
+	var script []fakellm.Step
+	for i := 1; i <= 8; i++ {
+		cmd := "echo step" + itoa(i)
+		if i <= 3 {
+			// The turns to be summarized are the large ones, so the last six fit.
+			cmd += "; head -c 1500 /dev/zero | tr '\\0' x"
+		}
+		script = append(script, fakellm.Step{Thinking: "plan", Commands: []string{cmd}, Usage: ctxUsage(100)})
+	}
+	script = append(script,
+		fakellm.Step{Thinking: "plan", Commands: []string{"echo step9"}, Usage: ctxUsage(900)},                               // 90%: compact before the next request
+		fakellm.Step{Text: "Asked: run steps. Done: ran echo step1..3 in /tmp/x.", Usage: &fakellm.Usage{In: 1000, Out: 50}}, // the note, by the main model
+		fakellm.Step{Text: "done", Usage: ctxUsage(200)})
+	f := fakellm.New(t, script...)
+	cheap := fakellm.New(t)
+	s := limitSession(t, f, cheap)
+	var thought strings.Builder
+	if _, err := s.Prompt(context.Background(), "run the steps", nil, Events{Thought: func(d string) { thought.WriteString(d) }}); err != nil {
+		t.Fatal(err)
+	}
+	// Request 9 is the note, request 10 the one after it: the note, then the
+	// last 6 turns (assistant message and result each) whole.
+	msgs := f.Messages(10)
+	if len(msgs) != 13 {
+		t.Fatalf("%d messages after compaction, want 13: %v", len(msgs), msgs)
+	}
+	if !strings.Contains(msgs[0], `"role":"user"`) || !strings.Contains(msgs[0], "Asked: run steps. Done: ran echo step1..3 in /tmp/x.") || !strings.Contains(msgs[0], "[harness] The conversation before this point was compacted") {
+		t.Errorf("first message is not the summary: %s", msgs[0])
+	}
+	if !strings.Contains(msgs[1], `"role":"assistant"`) || !strings.Contains(msgs[1], "echo step4") {
+		t.Errorf("the kept turns should start at turn 4: %s", msgs[1])
+	}
+	if strings.Contains(strings.Join(msgs, ""), `"thinking"`) {
+		t.Errorf("reasoning blocks were not stripped")
+	}
+	toolPairsWhole(t, msgs)
+	if strings.Contains(strings.Join(msgs, ""), "echo step3") {
+		t.Errorf("turn 3 should have been summarized away")
+	}
+	// The note request carried the removed conversation, not the kept one,
+	// and offered no tools; the cheap tier was not asked.
+	if cheap.Requests() != 0 {
+		t.Fatalf("%d cheap requests", cheap.Requests())
+	}
+	in := strings.Join(f.Messages(9), "")
+	if !strings.Contains(in, "run the steps") || !strings.Contains(in, "echo step3") || strings.Contains(in, "echo step4") {
+		t.Errorf("summary input: %s", in)
+	}
+	events, _ := ReadEvents(s.Dir)
+	found := false
+	for _, e := range events {
+		if e.Type != "compact" {
+			continue
+		}
+		found = true
+		if e.ContextBefore != 900 || e.MessagesRemoved != 7 || e.SummaryBytes == 0 || e.Cost <= 0 || e.Fallback || e.ContextAfter <= 0 || e.ContextAfter >= 900 {
+			t.Errorf("compact event = %+v", e)
+		}
+	}
+	if !found {
+		t.Errorf("no compact event in %v", events)
+	}
+	ledger, _ := os.ReadFile(filepath.Join(s.Dir, "ledger.jsonl"))
+	if !strings.Contains(string(ledger), `"kind":"compact"`) || LedgerCost(s.Dir) <= 0 {
+		t.Errorf("ledger = %s", ledger)
+	}
+	if !strings.Contains(thought.String(), "7 earlier messages were replaced by notes") {
+		t.Errorf("thought = %q", thought.String())
+	}
+	// The saved transcript is the compacted one.
+	again, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(again.Messages()); got != 14 {
+		t.Errorf("saved transcript has %d messages, want 14", got)
+	}
+}
+
+func TestCompactionFallbackShortensOldResults(t *testing.T) {
+	big := "head -c 20000 /dev/zero | tr '\\0' x"
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(100)},
+		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(900)}, // 90%
+		fakellm.Step{Text: "done", Usage: ctxUsage(300)},
+	)
+	// The cheap model fails.
+	cheap := fakellm.New(t, fakellm.Step{Status: 500, Body: `{"error":"down"}`})
+	s := limitSession(t, f, cheap)
+	// Few turns: nothing to summarize, so the fallback runs even without a call.
+	var thought strings.Builder
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{Thought: func(d string) { thought.WriteString(d) }}); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(f.Messages(2), "")
+	if !strings.Contains(all, "were cut by the framework") {
+		t.Errorf("old results were not shortened")
+	}
+	if len(f.Messages(2)) != 5 {
+		t.Errorf("fallback must keep every message: %d", len(f.Messages(2)))
+	}
+	toolPairsWhole(t, f.Messages(2))
+	if !strings.Contains(thought.String(), "command results were cut") {
+		t.Errorf("thought = %q", thought.String())
+	}
+	events, _ := ReadEvents(s.Dir)
+	for _, e := range events {
+		if e.Type == "compact" && (!e.Fallback || e.BytesSaved == 0 || e.ContextAfter >= 900) {
+			t.Errorf("compact event = %+v", e)
+		}
+	}
+}
+
+func TestCompactionSummaryFailureFallsBack(t *testing.T) {
+	big := "head -c 20000 /dev/zero | tr '\\0' x"
+	var script []fakellm.Step
+	for i := 0; i < 7; i++ {
+		script = append(script, fakellm.Step{Commands: []string{big}, Usage: ctxUsage(100)})
+	}
+	script = append(script, fakellm.Step{Commands: []string{"echo last"}, Usage: ctxUsage(900)},
+		fakellm.Step{Status: 500, Body: `{"error":"down"}`}, // the main model's note fails
+		fakellm.Step{Text: "done"})
+	f := fakellm.New(t, script...)
+	cheap := fakellm.New(t, fakellm.Step{Status: 500, Body: `{"error":"down"}`}) // and so does the cheap tier's
+	s := limitSession(t, f, cheap)
+	var thought strings.Builder
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{Thought: func(d string) { thought.WriteString(d) }}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.Messages(9)
+	if len(msgs) != 17 {
+		t.Errorf("fallback must keep all 17 messages, got %d", len(msgs))
+	}
+	if !strings.Contains(strings.Join(msgs, ""), "were cut by the framework") || !strings.Contains(thought.String(), "the notes failed") {
+		t.Errorf("thought = %q", thought.String())
+	}
+	if !strings.Contains(strings.Join(msgs[:3], ""), "cut by the framework") {
+		t.Errorf("the oldest result should be cut first")
+	}
+}
+
+func TestCompactionCheapTierWritesNoteWhenMainFails(t *testing.T) {
+	var script []fakellm.Step
+	for i := 1; i <= 8; i++ {
+		cmd := "echo step" + itoa(i)
+		if i <= 3 {
+			// The turns to be summarized are the large ones, so the last six fit.
+			cmd += "; head -c 1500 /dev/zero | tr '\\0' x"
+		}
+		script = append(script, fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(100)})
+	}
+	script = append(script,
+		fakellm.Step{Commands: []string{"echo step9"}, Usage: ctxUsage(900)},
+		fakellm.Step{Status: 500, Body: `{"error":"down"}`}, // the main model's note fails
+		fakellm.Step{Text: "done", Usage: ctxUsage(200)})
+	f := fakellm.New(t, script...)
+	cheap := fakellm.New(t, fakellm.Step{Text: "Asked: run steps.", Usage: &fakellm.Usage{In: 1000, Out: 50}})
+	s := limitSession(t, f, cheap)
+	var thought strings.Builder
+	if _, err := s.Prompt(context.Background(), "run the steps", nil, Events{Thought: func(d string) { thought.WriteString(d) }}); err != nil {
+		t.Fatal(err)
+	}
+	if cheap.Requests() != 1 {
+		t.Fatalf("%d cheap requests, want 1", cheap.Requests())
+	}
+	msgs := f.Messages(10)
+	if len(msgs) != 13 || !strings.Contains(msgs[0], "Asked: run steps.") {
+		t.Errorf("messages after compaction: %d, first %s", len(msgs), msgs[0])
+	}
+	toolPairsWhole(t, msgs)
+	if !strings.Contains(thought.String(), "written by the cheap model") {
+		t.Errorf("thought = %q", thought.String())
+	}
+	events, _ := ReadEvents(s.Dir)
+	for _, e := range events {
+		if e.Type == "compact" && (e.Fallback || e.SummaryBytes == 0) {
+			t.Errorf("compact event = %+v", e)
+		}
+	}
+}
+
+// A compaction must end below the warning level when it can. With large kept
+// turns the note alone leaves the estimate between the warning and compaction
+// levels; the kept results are cut too, so the next request does not compact
+// again.
+func TestCompactionEndsBelowWarningLevel(t *testing.T) {
+	// Seven small turns, then one whose result alone is above the warning
+	// level: one turn is kept and its result cut.
+	big := "head -c 20000 /dev/zero | tr '\\0' x"
+	var script []fakellm.Step
+	for i := 0; i < 7; i++ {
+		script = append(script, fakellm.Step{Commands: []string{"echo hi"}, Usage: ctxUsage(100)})
+	}
+	script = append(script,
+		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(900)}, // 90%: compact
+		fakellm.Step{Text: "Asked: go. Done: ran steps."},           // the note
+		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(500)}, // below the warning level
+		fakellm.Step{Text: "done", Usage: ctxUsage(500)})
+	f := fakellm.New(t, script...)
+	s := limitSession(t, f, fakellm.New(t))
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 11 {
+		t.Fatalf("%d requests, want 11 (eight steps, one note, two more)", n)
+	}
+	if !strings.Contains(strings.Join(f.Messages(9), ""), "were cut by the framework") {
+		t.Errorf("the kept turns' results were not shortened")
+	}
+	toolPairsWhole(t, f.Messages(9))
+	events, _ := ReadEvents(s.Dir)
+	n := 0
+	for _, e := range events {
+		if e.Type != "compact" {
+			continue
+		}
+		n++
+		if e.Fallback || e.BytesSaved == 0 || e.TurnsKept != 1 || e.ContextAfter >= 600 {
+			t.Errorf("compact event = %+v: want a note, one turn kept, bytes saved and an estimate below 60%%", e)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d compactions, want 1", n)
+	}
+}
+
+func TestCompactCut(t *testing.T) {
+	user := `{"role":"user","content":"x"}`
+	asst := `{"role":"assistant","content":"y"}`
+	var msgs []string
+	for i := 0; i < 6; i++ {
+		msgs = append(msgs, asst, user)
+	}
+	raw := func(m []string) []json.RawMessage {
+		var out []json.RawMessage
+		for _, s := range m {
+			out = append(out, json.RawMessage(s))
+		}
+		return out
+	}
+	six := raw(append([]string{user}, msgs...))
+	seven := raw(append([]string{user}, append([]string{asst, user}, msgs...)...))
+	turn := len(asst) + len(user)
+	if cut, kept := compactCut(six, 1<<20); cut != 0 || kept != 0 {
+		t.Errorf("6 turns: cut %d kept %d, want 0 and 0", cut, kept)
+	}
+	if cut, kept := compactCut(seven, 1<<20); cut != 3 || kept != 6 {
+		t.Errorf("7 small turns: cut %d kept %d, want 3 and 6", cut, kept)
+	}
+	// Room for three turns keeps three.
+	if cut, kept := compactCut(seven, 3*turn+1); cut != 9 || kept != 3 {
+		t.Errorf("room for three: cut %d kept %d, want 9 and 3", cut, kept)
+	}
+	// With no room, one turn is still kept.
+	if cut, kept := compactCut(seven, 0); cut != 13 || kept != 1 {
+		t.Errorf("no room: cut %d kept %d, want 13 and 1", cut, kept)
+	}
+}
+
+// A live trial on 2026-12-05 compacted before every request: six kept turns
+// of results too short to cut were above the warning level by themselves.
+func TestCompactionKeepsFewerTurnsWhenSixDoNotFit(t *testing.T) {
+	cmd := "seq 1000 1450" // about 2.2 kB, under twice compactKeepBytes
+	var script []fakellm.Step
+	for i := 1; i <= 7; i++ {
+		script = append(script, fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(100 * i)})
+	}
+	script = append(script,
+		fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(900)}, // 90%: compact
+		fakellm.Step{Text: "Asked: go. Done: ran steps."},           // the note
+		fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(500)},
+		fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(650)},
+		fakellm.Step{Text: "done", Usage: ctxUsage(800)})
+	f := fakellm.New(t, script...)
+	s := limitSession(t, f, fakellm.New(t))
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 12 {
+		t.Fatalf("%d requests, want 12 (eleven steps and one note)", n)
+	}
+	toolPairsWhole(t, f.Messages(9))
+	events, _ := ReadEvents(s.Dir)
+	n := 0
+	for _, e := range events {
+		if e.Type != "compact" {
+			continue
+		}
+		n++
+		if e.Fallback || e.TurnsKept < 1 || e.TurnsKept >= compactKeepTurns || e.ContextAfter >= 600 || e.BytesSaved != 0 {
+			t.Errorf("compact event = %+v: want a note, fewer than %d turns kept, nothing cut and an estimate below 60%%", e, compactKeepTurns)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d compactions, want 1", n)
+	}
+}
+
+func TestStatusLineShowsTierLimit(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"echo a"}}, fakellm.Step{Text: "done"})
+	s := newSession(t, f)
+	s.cfg.ContextLimit = 5000
+	tier := s.cfg.Tiers["strong"]
+	tier.ContextLimit = 800
+	s.cfg.Tiers["strong"] = tier
+	s.client, _ = s.cfg.Client("strong")
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(f, 1); !strings.Contains(m, "context 135 of 800 tokens") {
+		t.Errorf("the tier's own limit should win: %s", m)
+	}
+}

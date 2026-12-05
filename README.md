@@ -24,10 +24,11 @@ runs the loop, and the cheaper models are commands it can call.
   results go back in the order of the calls.
 - **Its own memory.** The conversation is kept in `transcript.json`, in the
   model API's own message format. The model may edit that file to drop or
-  shorten anything, and its version is what gets sent next. There is no
-  automatic compaction.
+  shorten anything, and its version is what gets sent next. If it does not,
+  a context limit with a warning and an automatic compaction is the safety
+  net (see "The context limit").
 - **A meter.** After each turn the framework appends one line: turn number,
-  context size, tokens and dollars so far, minutes elapsed, and the time left
+  context size and its limit, tokens and dollars so far, minutes elapsed, and the time left
   when the driver has set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
   each tool installed in the environment. No workflow and no rules.
@@ -294,7 +295,7 @@ the content before it. The text is capped as the final output is, without the
 status line, and the final update is unchanged; a silent command sends none.
 After each model call a `usage_update` carries the session's running cost
 (`cost`, in USD, helpers included) and `used`, the conversation's size in
-tokens; `size` is 0 because the agent does not know the window, and `_meta` has
+tokens; `size` is the session's context limit (see "The context limit"), and `_meta` has
 `turns` and the session's token `usage`. The prompt response `_meta` keeps its
 numbers. What the model reads does not change. A client shows these only if it
 renders tool call content updates and `usage_update`; this was not checked in
@@ -396,7 +397,8 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 ### The status line
 
 The line the model reads after each command round is
-`[harness] turn N | context … | total in … out … | $… | X min elapsed`.
+`[harness] turn N | context X of Y tokens | total in … out … | $… | X min elapsed`,
+where Y is the context limit (see "The context limit").
 
 A driver may cut a turn at a time limit. It can tell the agent, so the model
 does not learn of the limit by being cut in the middle of a test run: a
@@ -416,6 +418,51 @@ prompt response's `_meta` has `timeLimitNoteShown` (`true` when the note was
 shown, `false` when it was not or no limit was set). Without a limit the line
 is as above, with no field and no note.
 
+### The context limit
+
+`"context_limit"` in the config file is the context size, in tokens, the
+person is willing to carry; it defaults to **300000**. A tier may set its own
+`context_limit`, which wins over the file's. It is a budget, not the model's
+window: it is never more than the model's window when that is known (the
+agent has a table of known models' windows), and a model it does not know
+takes the configured value as is. `usage_update` sends it as `size` and the
+status line shows `context X of Y tokens`. A negative limit is refused.
+
+Two steps keep a long conversation under it, both measured by the context the
+last model call reported:
+
+1. **The warning** (`"compact_warn"`, default `0.6`). When a call reports a
+   context at or above that share of the limit, the next status line adds a
+   sentence saying the context is at N% of its limit and that the model should
+   shorten its transcript (it can already edit `transcript.json`). It is said
+   once per crossing: not again until the context has dropped below the level
+   and risen to it again.
+2. **The compaction** (`"compact_at"`, default `0.85`). When a call reports a
+   context at or above that share, then before the next request the framework
+   replaces every message before the last few turns (6, or fewer when they are large) with one user message, a
+   note to continue from: what was asked, decided, done and still open, with
+   files, commands, temporary tools and their paths kept exactly. The loop's
+   own model writes it, in one extra call on the older conversation (laid out
+   as text) with no tools. If that call fails, the cheap tier (what `ask`
+   uses) is asked for the same note. A
+   turn is a model reply and the results of its calls, so a call is never
+   parted from its result. Reasoning blocks are removed from the first changed
+   message on, as after a model edit. A compaction ends below the warning
+   level whenever that is possible, because one that ended between the two
+   levels would run again before every request and lose the prompt cache each
+   time. So it keeps the last 6 turns only when they fit in nine tenths of the
+   warning level, and otherwise fewer, down to one (`turns_kept` in the
+   event); if one turn alone is too large, its command results are cut in the
+   middle, to their first and last 2 kB and then less, until it fits. If both calls fail (or there are no
+   older turns to summarize), the framework instead cuts the oldest command
+   results to their first and last 2 kB, oldest first and only as far as needed
+   to get below the warning level, and says so. ACP clients get a thought chunk
+   whenever it compacts.
+
+`compact_warn` must be above 0 and below `compact_at`, which is at most 1.
+Each warning and compaction is an event in the event log (below), and the cost
+of the summary is in the ledger like any helper's.
+
 ### The event log
 
 `events.jsonl` records where a session's time and money went, one JSON line
@@ -429,6 +476,8 @@ per event. Every line has `time` (UTC) and `type`:
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone), `unsettled` (the next request failed for another reason, such as a network or server error or a cancel; the edit stays in the transcript but is not measured or watched) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported), `results_tokens` (an estimate of the tokens of the command results that followed the edit, from their bytes at the conversation's tokens per byte) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
+| `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
+| `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
