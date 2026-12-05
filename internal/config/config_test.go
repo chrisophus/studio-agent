@@ -299,3 +299,41 @@ func TestMCPServerTransportIsInferred(t *testing.T) {
 		}
 	}
 }
+
+func TestContextLimitDefaultsOverrideAndWindow(t *testing.T) {
+	c := load(t, `{}`)
+	opus := c.Tiers[Strong]
+	if got := c.LimitOf(opus); got != 300000 || c.WarnFraction() != 0.6 || c.CompactFraction() != 0.85 {
+		t.Errorf("defaults: limit %d warn %v at %v", got, c.WarnFraction(), c.CompactFraction())
+	}
+	c = load(t, `{"context_limit": 150000, "compact_warn": 0.5, "compact_at": 0.8,
+		"tiers": {"medium": {"model": "claude-sonnet-5-5", "context_limit": 90000},
+		          "cheap": {"model": "claude-haiku-5-5", "context_limit": 900000},
+		          "strong": {"model": "some-new-model"}}}`)
+	if got := c.LimitOf(c.Tiers[Strong]); got != 150000 {
+		t.Errorf("unknown model, config limit: %d", got)
+	}
+	if got := c.LimitOf(c.Tiers[Medium]); got != 90000 {
+		t.Errorf("tier limit should win: %d", got)
+	}
+	if got := c.LimitOf(c.Tiers[Cheap]); got != 200000 {
+		t.Errorf("limit above the model's window should be cut to it: %d", got)
+	}
+	if c.WarnFraction() != 0.5 || c.CompactFraction() != 0.8 {
+		t.Errorf("fractions: %v %v", c.WarnFraction(), c.CompactFraction())
+	}
+}
+
+func TestContextLimitRefusesNonsense(t *testing.T) {
+	for _, body := range []string{`{"context_limit": -1}`, `{"compact_warn": 0.9}`, `{"compact_at": 1.5}`,
+		`{"tiers": {"strong": {"model": "m", "context_limit": -5}}}`} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", p)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s was accepted", body)
+		}
+	}
+}
