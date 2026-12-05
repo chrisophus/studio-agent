@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 }
 
 // onPath puts this test binary on PATH as studio-agent.
-func onPath(t *testing.T) {
+func onPath(t *testing.T) string {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -43,11 +43,12 @@ func onPath(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Commands run in a login shell whose profile may put an installed
 	// studio-agent in front; the agent puts this directory first again.
-	t.Setenv(agent.TestDirEnv, bin)
+	t.Cleanup(agent.SetExecutable(func() (string, error) { return filepath.Join(bin, "studio-agent"), nil }))
 	t.Setenv("STUDIO_AGENT_TEST_AS_MAIN", "1")
 	// Without the socket a helper would fall back to a config file; make
 	// sure there is none to find.
 	t.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	return bin
 }
 
 func TestCommandsGetNoKeysAndHelpersStillWork(t *testing.T) {
@@ -241,7 +242,7 @@ func TestAnInstalledStudioAgentDoesNotHideTheOneUnderTest(t *testing.T) {
 		fakellm.Step{Text: "the answer"},
 		fakellm.Step{Text: "All done."},
 	)
-	onPath(t)
+	bin := onPath(t)
 	llm.Retries = 0
 	decoy := t.TempDir()
 	if err := os.WriteFile(filepath.Join(decoy, "studio-agent"), []byte("#!/bin/sh\necho DECOY RAN\n"), 0o755); err != nil {
@@ -271,7 +272,7 @@ func TestAnInstalledStudioAgentDoesNotHideTheOneUnderTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(outputs) != 1 || strings.Contains(outputs[0], "DECOY") || !strings.Contains(outputs[0], "the answer") ||
-		!strings.Contains(outputs[0], filepath.Join(os.Getenv(agent.TestDirEnv), "studio-agent")) {
+		!strings.Contains(outputs[0], filepath.Join(bin, "studio-agent")) {
 		t.Errorf("outputs: %q", outputs)
 	}
 }
