@@ -306,7 +306,10 @@ func baseArgs() []string {
 		for _, d := range ms.dirs {
 			if fi, err := os.Lstat(d); err == nil && fi.IsDir() {
 				m := filepath.Join(root, strings.TrimPrefix(d, base))
-				args = append(args, "--tmpfs", m, "--remount-ro", m)
+				// Not remounted read-only: a working directory or a
+				// --sandbox-rw/ro path below it is bound later, and bwrap
+				// must be able to create the mount point inside.
+				args = append(args, "--tmpfs", m)
 			}
 		}
 	}

@@ -793,7 +793,9 @@ In the box:
 - inside `/etc` and `/opt`, what other users could not read is masked, although
   the command runs as you: a file without the other-read bit is replaced by an
   empty read-only file, a directory without other-read and other-execute by an
-  empty read-only tmpfs (and is not searched further). So a key file you own
+  empty private tmpfs (and is not searched further; what a command writes there
+  is lost when it ends, and a working directory or `--sandbox-rw`/`--sandbox-ro`
+  path below it is still bound in). So a key file you own
   with mode 600 or 640, such as `/etc/redline/env`, reads as empty. The two
   directories are walked once, when the box is first built, and the list is kept
   for the life of the process: a file created, or whose mode changes, later is

@@ -378,6 +378,28 @@ func TestSandboxMasksWhatOthersCannotRead(t *testing.T) {
 	}
 }
 
+func TestSandboxCwdInsideMaskedDirectory(t *testing.T) {
+	if err := bwrapProbe(); err != nil {
+		t.Skip(err)
+	}
+	etc := etcStandIn(t)
+	proj := filepath.Join(etc, "work", "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "here-text")
+	mustWrite(t, filepath.Join(etc, "work", "other.txt"), "secret-sibling")
+	if err := os.Chmod(filepath.Join(etc, "work"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sandboxed(t, Sandbox{})
+	s := sandboxSession(t, proj)
+	out, exit := runIn(t, s, "cat a.txt; cat "+etc+"/work/other.txt 2>&1")
+	if !strings.Contains(out, "here-text") {
+		t.Errorf("a working directory below a masked directory is not usable: exit %d %q", exit, out)
+	}
+	if strings.Contains(out, "secret-sibling") {
+		t.Errorf("sibling of the working directory readable: %q", out)
+	}
+}
+
 func TestSandboxHidesTopLevelDirectories(t *testing.T) {
 	home := sandboxed(t, Sandbox{})
 	proj := filepath.Join(home, "proj")
