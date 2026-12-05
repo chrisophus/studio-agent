@@ -29,7 +29,7 @@ const transcriptRef = "$STUDIO_AGENT_SESSION/transcript.json"
 // installed. One line each: what it is for, not when to use it. With the
 // studio-agent lines in systemPrompt, the whole list stays under 120 words.
 var knownTools = []struct{ name, what string }{
-	{"tsrefactor", "the same for TypeScript"},
+	{"tsrefactor", "read-only TypeScript context for a change (callers, callees, types, tests)"},
 	{"redline", "measured evidence about a change (`redline run`)"},
 	{"gh", "GitHub's CLI"},
 }
