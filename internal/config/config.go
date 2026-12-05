@@ -118,6 +118,9 @@ type Config struct {
 	// command that looks destructive runs. Empty (the default) runs every
 	// command at once. A session can override it with _meta.confirm.
 	Confirm string `json:"confirm,omitempty"`
+	// Mode is the prompt mode of ACP sessions: "task" (default) or
+	// "interactive". A session can override it with _meta.mode.
+	Mode string `json:"mode,omitempty"`
 	// MCPServers are MCP servers every session may use through `studio-agent
 	// mcp`. A server a client sends in session/new with the same name wins.
 	MCPServers []MCPServer `json:"mcp_servers,omitempty"`
@@ -382,6 +385,9 @@ func Load() (*Config, error) {
 	}
 	if c.Confirm != "" && c.Confirm != ConfirmDestructive {
 		return nil, fmt.Errorf("confirm %q is not supported (want %q or nothing)", c.Confirm, ConfirmDestructive)
+	}
+	if c.Mode != "" && c.Mode != "task" && c.Mode != "interactive" {
+		return nil, fmt.Errorf("mode %q is not supported (want \"task\", \"interactive\" or nothing)", c.Mode)
 	}
 	if c.ContextLimit < 0 {
 		return nil, fmt.Errorf("context_limit %d is negative", c.ContextLimit)
