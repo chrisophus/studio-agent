@@ -80,6 +80,8 @@ Four roles, all set in `~/.config/studio-agent/config.json` (or
 | `cheap` | `claude-haiku-5-5` | `studio-agent ask`: one reply, for reading, summarizing, sorting; `studio-agent search`: web search |
 | decision | none | `studio-agent decide`: probability of yes for each question |
 
+`"main"` in the config file names the tier that runs the loop when the driver names none (`strong` by default; `medium`, `cheap` or `auto`, for which see "Guidance"). An ACP client such as Zed cannot ask for a tier, so this is how to keep everyday sessions off the strong model. `_meta.tier` and `run -tier` win over it.
+
 With no config file, the three tiers use `ANTHROPIC_API_KEY` at
 `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`).
 
@@ -101,7 +103,7 @@ environment variable and never stored in the file.
 }
 ```
 
-Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `stream` (`"off"`
+Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
 know; `cache_write_1h` sets the one-hour cache write price), `headers`,

@@ -37,6 +37,10 @@ type Model struct {
 	// Stream "off" asks the chat completions format for the reply whole,
 	// for a proxy that cannot stream. Anthropic replies always stream.
 	Stream string `json:"stream,omitempty"`
+	// ThinkingDisplay is "off" to leave reasoning summaries out of the
+	// replies; by default an Anthropic tier asks for them, so a client can
+	// show what the model is thinking. Only Anthropic tiers take it.
+	ThinkingDisplay string `json:"thinking_display,omitempty"`
 	// CacheTTL is how long Anthropic keeps the prompt cache: "5m" (the
 	// default) or "1h", for sessions whose commands run longer than five
 	// minutes. Only Anthropic tiers take it.
