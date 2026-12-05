@@ -28,7 +28,7 @@ const (
 	maxSummaryInput = 400 * 1024
 )
 
-const summarySystem = `You compact the earlier part of a coding agent's conversation into one message that the agent reads in place of it. Write what was asked, what was decided, what was done, and what is still open. Keep every file path, command, identifier, error message and number that later work may need exactly as written. Do not add advice and do not answer the requests yourself. Reply with the summary only.`
+const summarySystem = `You compact the earlier part of a coding agent's conversation into notes that the agent continues from in place of it. Write what was asked, what was decided, what was done, and what is still open. Keep every file path, command, temporary tool and its path, identifier, error message and number that later work may need exactly as written. Do not add advice and do not answer the requests yourself. Reply with the summary only.`
 
 // contextLimit is the context size in tokens the session may reach.
 func (s *Session) contextLimit() int { return s.cfg.LimitOf(s.client.Model()) }
@@ -103,9 +103,9 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 	pct := int(float64(before) / float64(limit) * 100)
 
 	var cost float64
-	summary, cost, err := "", 0.0, error(nil)
+	summary, by, err := "", "", error(nil)
 	if cut > 0 {
-		summary, cost, err = s.summarize(ctx, s.messages[:cut])
+		summary, by, cost, err = s.summarize(ctx, s.messages[:cut])
 		if ctx.Err() != nil {
 			return false
 		}
@@ -116,9 +116,9 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 	case cut > 0 && err == nil:
 		first := s.client.UserMessage(summary, nil)
 		messages = s.client.StripThinking(append([]json.RawMessage{first}, s.messages[cut:]...), 0)
-		f["messages_removed"], f["summary_bytes"] = cut, len(summary)
-		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%): the %d earlier messages were replaced by a summary of %d bytes, and the last %d turns kept.\n",
-			before, limit, pct, cut, len(summary), compactKeepTurns)
+		f["messages_removed"], f["summary_bytes"], f["summary_by"] = cut, len(summary), by
+		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%): the %d earlier messages were replaced by notes of %d bytes (written by the %s model), and the last %d turns kept.\n",
+			before, limit, pct, cut, len(summary), by, compactKeepTurns)
 		// The kept turns may be large themselves. If the estimate is still at
 		// the compaction level, cut their command results too, so the next
 		// reply does not summarize the summary again.
@@ -139,7 +139,7 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		why := "there are no older turns to summarize"
 		if err != nil {
 			f["error"] = err.Error()
-			why = "the summary failed (" + err.Error() + ")"
+			why = "the notes failed (" + err.Error() + ")"
 		}
 		f["fallback"] = true
 		keep := float64(s.cfg.WarnFraction()) * float64(limit)
@@ -175,26 +175,48 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 	return true
 }
 
-// summarize asks the cheap tier for a summary of messages. What it cost is
-// charged to the ledger, a failed call too.
-func (s *Session) summarize(ctx context.Context, messages []json.RawMessage) (string, float64, error) {
-	cheap, err := s.cfg.Client(config.Cheap)
-	if err != nil {
-		return "", 0, err
-	}
+// summarize writes the note that replaces messages. The loop's own model is
+// asked first: one extra call, without tools, on the conversation laid out as
+// text (a history that holds tool calls is refused by some APIs when no tools
+// are offered). If that fails, the cheap tier is asked for the same note. It
+// says which model wrote it. What each call cost is charged to the ledger, a
+// failed one too; the error is the last one when both fail.
+func (s *Session) summarize(ctx context.Context, messages []json.RawMessage) (note, by string, cost float64, err error) {
 	text := summaryInput(s.client.History(messages))
-	reply, err := cheap.Send(ctx, summarySystem, []json.RawMessage{cheap.UserMessage(text, nil)}, false, llm.Events{})
+	note, c, err := s.noteFrom(ctx, s.client, text)
+	cost += c
+	if err == nil {
+		return note, "main", cost, nil
+	}
+	if ctx.Err() != nil {
+		return "", "", cost, err
+	}
+	cheap, cerr := s.cfg.Client(config.Cheap)
+	if cerr != nil {
+		return "", "", cost, fmt.Errorf("%v; the cheap tier: %v", err, cerr)
+	}
+	note, c, cerr = s.noteFrom(ctx, cheap, text)
+	cost += c
+	if cerr != nil {
+		return "", "", cost, fmt.Errorf("%v; the cheap tier: %v", err, cerr)
+	}
+	return note, "cheap", cost, nil
+}
+
+// noteFrom asks one client for the note on text, with no tools.
+func (s *Session) noteFrom(ctx context.Context, c llm.Client, text string) (string, float64, error) {
+	reply, err := c.Send(ctx, summarySystem, []json.RawMessage{c.UserMessage(text, nil)}, false, llm.Events{})
 	if err != nil {
-		charge(s.Dir, "compact", cheap.Model().Model, llm.Usage{}, 0, err, nil)
+		charge(s.Dir, "compact", c.Model().Model, llm.Usage{}, 0, err, nil)
 		return "", 0, err
 	}
-	cost := reply.Usage.Cost(cheap.Model().PriceOf())
-	charge(s.Dir, "compact", cheap.Model().Model, reply.Usage, cost, nil, nil)
+	cost := reply.Usage.Cost(c.Model().PriceOf())
+	charge(s.Dir, "compact", c.Model().Model, reply.Usage, cost, nil, nil)
 	out := strings.TrimSpace(reply.Text)
 	if reply.Stop != llm.StopEnd || out == "" {
-		return "", cost, fmt.Errorf("the summary came back unusable (stop %q, %d bytes)", reply.Stop, len(out))
+		return "", cost, fmt.Errorf("the note came back unusable (stop %q, %d bytes)", reply.Stop, len(out))
 	}
-	return "[harness] The conversation before this point was compacted to save context. This summary, written by a cheaper model, stands in for it:\n\n" + out, cost, nil
+	return "[harness] The conversation before this point was compacted to save context. These notes stand in for it:\n\n" + out, cost, nil
 }
 
 // summaryInput lays the conversation out as text for the summary request.

@@ -99,14 +99,16 @@ type Event struct {
 	// Limit is the context limit in tokens, on a "context_warning" or
 	// "compact" event. A compact event's ContextAfter is an estimate (the
 	// context before, scaled by how much of the conversation's bytes are
-	// left); MessagesRemoved is the messages the summary replaced and
-	// SummaryBytes its size. Fallback is set when the summary was not used and
-	// the oldest command results were shortened instead (BytesSaved), and
-	// Error says why. Cost is the summary's, also in the ledger.
-	Limit        int64 `json:"limit,omitempty"`
-	SummaryBytes int   `json:"summary_bytes,omitempty"`
-	BytesSaved   int   `json:"bytes_saved,omitempty"`
-	Fallback     bool  `json:"fallback,omitempty"`
+	// left); MessagesRemoved is the messages the note replaced and
+	// SummaryBytes its size; SummaryBy is the model that wrote it ("main" or
+	// "cheap"). Fallback is set when no note was used and the oldest command
+	// results were shortened instead (BytesSaved), and Error says why. Cost is
+	// the note calls', also in the ledger.
+	Limit        int64  `json:"limit,omitempty"`
+	SummaryBytes int    `json:"summary_bytes,omitempty"`
+	SummaryBy    string `json:"summary_by,omitempty"`
+	BytesSaved   int    `json:"bytes_saved,omitempty"`
+	Fallback     bool   `json:"fallback,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }

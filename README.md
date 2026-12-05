@@ -408,12 +408,15 @@ last model call reported:
    and risen to it again.
 2. **The compaction** (`"compact_at"`, default `0.85`). When a call reports a
    context at or above that share, then before the next request the framework
-   replaces every message before the last 6 turns with one user message: a
-   summary written by the cheap tier (what `ask` uses) of what was asked,
-   decided, done and still open, with file paths and commands kept exactly. A
+   replaces every message before the last 6 turns with one user message, a
+   note to continue from: what was asked, decided, done and still open, with
+   files, commands, temporary tools and their paths kept exactly. The loop's
+   own model writes it, in one extra call on the older conversation (laid out
+   as text) with no tools. If that call fails, the cheap tier (what `ask`
+   uses) is asked for the same note. A
    turn is a model reply and the results of its calls, so a call is never
    parted from its result. Reasoning blocks are removed from the first changed
-   message on, as after a model edit. If the cheap call fails (or there are no
+   message on, as after a model edit. If both calls fail (or there are no
    older turns to summarize), the framework instead cuts the oldest command
    results to their first and last 2 kB, oldest first and only as far as needed
    to get below the warning level, and says so. ACP clients get a thought chunk
@@ -437,7 +440,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
-| `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `cost` (the summary's); with `fallback` set (no summary was used) `bytes_saved` from the cut results, and `error` when the summary call failed |
+| `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
 
