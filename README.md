@@ -239,6 +239,7 @@ studio-agent stats -curve <session dir>       # context size of each model call
 studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
+studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
 ```
 
 `acp` speaks [ACP](https://agentclientprotocol.com) version 1: `initialize`,
@@ -298,10 +299,11 @@ session, `prompt_cost` and `prompt_usage` for this prompt, and on failure
 a string of at most 200 characters with no control characters (`run -label key=value` sets the same keys;
 a fork keeps its parent's labels), so a session can be joined with how its
 ticket ended. `session/new` accepts `_meta.tier` to choose
-which tier runs the loop, or `"auto"` (see "Guidance"). The agent never asks
-for permission (`session/request_permission` is never sent), and says so:
-`initialize`'s response has `_meta.requestsPermission: false`, so a driver can
-tell "never asks" from "has not asked yet".
+which tier runs the loop, or `"auto"` (see "Guidance"). By default the agent
+never asks for permission (`session/request_permission` is never sent), and
+says so: `initialize`'s response has `_meta.requestsPermission: false`, so a
+driver can tell "never asks" from "has not asked yet". With the confirmation
+gate on (see "Using the agent outside a sandbox") it is `true`.
 
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
@@ -309,6 +311,56 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 (see below), `out/` (each command's full output) and, while a prompt runs,
 `helpers.sock`. A fork starts with copies of the original's ledger and event
 log.
+
+### Using the agent outside a sandbox
+
+The agent runs every command at once. That is right inside the studio's
+sandbox, where the sandbox is the boundary. Under a general ACP client on your
+own machine nothing stands between the model and `rm -rf`, a force push or a
+dropped database except the model's manners, so there is an optional gate. It
+is off by default. Turn it on with `"confirm": "destructive"` in the config
+file, or for one session with `_meta.confirm` on `session/new` (`"destructive"`,
+or `"off"` to turn off what the config turned on). It only works under ACP:
+`run` has nobody to ask and runs every command.
+
+With the gate on, each command is checked before it runs:
+
+1. A command already allowed for the session (see below) runs.
+2. A short built-in list is flagged without asking the decision model:
+   `rm -r` on anything but a build or cache directory (`build`, `dist`,
+   `target`, `out`, `node_modules`, `.cache`, ...), `git push --force`
+   (`-f`, `--force-with-lease`, `+branch`), `git reset --hard` when the tree has
+   uncommitted changes or commits no upstream has, `git clean` (except
+   `-n`), `dd of=`, `mkfs`, `DROP TABLE|DATABASE|...`, `kubectl delete` and
+   `terraform destroy`. The list reads the command's words, so it is a net with
+   holes (`bash -c "rm -rf x"` passes it); it is not a sandbox.
+3. Any other command is put to the decision model with its text and working
+   directory: "Would this command delete data, rewrite git history that was
+   pushed, or change something outside the working directory that cannot be
+   undone?" At or above `decision.confirm_threshold` (default 0.6) it is
+   flagged. This costs one decision-model call per command (recorded in the
+   ledger). If the call fails the command runs, and the failure is in the
+   event log.
+
+A flagged command is put to the client with `session/request_permission`
+(allow once, allow for this session, reject). Allow for this session covers
+that exact command text only, until the agent restarts. When it is rejected,
+or the client does not answer before the prompt ends, or does not support the
+request, the command does not run and the model is told it was not run
+because the user declined; it carries on. `initialize` reports
+`_meta.requestsPermission: true` when the config turns the gate on (a session
+that turns it on with `_meta.confirm` says so in `session/new`'s
+`_meta.confirm`). With no decision model configured only the built-in list is
+used, and the agent says so in `session/new`'s `_meta.confirm`
+(`decisionModel: false`) and as a thought at the session's first prompt.
+
+```json
+{ "confirm": "destructive",
+  "decision": { "url": "https://...", "model": "...", "key_env": "...", "confirm_threshold": 0.6 } }
+```
+
+The gate lowers the chance of a bad command; it does not make the agent safe.
+Run it as a user that can lose nothing you mind losing, or in a container.
 
 ### The status line
 
@@ -347,6 +399,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
+| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
 
 Writing an event never fails a prompt: on a write error the agent says so once
 on stderr and goes on without the log.
@@ -597,6 +650,58 @@ change of question wording can be compared with the run before. With `-fake`
 the questions go to the fake decision model in `internal/fakellm`, which
 answers each case from `-fake-p`, a JSON file of case name to check name to
 probability (every other answer is 0); `go test ./bench/checks` runs that.
+
+## Using it outside the studio
+
+Outside the studio the agent runs as you, with a full shell. `--sandbox`, on
+`acp` and `run`, starts each command the model runs inside
+[bubblewrap](https://github.com/containers/bubblewrap) (Linux only; elsewhere
+the flag fails with a message):
+
+```sh
+toad acp "studio-agent acp --sandbox"
+# Zed, in settings.json:
+#   "agent_servers": {"studio-agent": {"command": "studio-agent", "args": ["acp", "--sandbox"]}}
+studio-agent run --sandbox -C ~/src/app "<task>"
+studio-agent acp --sandbox --sandbox-rw ~/src/shared --sandbox-ro ~/.gitconfig
+```
+
+In the box:
+
+- the system is read-only; the home directory is empty (a scratch directory
+  that goes with the command) except what is bound back;
+- writable: the session's working directory, the git common directory when the
+  working directory is a git worktree, the session's own directory in the state
+  directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
+  helper socket, and each `--sandbox-rw <dir>`; the git `config` and `hooks`
+  of the repository are read-only, since the agent runs git outside the box; `--sandbox-ro <dir>` adds read-only directories (a file
+  works too) and wins over the rest;
+- the directories of Go, Node, the tools named in the prompt and the agent's
+  own binary that live under your home directory are bound read-only, found
+  from `PATH` with links resolved, so the usual toolchains work; caches such as
+  Go's build cache start empty on each command;
+- `/tmp` is private, the network is on, commands have their own PID namespace
+  and die with the agent;
+- keys are stripped from the environment as always, and the helper socket stays
+  reachable.
+
+Your git identity is in your home directory, so it is not seen: a commit needs
+`--sandbox-ro ~/.gitconfig` or the identity in the repository's config.
+
+The agent process itself stays outside: it needs the keys and the network, and
+only the commands are boxed. It refuses to start a session with `--sandbox`
+when the working directory is `/`, your home directory or a directory above it,
+or a top-level system directory, and refuses to start at all when `bwrap` is
+missing or cannot create a sandbox here (a probe is run once, and its error is
+printed).
+
+What it does not protect against: the network is open, so a command can send
+anything it can read to anywhere; anything writable (the working directory, the
+session's directory, the `--sandbox-rw` directories) can be changed or deleted
+(a repository's other files under `.git`, and a `hooks` directory that does not
+exist yet, are not protected, and a `.gitattributes` or file in the work tree
+is read by git outside the box); a `sub` helper request from a command may only
+name a directory inside the working directory or a `--sandbox-rw` directory; and what is read-only can still be read.
 
 ## Building
 

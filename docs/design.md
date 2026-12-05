@@ -40,6 +40,15 @@ The studio's current agents are restricted in the agent: a tool list, allowed
 paths, allowed command prefixes, a hook that refuses some commands, and a
 prompt that forbids commits. This agent has none of that. It has a shell.
 
+Outside a sandbox there is an optional gate, off by default (`"confirm":
+"destructive"`, or `_meta.confirm` on `session/new`): a command on a short
+built-in list, or one the decision model scores at or above
+`decision.confirm_threshold` as destructive, is put to the ACP client with
+`session/request_permission` before it runs. It is a net, not a boundary: a
+rejection, no answer or a client that cannot answer all mean the command does
+not run, and a decision model that fails lets the command through (the built-in
+list still applies). See "Using the agent outside a sandbox" in the README.
+
 The boundary moves to where it runs. Under OpenShell the agent's process tree
 sees only the worktree and its own state directory, and reaches only the
 network the policy names: the model API or the LLM proxy, and whatever the
@@ -53,11 +62,26 @@ its sockets); the sandbox's own isolation is the protection there. The studio st
 push from outside, with a token the sandbox never sees, so the most a bad run
 can do is put up a bad pull request.
 
+Outside a studio there is no such boundary, so `--sandbox` makes one for the
+commands alone: each is started through `bwrap` (see the README). The agent
+process stays outside it, because it holds the keys and needs the network; the
+helper socket's directory is bound back so `ask`, `sub` and `decide` still
+work. The setting is per process, so sub-agents and resumed sessions are boxed
+too, and a session whose directory the sandbox refuses is not started. Commands
+cannot steer the agent across turns: the state directory is read-only except
+the session's own directory, whose `meta.json` (which holds the working
+directory) is read-only again, so no session can be rewritten or made to name
+another directory; the git common directory is trusted only when it points back
+at the worktree; the repository's git `config` and `hooks` are read-only (the
+agent runs git outside the box, and a config could name a program to run); a
+`sub` request may name only a directory inside the session's working directory
+or a `--sandbox-rw` directory; and the box has no controlling terminal.
+
 What the sandbox needs:
 
 - the `studio-agent` binary (one static file) and bash, git and the project's
   toolchain;
-- `redline`, `gorefactor` and `tsrefactor` on PATH, or in the directory of
+- `redline` and `tsrefactor` on PATH, or in the directory of
   the `studio-agent` binary, when the project uses them (commands run with
   that directory first on PATH, put back in front after the login shell's
   profile has run, so a host's own copies on the profile's path never win;
@@ -94,7 +118,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
-| whether to wait for a permission request | `_meta.requestsPermission: false` on `initialize`: none ever comes |
+| whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |
 
 Over ACP the agent edits files through its shell, so a client would see only a
 command. After each command in a git repository the server therefore compares

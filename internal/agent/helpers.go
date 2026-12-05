@@ -122,11 +122,17 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	if cwd == "" {
 		cwd = "."
 	}
+	if err := checkSubCwd(dir, cwd); err != nil {
+		return HelperResult{}, err
+	}
 	s, err := New(cfg, Options{Cwd: cwd, Tier: tier, NoHelpers: true,
 		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."})
 	if err != nil {
 		return HelperResult{}, err
 	}
+	// A sub-agent has no one to ask: with the gate on in the config, a flagged
+	// command counts as declined, so `studio-agent sub` is no way round it.
+	s.refuseUnasked = true
 	res, err := s.Prompt(ctx, req.Text, nil, Events{})
 	// The parent pays for the sub-agent whether or not it finished.
 	// Record the tier that ran, which for auto is the one the decision model picked.

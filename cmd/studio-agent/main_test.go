@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -150,5 +151,23 @@ func TestRunTimeLimitShowsTimeLeft(t *testing.T) {
 	}
 	if err := cmdRun(context.Background(), []string{"-time-limit", "-1m", "go"}); err == nil {
 		t.Error("a negative limit was accepted")
+	}
+}
+
+func TestSandboxFlagsNeedSandbox(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	enable := sandboxFlags(fs)
+	if err := fs.Parse([]string{"--sandbox-rw", "/tmp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enable(); err == nil || !strings.Contains(err.Error(), "need --sandbox") {
+		t.Fatalf("err = %v", err)
+	}
+	// Without any flag nothing is enabled and nothing fails.
+	fs = flag.NewFlagSet("t", flag.ContinueOnError)
+	enable = sandboxFlags(fs)
+	_ = fs.Parse(nil)
+	if err := enable(); err != nil {
+		t.Fatal(err)
 	}
 }

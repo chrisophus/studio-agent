@@ -99,17 +99,23 @@ func connect(t *testing.T, f *fakellm.Model) (*acp.ClientSideConnection, *record
 // connectWith is connect with a config of the test's own.
 func connectWith(t *testing.T, cfg *config.Config) (*acp.ClientSideConnection, *recorder) {
 	t.Helper()
+	rec := &recorder{}
+	return connectClient(t, cfg, rec), rec
+}
+
+// connectClient is connectWith with a client of the test's own.
+func connectClient(t *testing.T, cfg *config.Config, client acp.Client) *acp.ClientSideConnection {
+	t.Helper()
 	toAgentR, toAgentW := io.Pipe()
 	toClientR, toClientW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientW.Close() })
 	go func() { _ = Serve(ctx, cfg, toAgentR, toClientW) }()
-	rec := &recorder{}
-	conn := acp.NewClientSideConnection(rec, toAgentW, toClientR)
+	conn := acp.NewClientSideConnection(client, toAgentW, toClientR)
 	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
 		t.Fatal(err)
 	}
-	return conn, rec
+	return conn
 }
 
 func TestPromptOverACP(t *testing.T) {
