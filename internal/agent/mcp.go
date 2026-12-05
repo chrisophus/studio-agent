@@ -411,10 +411,30 @@ func saveImage(req HelperRequest, i int, mime string, data []byte) (string, erro
 	}
 	name := fmt.Sprintf("%s-%s-%s-%d.%s", safeName(req.Server), safeName(req.Tool), time.Now().Format("150405.000"), i, ext)
 	rel := filepath.Join("out", name)
-	if err := os.MkdirAll(filepath.Join(cwd, "out"), 0o755); err != nil {
+	// A boxed command can make out a symlink in its writable directory; the
+	// agent writes outside the box, so refuse to follow it.
+	outDir := filepath.Join(cwd, "out")
+	if fi, err := os.Lstat(outDir); err == nil {
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%s is a symlink or not a directory; not saving there", outDir)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(outDir, 0o755); err != nil {
+			return "", err
+		}
+	} else {
 		return "", err
 	}
-	return rel, os.WriteFile(filepath.Join(cwd, rel), data, 0o644)
+	// O_EXCL does not follow a symlink planted at the file name either.
+	f, err := os.OpenFile(filepath.Join(cwd, rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return "", err
+	}
+	return rel, f.Close()
 }
 
 func safeName(s string) string {

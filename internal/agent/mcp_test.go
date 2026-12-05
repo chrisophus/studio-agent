@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,5 +83,19 @@ func TestPromptNamesMCPOnlyWithServers(t *testing.T) {
 	}
 	if without := systemPrompt("t.json", "img", "studio-agent", nil, false, nil); strings.Contains(without, "mcp") {
 		t.Errorf("prompt names mcp with no servers:\n%s", without)
+	}
+}
+
+func TestSaveImageRefusesSymlinkedOut(t *testing.T) {
+	cwd, target := t.TempDir(), t.TempDir()
+	if err := os.Symlink(target, filepath.Join(cwd, "out")); err != nil {
+		t.Skip(err)
+	}
+	_, err := saveImage(HelperRequest{Cwd: cwd, Server: "s", Tool: "t"}, 0, "image/png", []byte("x"))
+	if err == nil {
+		t.Fatal("saveImage followed a symlinked out")
+	}
+	if entries, _ := os.ReadDir(target); len(entries) != 0 {
+		t.Fatalf("wrote through the symlink: %v", entries)
 	}
 }
