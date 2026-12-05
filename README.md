@@ -432,7 +432,7 @@ last model call reported:
    and risen to it again.
 2. **The compaction** (`"compact_at"`, default `0.85`). When a call reports a
    context at or above that share, then before the next request the framework
-   replaces every message before the last 6 turns with one user message, a
+   replaces every message before the last few turns (6, or fewer when they are large) with one user message, a
    note to continue from: what was asked, decided, done and still open, with
    files, commands, temporary tools and their paths kept exactly. The loop's
    own model writes it, in one extra call on the older conversation (laid out
@@ -441,10 +441,12 @@ last model call reported:
    turn is a model reply and the results of its calls, so a call is never
    parted from its result. Reasoning blocks are removed from the first changed
    message on, as after a model edit. A compaction ends below the warning
-   level whenever that is possible: if the note leaves the estimate at or above
-   `compact_warn` (large kept turns), the kept turns' command results are cut
-   to their first and last 2 kB too, oldest first, until it is below, so the
-   next request does not compact again. If both calls fail (or there are no
+   level whenever that is possible, because one that ended between the two
+   levels would run again before every request and lose the prompt cache each
+   time. So it keeps the last 6 turns only when they fit in nine tenths of the
+   warning level, and otherwise fewer, down to one (`turns_kept` in the
+   event); if one turn alone is too large, its command results are cut in the
+   middle, to their first and last 2 kB and then less, until it fits. If both calls fail (or there are no
    older turns to summarize), the framework instead cuts the oldest command
    results to their first and last 2 kB, oldest first and only as far as needed
    to get below the warning level, and says so. ACP clients get a thought chunk

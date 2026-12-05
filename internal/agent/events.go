@@ -114,6 +114,8 @@ type Event struct {
 	SummaryBy    string `json:"summary_by,omitempty"`
 	BytesSaved   int    `json:"bytes_saved,omitempty"`
 	Fallback     bool   `json:"fallback,omitempty"`
+	// TurnsKept is how many of the latest turns a compaction left as they were.
+	TurnsKept int `json:"turns_kept,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }

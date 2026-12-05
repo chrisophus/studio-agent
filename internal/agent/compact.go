@@ -60,10 +60,14 @@ func (s *Session) takeWarning() string {
 	return w
 }
 
-// compactCut is the index of the first message compaction keeps: the start of
-// the last compactKeepTurns turns, which begin at an assistant message so that
-// a call is never parted from its result. It is 0 when there is nothing to cut.
-func compactCut(messages []json.RawMessage) int {
+// compactCut is the index of the first message compaction keeps, and how many
+// turns that keeps. A turn begins at an assistant message, so a call is never
+// parted from its result. With compactKeepTurns turns or fewer there is
+// nothing to cut and it is 0. Otherwise it keeps compactKeepTurns turns, or
+// fewer, down to one, while the kept turns are fit bytes or more: a
+// compaction that ends above the warning level runs again before every
+// request.
+func compactCut(messages []json.RawMessage, fit int) (cut, kept int) {
 	var turns []int
 	for i, m := range messages {
 		var probe struct {
@@ -74,9 +78,14 @@ func compactCut(messages []json.RawMessage) int {
 		}
 	}
 	if len(turns) <= compactKeepTurns {
-		return 0
+		return 0, 0
 	}
-	return turns[len(turns)-compactKeepTurns]
+	for k := compactKeepTurns; ; k-- {
+		c := turns[len(turns)-k]
+		if k == 1 || totalBytes(messages[c:]) < fit {
+			return c, k
+		}
+	}
 }
 
 func totalBytes(messages []json.RawMessage) int {
@@ -96,9 +105,13 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		return false
 	}
 	s.compactTried = s.Meta.Turn + 1
-	cut := compactCut(s.messages)
 	before := s.Meta.Context
 	bytesBefore := totalBytes(s.messages)
+	// Tokens are estimated from bytes at the conversation's own rate.
+	perByte := float64(before) / float64(max(bytesBefore, 1))
+	// The kept turns may take nine tenths of the warning level: the rest is
+	// for the note.
+	cut, turnsKept := compactCut(s.messages, int(0.9*s.cfg.WarnFraction()*float64(limit)/perByte))
 	f := map[string]any{"context_before": before, "limit": limit, "messages_before": len(s.messages)}
 	pct := int(float64(before) / float64(limit) * 100)
 
@@ -116,27 +129,30 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 	case cut > 0 && err == nil:
 		first := s.client.UserMessage(summary, nil)
 		messages = s.client.StripThinking(append([]json.RawMessage{first}, s.messages[cut:]...), 0)
-		f["messages_removed"], f["summary_bytes"], f["summary_by"] = cut, len(summary), by
+		f["messages_removed"], f["summary_bytes"], f["summary_by"], f["turns_kept"] = cut, len(summary), by, turnsKept
 		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%): the %d earlier messages were replaced by notes of %d bytes (written by the %s model), and the last %d turns kept.\n",
-			before, limit, pct, cut, len(summary), by, compactKeepTurns)
-		// The kept turns may be large themselves. A compaction must end below
-		// the warning level when it can: ending between the warning and
-		// compaction levels would compact again before every request, each
-		// time breaking the prompt cache. So if the estimate is at the
-		// warning level or above, cut the kept turns' command results too,
-		// oldest first, until it is below.
-		perByte := float64(before) / float64(max(bytesBefore, 1))
+			before, limit, pct, cut, len(summary), by, turnsKept)
+		// A compaction must end below the warning level when it can: ending
+		// between the warning and compaction levels would compact again
+		// before every request, each time breaking the prompt cache. The cut
+		// was chosen so that the kept turns fit; when even one turn does not,
+		// cut its command results, to less and less of each end, until it does.
 		cur := float64(totalBytes(messages)) * perByte
 		keep := s.cfg.WarnFraction() * float64(limit)
-		if cur >= keep {
-			short, first, saved := llm.ShortenResults(messages, compactKeepBytes, func(saved int) bool {
+		savedAll := 0
+		for keepBytes := compactKeepBytes; cur >= keep && keepBytes >= 256; keepBytes /= 2 {
+			short, first, saved := llm.ShortenResults(messages, keepBytes, func(saved int) bool {
 				return cur-float64(saved)*perByte < keep
 			})
 			if first >= 0 {
 				messages = s.client.StripThinking(short, first)
-				f["bytes_saved"] = saved
-				thought += fmt.Sprintf("The kept turns were still large, so their longest command results were cut to their first and last %d bytes too (%d bytes saved).\n", compactKeepBytes, saved)
+				cur -= float64(saved) * perByte
+				savedAll += saved
 			}
+		}
+		if savedAll > 0 {
+			f["bytes_saved"] = savedAll
+			thought += fmt.Sprintf("The kept turns were still large, so their longest command results were cut in the middle too (%d bytes saved).\n", savedAll)
 		}
 	default:
 		why := "there are no older turns to summarize"
@@ -146,7 +162,6 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		}
 		f["fallback"] = true
 		keep := float64(s.cfg.WarnFraction()) * float64(limit)
-		perByte := float64(before) / float64(max(bytesBefore, 1))
 		short, first, saved := llm.ShortenResults(s.messages, compactKeepBytes, func(saved int) bool {
 			return float64(before)-float64(saved)*perByte < keep
 		})

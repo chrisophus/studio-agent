@@ -98,7 +98,12 @@ func itoa(i int) string { return strconv.Itoa(i) }
 func TestCompactionKeepsLastTurnsAndPairs(t *testing.T) {
 	var script []fakellm.Step
 	for i := 1; i <= 8; i++ {
-		script = append(script, fakellm.Step{Thinking: "plan", Commands: []string{"echo step" + itoa(i)}, Usage: ctxUsage(100)})
+		cmd := "echo step" + itoa(i)
+		if i <= 3 {
+			// The turns to be summarized are the large ones, so the last six fit.
+			cmd += "; head -c 1500 /dev/zero | tr '\\0' x"
+		}
+		script = append(script, fakellm.Step{Thinking: "plan", Commands: []string{cmd}, Usage: ctxUsage(100)})
 	}
 	script = append(script,
 		fakellm.Step{Thinking: "plan", Commands: []string{"echo step9"}, Usage: ctxUsage(900)},                               // 90%: compact before the next request
@@ -235,7 +240,12 @@ func TestCompactionSummaryFailureFallsBack(t *testing.T) {
 func TestCompactionCheapTierWritesNoteWhenMainFails(t *testing.T) {
 	var script []fakellm.Step
 	for i := 1; i <= 8; i++ {
-		script = append(script, fakellm.Step{Commands: []string{"echo step" + itoa(i)}, Usage: ctxUsage(100)})
+		cmd := "echo step" + itoa(i)
+		if i <= 3 {
+			// The turns to be summarized are the large ones, so the last six fit.
+			cmd += "; head -c 1500 /dev/zero | tr '\\0' x"
+		}
+		script = append(script, fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(100)})
 	}
 	script = append(script,
 		fakellm.Step{Commands: []string{"echo step9"}, Usage: ctxUsage(900)},
@@ -272,10 +282,12 @@ func TestCompactionCheapTierWritesNoteWhenMainFails(t *testing.T) {
 // levels; the kept results are cut too, so the next request does not compact
 // again.
 func TestCompactionEndsBelowWarningLevel(t *testing.T) {
+	// Seven small turns, then one whose result alone is above the warning
+	// level: one turn is kept and its result cut.
 	big := "head -c 20000 /dev/zero | tr '\\0' x"
 	var script []fakellm.Step
 	for i := 0; i < 7; i++ {
-		script = append(script, fakellm.Step{Commands: []string{big}, Usage: ctxUsage(100)})
+		script = append(script, fakellm.Step{Commands: []string{"echo hi"}, Usage: ctxUsage(100)})
 	}
 	script = append(script,
 		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(900)}, // 90%: compact
@@ -301,8 +313,8 @@ func TestCompactionEndsBelowWarningLevel(t *testing.T) {
 			continue
 		}
 		n++
-		if e.Fallback || e.BytesSaved == 0 || e.ContextAfter >= 600 {
-			t.Errorf("compact event = %+v: want a note, bytes saved and an estimate below 60%%", e)
+		if e.Fallback || e.BytesSaved == 0 || e.TurnsKept != 1 || e.ContextAfter >= 600 {
+			t.Errorf("compact event = %+v: want a note, one turn kept, bytes saved and an estimate below 60%%", e)
 		}
 	}
 	if n != 1 {
@@ -324,11 +336,61 @@ func TestCompactCut(t *testing.T) {
 		}
 		return out
 	}
-	if got := compactCut(raw(append([]string{user}, msgs...))); got != 0 {
-		t.Errorf("6 turns cut at %d, want 0", got)
+	six := raw(append([]string{user}, msgs...))
+	seven := raw(append([]string{user}, append([]string{asst, user}, msgs...)...))
+	turn := len(asst) + len(user)
+	if cut, kept := compactCut(six, 1<<20); cut != 0 || kept != 0 {
+		t.Errorf("6 turns: cut %d kept %d, want 0 and 0", cut, kept)
 	}
-	if got := compactCut(raw(append([]string{user}, append([]string{asst, user}, msgs...)...))); got != 3 {
-		t.Errorf("7 turns cut at %d, want 3", got)
+	if cut, kept := compactCut(seven, 1<<20); cut != 3 || kept != 6 {
+		t.Errorf("7 small turns: cut %d kept %d, want 3 and 6", cut, kept)
+	}
+	// Room for three turns keeps three.
+	if cut, kept := compactCut(seven, 3*turn+1); cut != 9 || kept != 3 {
+		t.Errorf("room for three: cut %d kept %d, want 9 and 3", cut, kept)
+	}
+	// With no room, one turn is still kept.
+	if cut, kept := compactCut(seven, 0); cut != 13 || kept != 1 {
+		t.Errorf("no room: cut %d kept %d, want 13 and 1", cut, kept)
+	}
+}
+
+// A live trial on 2026-12-05 compacted before every request: six kept turns
+// of results too short to cut were above the warning level by themselves.
+func TestCompactionKeepsFewerTurnsWhenSixDoNotFit(t *testing.T) {
+	cmd := "seq 1000 1450" // about 2.2 kB, under twice compactKeepBytes
+	var script []fakellm.Step
+	for i := 1; i <= 7; i++ {
+		script = append(script, fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(100 * i)})
+	}
+	script = append(script,
+		fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(900)}, // 90%: compact
+		fakellm.Step{Text: "Asked: go. Done: ran steps."},           // the note
+		fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(500)},
+		fakellm.Step{Commands: []string{cmd}, Usage: ctxUsage(650)},
+		fakellm.Step{Text: "done", Usage: ctxUsage(800)})
+	f := fakellm.New(t, script...)
+	s := limitSession(t, f, fakellm.New(t))
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 12 {
+		t.Fatalf("%d requests, want 12 (eleven steps and one note)", n)
+	}
+	toolPairsWhole(t, f.Messages(9))
+	events, _ := ReadEvents(s.Dir)
+	n := 0
+	for _, e := range events {
+		if e.Type != "compact" {
+			continue
+		}
+		n++
+		if e.Fallback || e.TurnsKept < 1 || e.TurnsKept >= compactKeepTurns || e.ContextAfter >= 600 || e.BytesSaved != 0 {
+			t.Errorf("compact event = %+v: want a note, fewer than %d turns kept, nothing cut and an estimate below 60%%", e, compactKeepTurns)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d compactions, want 1", n)
 	}
 }
 
