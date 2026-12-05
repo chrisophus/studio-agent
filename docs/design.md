@@ -55,7 +55,7 @@ What the sandbox needs:
 
 - the `studio-agent` binary (one static file) and bash, git and the project's
   toolchain;
-- `redline`, `gorefactor` and `tsrefactor` on PATH, or in the directory of
+- `redline` and `tsrefactor` on PATH, or in the directory of
   the `studio-agent` binary, when the project uses them (commands run with
   that directory first on PATH, put back in front after the login shell's
   profile has run, so a host's own copies on the profile's path never win;
