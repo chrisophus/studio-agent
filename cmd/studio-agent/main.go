@@ -50,6 +50,8 @@ func main() {
 		err = cmdRun(ctx, args)
 	case "ask":
 		err = cmdAsk(ctx, args)
+	case "search":
+		err = cmdSearch(ctx, args)
 	case "sub":
 		err = cmdSub(ctx, args)
 	case "decide":
@@ -85,6 +87,7 @@ func usage() {
                                           run one task and print the final reply
   studio-agent ask -tier T [-system S] "<prompt>"
                                           one reply from a model; stdin is added to the prompt
+  studio-agent search [-n 5] "<query>"    search the web: title, URL and a summary per result
   studio-agent sub [-tier T [-why R]] "<task>"  a separate agent works on a task and prints its reply
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
@@ -368,6 +371,20 @@ func cmdAsk(ctx context.Context, args []string) error {
 		return fmt.Errorf("ask needs a prompt (as arguments, on stdin, or both)")
 	}
 	return helper(ctx, agent.HelperRequest{Kind: "ask", Tier: *tier, System: *system, Text: prompt})
+}
+
+func cmdSearch(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	n := fs.Int("n", 5, "how many results to list")
+	_ = fs.Parse(args)
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if query == "" {
+		return fmt.Errorf("search needs a query")
+	}
+	if *n < 1 {
+		return fmt.Errorf("search -n must be at least 1")
+	}
+	return helper(ctx, agent.HelperRequest{Kind: "search", Text: query, N: *n})
 }
 
 func cmdSub(ctx context.Context, args []string) error {
