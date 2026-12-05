@@ -163,6 +163,13 @@ func (f *Model) Tools(i int) string {
 	return string(f.requests[i]["tools"])
 }
 
+// Field returns one top-level field of request i, as JSON ("" when absent).
+func (f *Model) Field(i int, name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return string(f.requests[i][name])
+}
+
 // URL is the fake API's base address.
 func (f *Model) URL() string { return f.srv.URL }
 
