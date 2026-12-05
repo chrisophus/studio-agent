@@ -119,6 +119,22 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		f["messages_removed"], f["summary_bytes"] = cut, len(summary)
 		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%): the %d earlier messages were replaced by a summary of %d bytes, and the last %d turns kept.\n",
 			before, limit, pct, cut, len(summary), compactKeepTurns)
+		// The kept turns may be large themselves. If the estimate is still at
+		// the compaction level, cut their command results too, so the next
+		// reply does not summarize the summary again.
+		perByte := float64(before) / float64(max(bytesBefore, 1))
+		cur := float64(totalBytes(messages)) * perByte
+		if cur >= s.cfg.CompactFraction()*float64(limit) {
+			keep := s.cfg.WarnFraction() * float64(limit)
+			short, first, saved := llm.ShortenResults(messages, compactKeepBytes, func(saved int) bool {
+				return cur-float64(saved)*perByte < keep
+			})
+			if first >= 0 {
+				messages = s.client.StripThinking(short, first)
+				f["bytes_saved"] = saved
+				thought += fmt.Sprintf("The kept turns were still large, so their longest command results were cut to their first and last %d bytes too (%d bytes saved).\n", compactKeepBytes, saved)
+			}
+		}
 	default:
 		why := "there are no older turns to summarize"
 		if err != nil {
@@ -132,7 +148,7 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 			return float64(before)-float64(saved)*perByte < keep
 		})
 		if first < 0 {
-			f["messages_after"] = len(s.messages)
+			f["messages_after"], f["cost"] = len(s.messages), cost
 			s.event("compact", f)
 			if ev.Thought != nil {
 				ev.Thought(fmt.Sprintf("The context is at %d of %d tokens (%d%%), but %s and no command result is long enough to shorten.\n", before, limit, pct, why))
