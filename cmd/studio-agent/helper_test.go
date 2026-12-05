@@ -177,3 +177,51 @@ func TestSubTierDefaultsToMediumAndStrongNeedsAReason(t *testing.T) {
 		t.Errorf("stats:\n%s", out)
 	}
 }
+
+func TestUnbindableHelperSocketStillGivesAWorkingPrompt(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`studio-agent sub "look around"`, `echo fine`}},
+		fakellm.Step{Text: "All done."},
+	)
+	onPath(t)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{
+		"strong": m, "medium": m, "cheap": m}}
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory where the socket goes: removing it and binding
+	// there both fail.
+	blocker := filepath.Join(s.Dir, "helpers.sock")
+	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o755); err != nil {
+		t.Skip(err)
+	}
+	if len(blocker) > 103 {
+		t.Skip("the socket would go to a temporary directory")
+	}
+	var outputs []string
+	var mu sync.Mutex
+	res, err := s.Prompt(context.Background(), "go", nil, agent.Events{
+		ToolEnd: func(_, out string, _ int, _ time.Duration) { mu.Lock(); outputs = append(outputs, out); mu.Unlock() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "All done." || len(outputs) != 2 {
+		t.Fatalf("result %+v, outputs %q", res, outputs)
+	}
+	if !strings.Contains(outputs[0], "helper commands are unavailable") || !strings.Contains(outputs[0], "serving helper commands") {
+		t.Errorf("sub: %s", outputs[0])
+	}
+	if !strings.Contains(outputs[1], "fine") {
+		t.Errorf("echo: %s", outputs[1])
+	}
+	events, _ := os.ReadFile(filepath.Join(s.Dir, agent.EventsFile))
+	if !strings.Contains(string(events), `"type":"helpers_unavailable"`) {
+		t.Errorf("events: %s", events)
+	}
+}

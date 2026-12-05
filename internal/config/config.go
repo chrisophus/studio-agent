@@ -98,6 +98,43 @@ type Config struct {
 	// MaxParallel is how many bash calls of one model reply run at once.
 	// Default: 8; 1 runs them one after another.
 	MaxParallel int `json:"max_parallel,omitempty"`
+	// HideMemory makes the agent process non-dumpable (Linux), so commands
+	// cannot read its keys from /proc. Default: on, except inside OpenShell
+	// (see HidesMemory).
+	HideMemory *bool `json:"hide_memory,omitempty"`
+}
+
+// OpenShellDir is the directory whose presence says the agent runs inside an
+// OpenShell sandbox. A variable so that a test can point it elsewhere.
+var OpenShellDir = "/.openshell"
+
+// InOpenShell reports whether the agent runs inside OpenShell.
+func InOpenShell() bool {
+	_, err := os.Stat(OpenShellDir)
+	return err == nil
+}
+
+// HidesMemory decides whether the agent makes itself non-dumpable, and
+// whether it is inside OpenShell, where it does not by default: the
+// supervisor there cannot inspect such a process and refuses its sockets.
+// STUDIO_AGENT_HIDE_MEMORY (0 or 1) wins over the settings file's
+// hide_memory, which wins over the default. A file that cannot be read or
+// parsed counts as absent here; Load reports it.
+func HidesMemory() (hide, openshell bool) {
+	openshell = InOpenShell()
+	switch os.Getenv("STUDIO_AGENT_HIDE_MEMORY") {
+	case "0":
+		return false, openshell
+	case "1":
+		return true, openshell
+	}
+	var c struct {
+		HideMemory *bool `json:"hide_memory"`
+	}
+	if data, err := os.ReadFile(Path()); err == nil && json.Unmarshal(data, &c) == nil && c.HideMemory != nil {
+		return *c.HideMemory, openshell
+	}
+	return !openshell, openshell
 }
 
 // DefaultMaxParallel is how many bash calls of one reply run at once when

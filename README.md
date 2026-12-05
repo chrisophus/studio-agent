@@ -130,14 +130,23 @@ What helper calls cost is added to the session's meter.
 **The commands the model runs never see a key.** Every variable named by a
 `key_env` (each tier's and the decision model's) is removed from the
 environment of bash commands. On Linux the agent also makes itself
-non-dumpable, so a command cannot read the keys from `/proc/<pid>/environ`.
+non-dumpable, so a command cannot read the keys from `/proc/<pid>/environ`
+(or attach a debugger to the agent). This is the `"hide_memory"` setting
+(`STUDIO_AGENT_HIDE_MEMORY=0|1` overrides it), on by default. Inside OpenShell
+(the directory `/.openshell` exists) the agent turns it off and says so once on
+stderr: OpenShell's supervisor has to inspect a process to decide what it may
+do, and refuses a non-dumpable one its sockets and connections. There the
+protection is the sandbox's, so keep the model key out of the agent's
+environment altogether (an OpenShell provider or a relay token).
 The helpers still work: while a prompt runs, the session listens on a unix
 socket, `helpers.sock` in the session directory (or in a private temporary
 directory when that path is too long for a socket), and gives commands its
 path in `STUDIO_AGENT_SOCKET`. `ask`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
 the cost in the ledger, and hands back the output. A sub-agent runs inside
-the agent's process, so its commands get no keys either. Run outside a
+the agent's process, so its commands get no keys either. If the socket cannot be bound the prompt still runs,
+without helpers: `ask`, `sub` and `decide` answer with a one-line error saying
+so and why, and the event log records `helpers_unavailable`. Run outside a
 session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
 

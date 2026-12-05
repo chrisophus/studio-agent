@@ -202,3 +202,23 @@ func TestMainAutoLoads(t *testing.T) {
 		t.Errorf("main = %q", c.Main)
 	}
 }
+
+func TestOpenShellTurnsHidingMemoryOff(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "")
+	old := OpenShellDir
+	defer func() { OpenShellDir = old }()
+
+	OpenShellDir = filepath.Join(t.TempDir(), "none")
+	if hide, in := HidesMemory(); !hide || in {
+		t.Errorf("outside OpenShell: hide=%v in=%v", hide, in)
+	}
+	OpenShellDir = t.TempDir()
+	if hide, in := HidesMemory(); hide || !in {
+		t.Errorf("inside OpenShell: hide=%v in=%v", hide, in)
+	}
+	t.Setenv("STUDIO_AGENT_HIDE_MEMORY", "1")
+	if hide, _ := HidesMemory(); !hide {
+		t.Error("the variable should turn hiding back on inside OpenShell")
+	}
+}

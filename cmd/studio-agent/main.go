@@ -43,10 +43,10 @@ func main() {
 	var err error
 	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
 	case "acp":
-		guardKeys()
+		protectMemory()
 		err = cmdACP(ctx)
 	case "run":
-		guardKeys()
+		protectMemory()
 		err = cmdRun(ctx, args)
 	case "ask":
 		err = cmdAsk(ctx, args)
@@ -268,11 +268,26 @@ func printer(asJSON, quiet bool) agent.Events {
 	}
 }
 
+// protectMemory hides the process's memory unless the settings or the
+// environment say not to; inside OpenShell it is off by default, and says so.
+func protectMemory() {
+	hide, openshell := config.HidesMemory()
+	if !hide && openshell && os.Getenv("STUDIO_AGENT_HIDE_MEMORY") == "" {
+		fmt.Fprintln(os.Stderr, "studio-agent: running inside OpenShell: not hiding this process's memory; keep the model key out of this sandbox (an OpenShell provider or a relay token)")
+	}
+	if hide {
+		guardKeys()
+	}
+}
+
 // helper runs a helper command. Started by the agent's bash, it has no model
 // keys, so it asks the running agent to make the call; run anywhere else it
 // calls the model itself.
 func helper(ctx context.Context, req agent.HelperRequest) error {
 	var res agent.HelperResult
+	if why := os.Getenv(agent.UnavailableEnv); why != "" {
+		return fmt.Errorf("helper commands are unavailable in this session: %s", why)
+	}
 	if sock := os.Getenv(agent.SocketEnv); sock != "" {
 		var err error
 		if res, err = agent.CallHelper(ctx, sock, req); err != nil {

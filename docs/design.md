@@ -47,7 +47,9 @@ project's manifest adds. Model keys are swapped in by OpenShell's proxy, so
 the sandbox holds a placeholder. Even that placeholder stays with the agent:
 the commands the model runs get an environment without any configured key,
 and reach the other models only through the agent, over a unix socket in the
-session directory (see the README). The studio still makes the commit and the
+session directory (see the README). Inside OpenShell the agent does not make
+itself non-dumpable (the supervisor cannot inspect such a process and refuses
+its sockets); the sandbox's own isolation is the protection there. The studio still makes the commit and the
 push from outside, with a token the sandbox never sees, so the most a bad run
 can do is put up a bad pull request.
 

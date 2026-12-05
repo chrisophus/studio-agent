@@ -109,6 +109,8 @@ type Session struct {
 	written []byte
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
+	// noHelpers is why the socket could not be served, for this prompt.
+	noHelpers string
 	// eventErr is set once writing the event log has failed and been reported.
 	eventErr bool
 	// clk is the time limit of the prompt that is running.
@@ -491,7 +493,7 @@ func agentDir() string {
 // without any model key, with this binary first on PATH and the session's
 // directory and helper socket named.
 func (s *Session) env() []string {
-	keys := map[string]bool{SocketEnv: true, SessionEnv: true}
+	keys := map[string]bool{SocketEnv: true, SessionEnv: true, UnavailableEnv: true}
 	for _, k := range s.cfg.KeyEnvs() {
 		keys[k] = true
 	}
@@ -510,6 +512,9 @@ func (s *Session) env() []string {
 	env = append(env, SessionEnv+"="+s.Dir)
 	if s.socket != "" {
 		env = append(env, SocketEnv+"="+s.socket)
+	}
+	if s.noHelpers != "" {
+		env = append(env, UnavailableEnv+"="+strings.ReplaceAll(s.noHelpers, "\n", " "))
 	}
 	return env
 }
@@ -639,9 +644,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	}
 	stopHelpers, err := s.serveHelpers(ctx)
 	if err != nil {
-		return Result{}, err
+		// The prompt still runs; the helpers answer that they are unavailable.
+		s.noHelpers = err.Error()
+		s.event("helpers_unavailable", map[string]any{"error": s.noHelpers})
+		stopHelpers = func() {}
 	}
-	defer stopHelpers()
+	defer func() { stopHelpers(); s.noHelpers = "" }()
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
