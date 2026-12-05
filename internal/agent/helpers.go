@@ -118,6 +118,9 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	if cwd == "" {
 		cwd = "."
 	}
+	if err := checkSubCwd(dir, cwd); err != nil {
+		return HelperResult{}, err
+	}
 	s, err := New(cfg, Options{Cwd: cwd, Tier: tier, NoHelpers: true,
 		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."})
 	if err != nil {

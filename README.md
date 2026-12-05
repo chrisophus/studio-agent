@@ -610,9 +610,10 @@ In the box:
 - the system is read-only; the home directory is empty (a scratch directory
   that goes with the command) except what is bound back;
 - writable: the session's working directory, the git common directory when the
-  working directory is a git worktree, the agent's own state directory
-  (`STUDIO_AGENT_HOME`), the directory of the helper socket, and each
-  `--sandbox-rw <dir>`; `--sandbox-ro <dir>` adds read-only directories (a file
+  working directory is a git worktree, the session's own directory in the state
+  directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
+  helper socket, and each `--sandbox-rw <dir>`; the git `config` and `hooks`
+  of the repository are read-only, since the agent runs git outside the box; `--sandbox-ro <dir>` adds read-only directories (a file
   works too) and wins over the rest;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that live under your home directory are bound read-only, found
@@ -635,8 +636,11 @@ printed).
 
 What it does not protect against: the network is open, so a command can send
 anything it can read to anywhere; anything writable (the working directory, the
-state directory with the session transcripts, the `--sandbox-rw` directories)
-can be changed or deleted; and what is read-only can still be read.
+session's directory, the `--sandbox-rw` directories) can be changed or deleted
+(a repository's other files under `.git`, and a `hooks` directory that does not
+exist yet, are not protected, and a `.gitattributes` or file in the work tree
+is read by git outside the box); a `sub` helper request from a command may only
+name a directory inside the working directory or a `--sandbox-rw` directory; and what is read-only can still be read.
 
 ## Building
 

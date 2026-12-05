@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -135,6 +136,39 @@ func checkSandboxCwd(cwd string) error {
 	return nil
 }
 
+// checkSubCwd refuses, in a sandbox, a sub-agent working directory that is not
+// inside the working directory of the session in parentDir (or a
+// --sandbox-rw directory). The request comes from a boxed command, and the
+// sub-agent runs outside the box with its working directory writable.
+func checkSubCwd(parentDir, cwd string) error {
+	sb := currentSandbox()
+	if sb == nil {
+		return nil
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return err
+	}
+	abs = evalOr(abs)
+	var parent string
+	if data, err := os.ReadFile(filepath.Join(parentDir, "meta.json")); err == nil {
+		var m Meta
+		if json.Unmarshal(data, &m) == nil {
+			parent = evalOr(m.Cwd)
+		}
+	}
+	allowed := sb.RW
+	if parent != "" {
+		allowed = append([]string{parent}, allowed...)
+	}
+	for _, d := range allowed {
+		if within(abs, d) {
+			return nil
+		}
+	}
+	return fmt.Errorf("--sandbox: a sub-agent may work only inside the session's working directory or a --sandbox-rw directory, not %s", abs)
+}
+
 // within reports whether path is dir or inside it.
 func within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
@@ -178,10 +212,20 @@ func (s *Session) sandboxPrefix() []string {
 	}
 	_ = os.MkdirAll(Home(), 0o700)
 	rw = append(rw, cwd)
-	if g := gitCommonDir(cwd); g != "" {
-		rw = append(rw, g)
+	common, gitDir := gitLinkedDirs(cwd)
+	if common != "" {
+		rw = append(rw, common, gitDir)
 	}
-	rw = append(rw, evalOr(Home()))
+	// A git directory that is a mount point of its own cannot be renamed away
+	// to swap in one with another config.
+	if fi, err := os.Stat(filepath.Join(cwd, ".git")); err == nil && fi.IsDir() {
+		rw = append(rw, filepath.Join(cwd, ".git"))
+	}
+	// The state directory is read-only except this session's own directory:
+	// another session's meta.json, or a new session, could name a directory
+	// that a later load binds writable.
+	ro = append(ro, evalOr(Home()))
+	rw = append(rw, evalOr(s.Dir))
 	if s.socket != "" {
 		rw = append(rw, filepath.Dir(s.socket))
 	}
@@ -192,6 +236,7 @@ func (s *Session) sandboxPrefix() []string {
 	if m := filepath.Join(evalOr(s.Dir), "meta.json"); fileExists(m) {
 		roFiles = append(roFiles, m)
 	}
+	roFiles = append(roFiles, gitConfigPaths(cwd, common, gitDir)...)
 	for _, d := range ro {
 		args = append(args, "--ro-bind", d, d)
 	}
@@ -225,17 +270,23 @@ func evalOr(p string) string {
 // points back at dir: it must hold worktrees/<name>/gitdir naming dir's .git.
 // A directory a command points at without owning fails that.
 func gitCommonDir(dir string) string {
+	g, _ := gitLinkedDirs(dir)
+	return g
+}
+
+// gitLinkedDirs is gitCommonDir and the worktree's own git directory.
+func gitLinkedDirs(dir string) (common, gitDir string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-common-dir", "--absolute-git-dir")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) != 2 {
-		return ""
+		return "", ""
 	}
 	g, gitDir := lines[0], evalOr(lines[1])
 	if !filepath.IsAbs(g) {
@@ -243,13 +294,48 @@ func gitCommonDir(dir string) string {
 	}
 	g = evalOr(g)
 	if within(g, dir) || filepath.Dir(gitDir) != filepath.Join(g, "worktrees") {
-		return ""
+		return "", ""
 	}
 	back, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
 	if err != nil || evalOr(strings.TrimSpace(string(back))) != filepath.Join(dir, ".git") {
-		return ""
+		return "", ""
 	}
-	return g
+	return g, gitDir
+}
+
+// gitConfigPaths are the files and directories through which a command could
+// make git, which the agent runs outside the box (to show a diff, say), run
+// code: the config (core.fsmonitor, core.hooksPath, filters) and the hooks of
+// the working directory's repository and of its common directory. They are
+// bound read-only. Only those that exist are listed; a hooks directory that
+// does not exist yet cannot be protected.
+func gitConfigPaths(cwd, common, gitDir string) []string {
+	var out []string
+	dotGit := filepath.Join(cwd, ".git")
+	if fi, err := os.Stat(dotGit); err == nil {
+		if fi.IsDir() {
+			out = append(out, gitProtectedIn(dotGit)...)
+		} else {
+			// A linked worktree's .git file points at its git directory.
+			out = append(out, dotGit)
+		}
+	}
+	for _, d := range []string{common, gitDir} {
+		if d != "" {
+			out = append(out, gitProtectedIn(d)...)
+		}
+	}
+	return out
+}
+
+func gitProtectedIn(gitDir string) []string {
+	var out []string
+	for _, name := range []string{"config", "config.worktree", "hooks"} {
+		if _, err := os.Stat(filepath.Join(gitDir, name)); err == nil {
+			out = append(out, filepath.Join(gitDir, name))
+		}
+	}
+	return out
 }
 
 // sandboxTools are the commands whose directories under home are bound back,

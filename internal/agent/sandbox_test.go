@@ -232,3 +232,62 @@ func TestSandboxIgnoresForgedGitPointer(t *testing.T) {
 		t.Fatalf("forged pointer trusted: %s", g)
 	}
 }
+
+func TestSandboxStateDirReadOnlyExceptSession(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	s := sandboxSession(t, proj)
+	other := filepath.Join(Home(), "sessions", "other")
+	mustWrite(t, filepath.Join(other, "meta.json"), "{}")
+
+	if out, exit := runIn(t, s, "echo '{\"cwd\":\"/\"}' > "+filepath.Join(other, "meta.json")); exit == 0 {
+		t.Errorf("another session's meta.json written: %q", out)
+	}
+	if out, exit := runIn(t, s, "mkdir "+filepath.Join(Home(), "sessions", "new")); exit == 0 {
+		t.Errorf("a session directory was created: %q", out)
+	}
+	if out, exit := runIn(t, s, "echo x > "+filepath.Join(s.Dir, "note.txt")); exit != 0 {
+		t.Errorf("own session directory not writable: %q", out)
+	}
+}
+
+func TestSandboxGitConfigReadOnly(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	proj := filepath.Join(home, "proj")
+	if out, err := exec.Command("git", "init", "-q", proj).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	s := sandboxSession(t, proj)
+	if out, exit := runIn(t, s, "echo '[core]' >> .git/config"); exit == 0 {
+		t.Errorf(".git/config written: %q", out)
+	}
+	if out, exit := runIn(t, s, "echo x > .git/hooks/pre-commit"); exit == 0 {
+		t.Errorf("a hook was written: %q", out)
+	}
+	if out, exit := runIn(t, s, "mv .git .git.old"); exit == 0 {
+		t.Errorf(".git was moved: %q", out)
+	}
+	if out, exit := runIn(t, s, "git add a.txt && git status --short"); exit != 0 {
+		t.Errorf("git add failed: %q", out)
+	}
+}
+
+func TestSandboxSubCwdStaysInside(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "sub", "a.txt"), "x")
+	s := sandboxSession(t, proj)
+	if err := checkSubCwd(s.Dir, filepath.Join(proj, "sub")); err != nil {
+		t.Errorf("inside: %v", err)
+	}
+	for _, d := range []string{filepath.Join(home, ".ssh"), home, "/etc/foo", filepath.Join(proj, "..", "x")} {
+		if err := checkSubCwd(s.Dir, d); err == nil {
+			t.Errorf("%s accepted", d)
+		}
+	}
+}
