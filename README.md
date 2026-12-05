@@ -352,7 +352,7 @@ gate on (see "Using the agent outside a sandbox") it is `true`.
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
-(see below), `out/` (each command's full output) and, while a prompt runs,
+(see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and, while a prompt runs,
 `helpers.sock`. A fork starts with copies of the original's ledger and event
 log.
 
@@ -411,6 +411,20 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 The line the model reads after each command round is
 `[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`,
 where Y is the context limit (see "The context limit").
+
+After the model call that follows a transcript edit, one more line says what
+the edit did: `[harness] your transcript edit removed about N tokens;
+rewriting the prompt cache cost $…, which the smaller context pays back after
+about K more model calls. The conversation before the edit is in
+$STUDIO_AGENT_SESSION/edits/NNNN.json, and each command's full output stays in
+$STUDIO_AGENT_SESSION/out.` So the model can judge an edit by its real cost,
+and an edit loses nothing for good: the conversation as it was is saved in
+`edits/` before each one.
+
+With `--sandbox`, the system prompt lists only the tools that run inside the
+box (each is tried there once, when the session starts) and states the box's
+rules in one sentence: where commands may write, and that `/tmp` is private
+to each command.
 
 A driver may cut a turn at a time limit. It can tell the agent, so the model
 does not learn of the limit by being cut in the middle of a test run: a
@@ -558,7 +572,7 @@ and the session goes on without it.
 The model reaches them through the helper socket, like `ask`:
 
 - `studio-agent mcp list [server]`: each server's tools, one line of compact
-  JSON each (`name`, `description`, `inputSchema`). A long list is cut like any
+  JSON each (`name`, `description`, `inputSchema`, and `outputSchema` when the server gives one). A long list is cut like any
   long command output.
 - `studio-agent mcp call <server> <tool> '<json>'`: calls the tool with the JSON
   object as its arguments and prints the result. Text content is printed as

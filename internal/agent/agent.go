@@ -152,6 +152,9 @@ type Session struct {
 	// editNote tells the model, in the next status line, what its last
 	// transcript edit removed and what it cost.
 	editNote string
+	// editCopy is where the conversation before the last edit was saved,
+	// relative to the session directory ("" when it could not be).
+	editCopy string
 	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
 	// failed attempt is not repeated before the next reply.
 	compactTried int
@@ -793,6 +796,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			case err == nil:
 				s.editEvent("adopted", edit, reply)
 				s.editNote = editPayoff(edit, reply, s.client.Model().PriceOf())
+				if s.editNote != "" && s.editCopy != "" {
+					s.editNote = strings.TrimSuffix(s.editNote, ".\n") + ". The conversation before the edit is in $" + SessionEnv + "/" + s.editCopy + ", and each command's full output stays in $" + SessionEnv + "/out.\n"
+				}
 				s.watchEdit(editCommands)
 			case errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil:
 				s.editEvent("refused", edit, nil)
@@ -902,6 +908,8 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// Keep the unedited conversation in case the API refuses this one.
 			fallback = append(append([]json.RawMessage(nil), s.messages...),
 				s.client.ToolResults(reply.Calls, outputs, "")...)
+			// Keep it on disk too, so the model can look up what it removed.
+			s.editCopy = s.saveBeforeEdit(fallback)
 			withReply := append(edited, reply.Message)
 			// Reasoning written after the first changed message was tied to
 			// the old history and would be refused.
