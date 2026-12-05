@@ -796,8 +796,8 @@ In the box:
   empty read-only tmpfs (and is not searched further). So a key file you own
   with mode 600 or 640, such as `/etc/redline/env`, reads as empty. The two
   directories are walked once, when the box is first built, and the list is kept
-  for the life of the process: a file whose mode changes later is not
-  re-judged. Links are not followed. `--sandbox-ro <path>` binds a masked path
+  for the life of the process: a file created, or whose mode changes, later is
+  not re-judged (a directory that could not be listed is tried again). Links are not followed. `--sandbox-ro <path>` binds a masked path
   back. `/etc/resolv.conf` and the file it links to (often under `/run`) are
   bound, so names resolve; certificates under `/etc/ssl` work;
 - writable: the session's working directory, the git common directory when the
@@ -809,7 +809,10 @@ In the box:
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that are not in a mounted system directory (under your home
   directory, `/srv`, `/var`, ...) are bound read-only, found from `PATH` with
-  links resolved, so the usual toolchains work; caches such as Go's build cache
+  links resolved (relative `PATH` entries are ignored), so the usual toolchains
+  work. These binds are whole directories and get no permission masks, so an
+  owner-only file next to a tool (a toolchain root such as `/srv/app`) is
+  readable; keep tools in directories that hold nothing else. Caches such as Go's build cache
   start empty on each command;
 - `/tmp` is private, the network is on, commands have their own PID namespace
   and die with the agent;

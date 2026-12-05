@@ -220,7 +220,9 @@ func permissionMasks(root string) *maskSet {
 	}
 	ms := &maskSet{}
 	if !walkMasks(root, "", ms) {
+		// Not cached: a root that could not be listed is tried again.
 		ms.unreadable = true
+		return ms
 	}
 	maskCache[root] = ms
 	return ms
@@ -532,7 +534,7 @@ func toolDirs(home, path string) []string {
 	}
 	for _, name := range names {
 		for _, dir := range filepath.SplitList(path) {
-			if dir == "" {
+			if !filepath.IsAbs(dir) { // bwrap needs absolute paths
 				continue
 			}
 			p := filepath.Join(dir, name)

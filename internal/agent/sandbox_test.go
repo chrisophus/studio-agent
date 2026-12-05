@@ -408,6 +408,10 @@ func TestSandboxToolDirOutsideHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
+	root, err = filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	root = evalOr(root)
 	bin := filepath.Join(root, "tools", "x", "bin")
 	mustWrite(t, filepath.Join(bin, "go"), "#!/bin/sh\n")
@@ -422,6 +426,28 @@ func TestSandboxToolDirOutsideHome(t *testing.T) {
 	if d := toolDirs(root, "/usr/bin:/bin"); len(d) != 0 {
 		t.Errorf("system directories bound again: %v", d)
 	}
+	// A relative PATH entry is ignored: bwrap needs absolute paths.
+	rel, err := filepath.Rel(mustGetwd(t), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range toolDirs(filepath.Join(root, "home"), rel) {
+		if !filepath.IsAbs(d) {
+			t.Errorf("relative directory %q bound", d)
+		}
+	}
+	if d := toolDirs(filepath.Join(root, "home"), rel); slices.Contains(d, bin) {
+		t.Errorf("relative PATH entry accepted: %v", d)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }
 
 func TestSandboxBuildGitAndTLS(t *testing.T) {
