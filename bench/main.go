@@ -364,6 +364,10 @@ func prepareSettings(files []string, out, fakeURL string) ([]Settings, error) {
 				cfg.Tiers[name] = m
 			}
 			cfg.Decision = nil
+			if cfg.DefaultTier == config.Auto {
+				// auto needs a decision model, which fake mode drops.
+				cfg.DefaultTier = ""
+			}
 			s.Config = filepath.Join(out, "settings", s.Label+".json")
 			if err := os.MkdirAll(filepath.Dir(s.Config), 0o755); err != nil {
 				return nil, err
