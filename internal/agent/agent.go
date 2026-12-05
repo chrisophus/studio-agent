@@ -147,6 +147,14 @@ type Session struct {
 	// status line carries.
 	warned  bool
 	warning string
+	// lastUsage is the last model call's tokens, for the status line.
+	lastUsage llm.Usage
+	// editNote tells the model, in the next status line, what its last
+	// transcript edit removed and what it cost.
+	editNote string
+	// editCopy is where the conversation before the last edit was saved,
+	// relative to the session directory ("" when it could not be).
+	editCopy string
 	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
 	// failed attempt is not repeated before the next reply.
 	compactTried int
@@ -525,8 +533,9 @@ const footerMark = "[harness] turn "
 
 func (s *Session) footer() string {
 	u := s.Meta.Usage
-	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
-		s.Meta.Turn, s.Meta.Context, s.contextLimit(), u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+	l := s.lastUsage
+	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | last call cached %d, written %d | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
+		s.Meta.Turn, s.Meta.Context, s.contextLimit(), l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.Cost(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()))
 }
 
@@ -786,6 +795,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			switch {
 			case err == nil:
 				s.editEvent("adopted", edit, reply)
+				s.editNote = editPayoff(edit, reply, s.client.Model().PriceOf())
+				if s.editNote != "" && s.editCopy != "" {
+					s.editNote = strings.TrimSuffix(s.editNote, ".\n") + ". The conversation before the edit is in $" + SessionEnv + "/" + s.editCopy + ", and each command's full output stays in $" + SessionEnv + "/out.\n"
+				}
 				s.watchEdit(editCommands)
 			case errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil:
 				s.editEvent("refused", edit, nil)
@@ -825,6 +838,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.Meta.Turn++
 		promptTurns++
 		s.Meta.Usage.Add(reply.Usage)
+		s.lastUsage = reply.Usage
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
 		s.watchContext()
@@ -894,6 +908,8 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// Keep the unedited conversation in case the API refuses this one.
 			fallback = append(append([]json.RawMessage(nil), s.messages...),
 				s.client.ToolResults(reply.Calls, outputs, "")...)
+			// Keep it on disk too, so the model can look up what it removed.
+			s.editCopy = s.saveBeforeEdit(fallback)
 			withReply := append(edited, reply.Message)
 			// Reasoning written after the first changed message was tied to
 			// the old history and would be refused.
@@ -903,6 +919,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			note += n
 		}
 		note += s.takeWarning()
+		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()
 		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
 		if edited != nil {
