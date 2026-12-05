@@ -409,7 +409,7 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 ### The status line
 
 The line the model reads after each command round is
-`[harness] turn N | context X of Y tokens | total in … out … | $… | X min elapsed`,
+`[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`,
 where Y is the context limit (see "The context limit").
 
 A driver may cut a turn at a time limit. It can tell the agent, so the model
