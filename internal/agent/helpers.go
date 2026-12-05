@@ -34,7 +34,7 @@ const SessionEnv = "STUDIO_AGENT_SESSION"
 
 // HelperRequest is one helper command, as a helper sends it to the agent.
 type HelperRequest struct {
-	// Kind is "ask", "sub" or "decide".
+	// Kind is "ask", "sub", "decide" or "search".
 	Kind string `json:"kind"`
 	Tier string `json:"tier,omitempty"`
 	// Why is the reason for running a sub-agent on the strong tier, which
@@ -42,11 +42,13 @@ type HelperRequest struct {
 	Why string `json:"why,omitempty"`
 	// System is ask's system prompt.
 	System string `json:"system,omitempty"`
-	// Text is ask's prompt, sub's task, or the text decide judges.
+	// Text is ask's prompt, search's query, sub's task, or the text decide judges.
 	Text string `json:"text"`
 	// Cwd is where a sub-agent works.
 	Cwd       string   `json:"cwd,omitempty"`
 	Questions []string `json:"questions,omitempty"`
+	// N is how many results search lists.
+	N int `json:"n,omitempty"`
 }
 
 // HelperResult is what the helper prints and whether it failed.
@@ -64,6 +66,8 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	switch req.Kind {
 	case "ask":
 		res, err = helperAsk(ctx, cfg, dir, req)
+	case "search":
+		res, err = helperSearch(ctx, cfg, dir, req)
 	case "sub":
 		res, err = helperSub(ctx, cfg, dir, req)
 	case "decide":
@@ -91,6 +95,53 @@ func helperAsk(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		return HelperResult{}, err
 	}
 	charge(dir, "ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()), nil, map[string]any{"tier": tier})
+	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
+	if reply.Stop != llm.StopEnd {
+		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
+	}
+	return res, nil
+}
+
+// searchTiers are the tiers search tries, in order.
+var searchTiers = []string{config.Cheap, config.Medium, config.Strong}
+
+// SearchTier is the first of the cheap, medium and strong tiers that can run
+// a web search, or "" when none can.
+func SearchTier(cfg *config.Config) string {
+	for _, t := range searchTiers {
+		if m, ok := cfg.Tiers[t]; ok && m.CanSearch() {
+			return t
+		}
+	}
+	return ""
+}
+
+const searchSystem = "You answer by searching the web. Reply with only a short list of the most relevant results, one per item: the page title, its URL, and a sentence or two on what the page says about the query. No other text."
+
+// maxSearchUses is how many searches one `search` may run.
+const maxSearchUses = 3
+
+func helperSearch(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
+	tier := SearchTier(cfg)
+	if tier == "" {
+		return HelperResult{}, fmt.Errorf("search needs an Anthropic tier: none of the cheap, medium or strong tiers has \"api\": \"anthropic\"")
+	}
+	client, err := cfg.Client(tier)
+	if err != nil {
+		return HelperResult{}, err
+	}
+	n := req.N
+	if n <= 0 {
+		n = 5
+	}
+	query := fmt.Sprintf("Search the web for: %s\n\nList at most %d results.", strings.TrimSpace(req.Text), n)
+	reply, err := client.(llm.Searcher).Search(ctx, searchSystem, query, maxSearchUses)
+	if err != nil {
+		return HelperResult{}, err
+	}
+	m := client.Model()
+	cost := reply.Usage.Cost(m.PriceOf()) + float64(reply.Searches)*llm.SearchFee
+	charge(dir, "search", m.Model, reply.Usage, cost, nil, map[string]any{"tier": tier, "searches": reply.Searches})
 	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
 	if reply.Stop != llm.StopEnd {
 		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)

@@ -244,6 +244,8 @@ type Reply struct {
 	Usage   Usage
 	// Detail explains a refusal or an unusual stop.
 	Detail string
+	// Searches is how many web searches the API ran for the reply.
+	Searches int
 }
 
 // Context is how many tokens the conversation held after this reply.
@@ -296,6 +298,21 @@ type Client interface {
 	// Parts, so the conversation can be shown again.
 	History(messages []json.RawMessage) []Part
 }
+
+// WebSearchTool is the type of Anthropic's web search server tool.
+const WebSearchTool = "web_search_20260209"
+
+// SearchFee is what one web search costs, in dollars ($10 per 1000).
+const SearchFee = 0.01
+
+// Searcher is a Client that can answer with the web search server tool.
+type Searcher interface {
+	Search(ctx context.Context, system, query string, maxUses int) (*Reply, error)
+}
+
+// CanSearch says whether a model's API has the web search server tool: only
+// Anthropic's does.
+func (m Model) CanSearch() bool { return m.API == "" || m.API == "anthropic" }
 
 // APIError is a non-2xx answer from a model API.
 type APIError struct {

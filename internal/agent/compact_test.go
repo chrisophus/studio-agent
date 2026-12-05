@@ -267,6 +267,49 @@ func TestCompactionCheapTierWritesNoteWhenMainFails(t *testing.T) {
 	}
 }
 
+// A compaction must end below the warning level when it can. With large kept
+// turns the note alone leaves the estimate between the warning and compaction
+// levels; the kept results are cut too, so the next request does not compact
+// again.
+func TestCompactionEndsBelowWarningLevel(t *testing.T) {
+	big := "head -c 20000 /dev/zero | tr '\\0' x"
+	var script []fakellm.Step
+	for i := 0; i < 7; i++ {
+		script = append(script, fakellm.Step{Commands: []string{big}, Usage: ctxUsage(100)})
+	}
+	script = append(script,
+		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(900)}, // 90%: compact
+		fakellm.Step{Text: "Asked: go. Done: ran steps."},           // the note
+		fakellm.Step{Commands: []string{big}, Usage: ctxUsage(500)}, // below the warning level
+		fakellm.Step{Text: "done", Usage: ctxUsage(500)})
+	f := fakellm.New(t, script...)
+	s := limitSession(t, f, fakellm.New(t))
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 11 {
+		t.Fatalf("%d requests, want 11 (eight steps, one note, two more)", n)
+	}
+	if !strings.Contains(strings.Join(f.Messages(9), ""), "were cut by the framework") {
+		t.Errorf("the kept turns' results were not shortened")
+	}
+	toolPairsWhole(t, f.Messages(9))
+	events, _ := ReadEvents(s.Dir)
+	n := 0
+	for _, e := range events {
+		if e.Type != "compact" {
+			continue
+		}
+		n++
+		if e.Fallback || e.BytesSaved == 0 || e.ContextAfter >= 600 {
+			t.Errorf("compact event = %+v: want a note, bytes saved and an estimate below 60%%", e)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d compactions, want 1", n)
+	}
+}
+
 func TestCompactCut(t *testing.T) {
 	user := `{"role":"user","content":"x"}`
 	asst := `{"role":"assistant","content":"y"}`

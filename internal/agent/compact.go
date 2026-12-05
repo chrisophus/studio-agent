@@ -119,13 +119,16 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		f["messages_removed"], f["summary_bytes"], f["summary_by"] = cut, len(summary), by
 		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%): the %d earlier messages were replaced by notes of %d bytes (written by the %s model), and the last %d turns kept.\n",
 			before, limit, pct, cut, len(summary), by, compactKeepTurns)
-		// The kept turns may be large themselves. If the estimate is still at
-		// the compaction level, cut their command results too, so the next
-		// reply does not summarize the summary again.
+		// The kept turns may be large themselves. A compaction must end below
+		// the warning level when it can: ending between the warning and
+		// compaction levels would compact again before every request, each
+		// time breaking the prompt cache. So if the estimate is at the
+		// warning level or above, cut the kept turns' command results too,
+		// oldest first, until it is below.
 		perByte := float64(before) / float64(max(bytesBefore, 1))
 		cur := float64(totalBytes(messages)) * perByte
-		if cur >= s.cfg.CompactFraction()*float64(limit) {
-			keep := s.cfg.WarnFraction() * float64(limit)
+		keep := s.cfg.WarnFraction() * float64(limit)
+		if cur >= keep {
 			short, first, saved := llm.ShortenResults(messages, compactKeepBytes, func(saved int) bool {
 				return cur-float64(saved)*perByte < keep
 			})
