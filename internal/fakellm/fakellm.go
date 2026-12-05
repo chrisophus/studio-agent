@@ -26,7 +26,11 @@ type Step struct {
 }
 
 // Usage is the tokens a scripted reply reports.
-type Usage struct{ In, CacheRead, CacheWrite, Out int }
+type Usage struct {
+	In, CacheRead, CacheWrite, Out int
+	// Searches is the web searches the reply reports having run.
+	Searches int
+}
 
 // Model is an Anthropic Messages API that replies from a script and
 // records every request it was sent.
@@ -134,7 +138,8 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	if len(st.Commands) > 0 {
 		stop = "tool_use"
 	}
-	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": u.Out}})
+	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": u.Out,
+		"server_tool_use": map[string]any{"web_search_requests": u.Searches}}})
 	ev(map[string]any{"type": "message_stop"})
 }
 
@@ -149,6 +154,13 @@ func (f *Model) Messages(i int) []string {
 		out[j] = string(m)
 	}
 	return out
+}
+
+// Tools returns the tools field of request i, as JSON ("" when it had none).
+func (f *Model) Tools(i int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return string(f.requests[i]["tools"])
 }
 
 // URL is the fake API's base address.

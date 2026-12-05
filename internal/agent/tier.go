@@ -74,7 +74,7 @@ func (s *Session) setTier(tier string, setup Setup) error {
 	s.client = client
 	s.Meta.Tier = tier
 	s.Meta.System = systemPrompt(s.Meta.Mode, transcriptRef, client.ImagePart(), selfName(), tiers,
-		s.cfg.Decision != nil && !setup.NoHelpers, setup.Project, s.cfg.Instructions, setup.Instructions)
+		s.cfg.Decision != nil && !setup.NoHelpers, !setup.NoHelpers && SearchTier(s.cfg) != "", setup.Project, s.cfg.Instructions, setup.Instructions)
 	return nil
 }
 

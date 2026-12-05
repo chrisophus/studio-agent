@@ -132,6 +132,21 @@ func anthropicEndpoint(base string) string {
 }
 
 func (c *anthropicClient) Send(ctx context.Context, system string, messages []json.RawMessage, withBash bool, ev Events) (*Reply, error) {
+	var tools []any
+	if withBash {
+		tools = []any{map[string]any{"name": BashName, "description": BashDesc, "input_schema": BashSchema}}
+	}
+	return c.send(ctx, system, messages, tools, ev)
+}
+
+// Search asks the model to answer query with Anthropic's web search server
+// tool, which the API runs itself, at most maxUses times.
+func (c *anthropicClient) Search(ctx context.Context, system, query string, maxUses int) (*Reply, error) {
+	tools := []any{map[string]any{"type": WebSearchTool, "name": "web_search", "max_uses": maxUses}}
+	return c.send(ctx, system, []json.RawMessage{c.UserMessage(query, nil)}, tools, Events{})
+}
+
+func (c *anthropicClient) send(ctx context.Context, system string, messages []json.RawMessage, tools []any, ev Events) (*Reply, error) {
 	maxTokens := c.m.MaxTokens
 	if maxTokens == 0 {
 		maxTokens = 64000
@@ -149,8 +164,8 @@ func (c *anthropicClient) Send(ctx context.Context, system string, messages []js
 	if system != "" {
 		body["system"] = []any{map[string]any{"type": "text", "text": system, "cache_control": mark}}
 	}
-	if withBash {
-		body["tools"] = []any{map[string]any{"name": BashName, "description": BashDesc, "input_schema": BashSchema}}
+	if len(tools) > 0 {
+		body["tools"] = tools
 	}
 	if c.m.Thinking != "off" {
 		body["thinking"] = map[string]any{"type": "adaptive"}
@@ -199,6 +214,9 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 			Out   *int64 `json:"output_tokens"`
 			Read  *int64 `json:"cache_read_input_tokens"`
 			Write *int64 `json:"cache_creation_input_tokens"`
+			Tools *struct {
+				Searches int `json:"web_search_requests"`
+			} `json:"server_tool_use"`
 		}
 		if json.Unmarshal(raw, &u) != nil {
 			return
@@ -214,6 +232,9 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 		}
 		if u.Write != nil {
 			reply.Usage.CacheWrite = *u.Write
+		}
+		if u.Tools != nil {
+			reply.Searches = u.Tools.Searches
 		}
 	}
 	rd := bufio.NewReaderSize(body, 1<<16)
@@ -323,6 +344,11 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 			reply.Text += s
 			if s == "" {
 				continue // the API refuses empty text blocks when replayed
+			}
+		case "server_tool_use":
+			// The API ran this call itself; keep its input as sent.
+			if p := partial[i]; p != nil && json.Valid([]byte(p.String())) {
+				b["input"] = json.RawMessage(p.String())
 			}
 		case "tool_use":
 			raw := "{}"
