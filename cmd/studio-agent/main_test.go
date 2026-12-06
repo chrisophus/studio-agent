@@ -163,6 +163,14 @@ func TestSandboxFlagsNeedSandbox(t *testing.T) {
 	if err := enable(); err == nil || !strings.Contains(err.Error(), "need --sandbox") {
 		t.Fatalf("err = %v", err)
 	}
+	fs = flag.NewFlagSet("t", flag.ContinueOnError)
+	enable = sandboxFlags(fs)
+	if err := fs.Parse([]string{"--sandbox-hide", "/etc"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enable(); err == nil || !strings.Contains(err.Error(), "need --sandbox") {
+		t.Fatalf("hide: err = %v", err)
+	}
 	// Without any flag nothing is enabled and nothing fails.
 	fs = flag.NewFlagSet("t", flag.ContinueOnError)
 	enable = sandboxFlags(fs)

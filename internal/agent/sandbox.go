@@ -23,6 +23,10 @@ type Sandbox struct {
 	RW []string
 	// RO are directories bound read-only on top of everything else.
 	RO []string
+	// Hide are paths a command cannot read: a directory shows as an empty
+	// one, a file as an empty read-only file. They are bound last, over
+	// everything else.
+	Hide []string
 }
 
 var (
@@ -69,6 +73,37 @@ func EnableSandbox(sb Sandbox) error {
 		}
 		clean.RO = append(clean.RO, abs)
 	}
+	for _, d := range sb.Hide {
+		abs, err := existingPath(d, "--sandbox-hide")
+		if err != nil {
+			return err
+		}
+		// The session files and the helper socket (in the state directory,
+		// or a temporary one) are bound before the hides; a hide holding
+		// them would empty them and break the helper commands.
+		for _, need := range []string{Home(), os.TempDir()} {
+			if within(evalOr(need), abs) {
+				return fmt.Errorf("--sandbox-hide %s: it is or holds %s, which the sandbox needs for the session", d, need)
+			}
+		}
+		clean.Hide = append(clean.Hide, abs)
+	}
+	// A hide inside another is already empty, and binding it would need a
+	// mount point on a read-only tmpfs, which fails; drop it (and repeats).
+	var top []string
+	for i, h := range clean.Hide {
+		nested := false
+		for j, o := range clean.Hide {
+			if i != j && within(h, o) && (h != o || j < i) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			top = append(top, h)
+		}
+	}
+	clean.Hide = top
 	sandboxMu.Lock()
 	sandbox = &clean
 	sandboxMu.Unlock()
@@ -111,7 +146,8 @@ var topLevel = []string{"bin", "boot", "dev", "etc", "home", "lib", "lib32", "li
 // writable too widely: /, the home directory or any directory above it, or a
 // top-level system directory.
 func checkSandboxCwd(cwd string) error {
-	if currentSandbox() == nil {
+	sb := currentSandbox()
+	if sb == nil {
 		return nil
 	}
 	dir := cwd
@@ -124,6 +160,11 @@ func checkSandboxCwd(cwd string) error {
 	}
 	if slices.Contains(topLevel, strings.TrimPrefix(dir, "/")) {
 		return fmt.Errorf("--sandbox: refusing to work in %s, a system directory: the working directory is writable in the sandbox", dir)
+	}
+	for _, h := range sb.Hide {
+		if within(dir, h) {
+			return fmt.Errorf("--sandbox: refusing to work in %s: it is inside %s, which --sandbox-hide hides", dir, h)
+		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		if real, err := filepath.EvalSymlinks(home); err == nil {
@@ -419,10 +460,35 @@ func (s *Session) sandboxPrefix() []string {
 	for _, d := range append(roFiles, sb.RO...) {
 		args = append(args, "--ro-bind", d, d)
 	}
+	// Last, so nothing above can uncover a hidden path.
+	for _, h := range sb.Hide {
+		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {
+			// Not /dev/null: a device cannot be opened on the nodev tmpfs
+			// that home and /tmp are in the box.
+			args = append(args, "--ro-bind", emptyFile(), h)
+		} else {
+			args = append(args, "--tmpfs", h, "--remount-ro", h)
+		}
+	}
 	// The directory as the box sees it: the symlink-resolved one, since home
 	// is an empty tmpfs where the unresolved path may not exist.
 	args = append(args, "--chdir", cwd)
 	return append([]string{"bwrap"}, append(args, "--")...)
+}
+
+// emptyFile is an empty file in the state directory, which a hidden file is
+// replaced by. When it cannot be made it is /dev/null, which hides a file
+// outside the box's tmpfs directories all the same.
+func emptyFile() string {
+	_ = os.MkdirAll(Home(), 0o700)
+	p := filepath.Join(Home(), "empty")
+	if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+		return evalOr(p)
+	}
+	if err := os.WriteFile(p, nil, 0o444); err != nil {
+		return "/dev/null"
+	}
+	return evalOr(p)
 }
 
 func fileExists(p string) bool {

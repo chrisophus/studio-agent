@@ -187,6 +187,85 @@ func TestSandboxRWAndRO(t *testing.T) {
 	}
 }
 
+func TestSandboxHide(t *testing.T) {
+	home := evalOr(t.TempDir())
+	secretFile := filepath.Join(home, "keys", "env")
+	secretDir := filepath.Join(home, "vault")
+	mustWrite(t, secretFile, "TOKEN=abc")
+	mustWrite(t, filepath.Join(secretDir, "k.txt"), "TOKEN=def")
+	sandboxed(t, Sandbox{})
+	// Hide last, though the same directory is also --sandbox-ro and --sandbox-rw.
+	if err := EnableSandbox(Sandbox{
+		RW:   []string{secretDir},
+		RO:   []string{filepath.Dir(secretFile)},
+		Hide: []string{secretFile, secretDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proj := t.TempDir()
+	s := sandboxSession(t, proj)
+
+	out, exit := runIn(t, s, "cat "+secretFile)
+	if exit != 0 || strings.Contains(out, "TOKEN") || strings.Contains(out, "denied") {
+		t.Errorf("hidden file: exit %d, output %q", exit, out)
+	}
+	if out, exit := runIn(t, s, "echo x > "+secretFile); exit == 0 {
+		t.Errorf("hidden file written: %q", out)
+	}
+	out, exit = runIn(t, s, "ls -A "+secretDir+" | wc -l")
+	if exit != 0 || !strings.HasPrefix(strings.TrimSpace(out), "0") {
+		t.Errorf("hidden directory is not empty: exit %d, output %q", exit, out)
+	}
+	if out, _ := runIn(t, s, "cat "+secretDir+"/k.txt"); strings.Contains(out, "TOKEN") {
+		t.Errorf("hidden directory file read: %q", out)
+	}
+	// The real files are untouched.
+	if b, _ := os.ReadFile(secretFile); string(b) != "TOKEN=abc" {
+		t.Errorf("file changed: %q", b)
+	}
+
+	// A hide that holds the working directory is refused, as is a missing one.
+	if _, err := New(s.cfg, Options{Cwd: filepath.Join(secretDir, "sub")}); err == nil || !strings.Contains(err.Error(), "--sandbox-hide") {
+		t.Errorf("cwd inside a hidden directory: err = %v", err)
+	}
+	if err := EnableSandbox(Sandbox{Hide: []string{filepath.Join(home, "missing")}}); err == nil {
+		t.Error("a missing --sandbox-hide path was accepted")
+	}
+}
+
+func TestSandboxHideNested(t *testing.T) {
+	home := evalOr(t.TempDir())
+	outer := filepath.Join(home, "etc")
+	inner := filepath.Join(outer, "redline", "env")
+	mustWrite(t, inner, "TOKEN=abc")
+	sandboxed(t, Sandbox{})
+	// The inner one first and the outer one again: only the outer is bound.
+	if err := EnableSandbox(Sandbox{Hide: []string{inner, outer, outer}}); err != nil {
+		t.Fatal(err)
+	}
+	sandboxMu.Lock()
+	hide := sandbox.Hide
+	sandboxMu.Unlock()
+	if len(hide) != 1 || hide[0] != outer {
+		t.Fatalf("Hide = %v, want only %s", hide, outer)
+	}
+	s := sandboxSession(t, t.TempDir())
+	out, exit := runIn(t, s, "ls -A "+outer+" | wc -l")
+	if exit != 0 || !strings.HasPrefix(strings.TrimSpace(out), "0") {
+		t.Errorf("hidden directory: exit %d, output %q", exit, out)
+	}
+}
+
+func TestSandboxHideSessionState(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	for _, h := range []string{Home(), filepath.Dir(Home()), os.TempDir()} {
+		err := EnableSandbox(Sandbox{Hide: []string{h}})
+		if err == nil || !strings.Contains(err.Error(), "--sandbox-hide") {
+			t.Errorf("hide %s: err = %v, want a refusal", h, err)
+		}
+	}
+}
+
 func TestSandboxRefusals(t *testing.T) {
 	home := sandboxed(t, Sandbox{})
 	cfg := &config.Config{Main: "strong", Tiers: map[string]llm.Model{
