@@ -297,12 +297,17 @@ func TestSandboxSubCwdStaysInside(t *testing.T) {
 // where the commands run, and say how the box behaves.
 func TestSandboxPromptListsOnlyToolsThatRunInTheBox(t *testing.T) {
 	sandboxed(t, Sandbox{})
+	// Made-up names: a real gh or redline elsewhere on the host's PATH may
+	// well run in the box.
+	old := knownTools
+	t.Cleanup(func() { knownTools = old })
+	knownTools = []struct{ name, what string }{{"sa-outside", "x"}, {"sa-inside", "y"}}
 	cwd := evalOr(t.TempDir())
 	outside := evalOr(t.TempDir()) // under /tmp, which is private in the box
 	script := "#!/bin/sh\necho 1.0\n"
-	mustWrite(t, filepath.Join(outside, "gh"), script)
-	mustWrite(t, filepath.Join(cwd, "bin", "redline"), script)
-	for _, p := range []string{filepath.Join(outside, "gh"), filepath.Join(cwd, "bin", "redline")} {
+	mustWrite(t, filepath.Join(outside, "sa-outside"), script)
+	mustWrite(t, filepath.Join(cwd, "bin", "sa-inside"), script)
+	for _, p := range []string{filepath.Join(outside, "sa-outside"), filepath.Join(cwd, "bin", "sa-inside")} {
 		if err := os.Chmod(p, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -310,18 +315,18 @@ func TestSandboxPromptListsOnlyToolsThatRunInTheBox(t *testing.T) {
 	t.Setenv("PATH", outside+string(os.PathListSeparator)+filepath.Join(cwd, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TEST_KEY", "k")
 	s := sandboxSession(t, cwd)
-	if strings.Contains(s.Meta.System, "\n- gh: ") {
-		t.Errorf("gh does not run in the box but the prompt lists it")
+	if strings.Contains(s.Meta.System, "\n- sa-outside: ") {
+		t.Errorf("sa-outside does not run in the box but the prompt lists it")
 	}
-	if !strings.Contains(s.Meta.System, "\n- redline: ") {
-		t.Errorf("redline runs in the box but the prompt does not list it:\n%s", s.Meta.System)
+	if !strings.Contains(s.Meta.System, "\n- sa-inside: ") {
+		t.Errorf("sa-inside runs in the box but the prompt does not list it:\n%s", s.Meta.System)
 	}
 	if !strings.Contains(s.Meta.System, sandboxRules) {
 		t.Errorf("the prompt does not state the sandbox's rules")
 	}
 	DisableSandbox()
 	plain := sandboxSession(t, cwd)
-	if !strings.Contains(plain.Meta.System, "\n- gh: ") || strings.Contains(plain.Meta.System, sandboxRules) {
-		t.Errorf("without a sandbox the prompt should list gh and no sandbox rules:\n%s", plain.Meta.System)
+	if !strings.Contains(plain.Meta.System, "\n- sa-outside: ") || strings.Contains(plain.Meta.System, sandboxRules) {
+		t.Errorf("without a sandbox the prompt should list sa-outside and no sandbox rules:\n%s", plain.Meta.System)
 	}
 }
