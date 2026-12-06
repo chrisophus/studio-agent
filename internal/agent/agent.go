@@ -542,6 +542,16 @@ func (s *Session) footer() string {
 // executable finds the agent's own binary. Tests replace it with a stand-in.
 var executable = os.Executable
 
+// SetExecutable makes the agent treat the file f returns as its own binary,
+// and returns a function that undoes it. Tests of other packages use it: their
+// binary is not called studio-agent, so they name a link to it. Nothing in the
+// environment can reach it.
+func SetExecutable(f func() (string, error)) (restore func()) {
+	old := executable
+	executable = f
+	return func() { executable = old }
+}
+
 // commandPath is the PATH the model's commands get: the directory of the
 // agent's own binary first, so they can run it and whatever is installed
 // beside it, then the agent's PATH. The system prompt looks tools up on it
