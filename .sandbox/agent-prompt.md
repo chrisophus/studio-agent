@@ -4,7 +4,8 @@ before changing how the loop, the transcript or the model clients behave.
 - Tests run the real loop against `internal/fakellm`, a scripted stand-in for the model API. Add
   to them for every behaviour you change; they need no key.
 - `gofmt` clean, `go vet ./...` clean and `go test -race ./...` passing before you finish. The
-  studio runs the same checks (`.sandbox/check.sh`).
+  studio runs the repository's git hooks as its checks (`.githooks/pre-commit`, `.githooks/pre-push`);
+  run `.githooks/pre-push </dev/null` to check your work the same way.
 - No new dependencies without a reason stated in the pull request.
 - Update README.md and docs/design.md when behaviour or configuration changes.
 - Pull requests here are reviewed by Redline; its findings come back as review comments to answer or fix.

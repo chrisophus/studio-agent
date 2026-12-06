@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Before a push: the checks the pushed commits can affect. A push that changes no Go code takes a
 # second. One that does runs gofmt, go vet, go build and the whole test suite with -race, about
-# half a minute on an idle machine (the race detector adds a few seconds). CI runs the same through
-# .sandbox/check.sh; this hook is what catches it before the push.
+# half a minute on an idle machine (the race detector adds a few seconds). CI runs the same steps
+# (.github/workflows/ci.yml) on every pull request; this hook catches them before the push.
 # Sandbox Studio runs this hook as a check (.sandbox/sandbox.yaml, checks: hooks).
 #
 # git passes the remote's name and URL as arguments and, on stdin, one line per ref it pushes:

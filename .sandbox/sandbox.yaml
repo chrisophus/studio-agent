@@ -11,7 +11,7 @@ agent:
   bash_allow: ["*"]                # read by the other backends only; the acp backend sets no tool limits
 
 checks:
-  hooks: .githooks                 # pre-commit and pre-push, as a person runs them (docs/manifest.md, "Git hooks as checks"); CI runs .sandbox/check.sh
+  hooks: .githooks                 # pre-commit and pre-push, as a person runs them (docs/manifest.md, "Git hooks as checks")
   timeout: { pre-commit: 2m, pre-push: 15m }
 
 ticket_ready:                      # ready only once Redline has reviewed the head commit
