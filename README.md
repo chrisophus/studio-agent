@@ -885,6 +885,10 @@ go test -race ./...
 Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
 
+CI (`.github/workflows/ci.yml`) runs `.sandbox/check.sh vet` and
+`.sandbox/check.sh test` on pull requests and on pushes to `main`, on the
+self-hosted runner that has bubblewrap for the `--sandbox` tests.
+
 For each adopted edit, `stats` works out whether it paid off, and sums the
 edits per session (`tokens_removed`, `edit_cost`, `edit_saved`, `edit_net`,
 `rereads`; `-json` also lists each in `edits`):

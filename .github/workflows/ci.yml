@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Only superseded pull request runs are cancelled, so every commit on main
+  # keeps a finished result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # studio-agent-1, on the user's workstation: it has working bubblewrap,
+    # which the --sandbox tests need.
+    runs-on: [self-hosted, minerva]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # The runner keeps Go's caches on disk; restoring an archive
+          # saturated the host's disk (sandbox-studio-lab#143).
+          cache: false
+      - name: Vet
+        run: .sandbox/check.sh vet
+      - name: Test
+        run: .sandbox/check.sh test
