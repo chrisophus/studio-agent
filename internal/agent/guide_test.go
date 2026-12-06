@@ -341,6 +341,10 @@ func TestAutoTierEscalatesOnThreeFailuresOfOneCommand(t *testing.T) {
 	if !strings.Contains(msgs, "make it pass") || strings.Contains(msgs, `"thinking"`) {
 		t.Errorf("strong was sent: %s", msgs)
 	}
+	// The strong model is told, before its first call, that it is new here.
+	if !strings.Contains(msgs, "just moved from the medium model to the strong model (check failed 3 times)") {
+		t.Errorf("strong was not told about the move: %s", msgs)
+	}
 	if !strings.Contains(strings.Join(medium.Messages(2), "\n"), `"thinking":"one"`) {
 		t.Error("medium's own history lost its reasoning")
 	}
