@@ -402,6 +402,9 @@ func TestSandboxCwdInsideMaskedDirectory(t *testing.T) {
 
 func TestSandboxHidesTopLevelDirectories(t *testing.T) {
 	home := sandboxed(t, Sandbox{})
+	// A toolchain under the developer's real home would be bound back, and
+	// its path shows the user's name in /home.
+	t.Setenv("PATH", "/usr/bin:/bin")
 	proj := filepath.Join(home, "proj")
 	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
 	s := sandboxSession(t, proj)
