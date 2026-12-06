@@ -70,6 +70,12 @@ if [ "$everything" = 1 ]; then
   mapfile -t scripts < <(git ls-files '*.sh' '.githooks/*')
 fi
 
+# The changed files are known; what follows must not see the studio's git view. Under Sandbox
+# Studio the hook runs with GIT_DIR and GIT_WORK_TREE set, and tests that run git in a temporary
+# directory (internal/acpserver, internal/agent, bench) would inherit them and write into the
+# studio's clone (docs/manifest.md in the studio's repository, "Git hooks as checks").
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
+
 failed=()
 step() {
   local name=$1 start=$SECONDS
