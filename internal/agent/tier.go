@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -179,6 +180,13 @@ func (s *Session) escalate(reason string, ev Events) error {
 	}
 	s.messages = s.client.StripThinking(s.messages, 0)
 	s.Meta.Escalated = reason
+	// Neither model would know otherwise: the new one inherits plans without
+	// the thinking behind them (asked for by the agent itself, 2026-12-06).
+	// It goes in as a message, before the new model's first call: a status
+	// line would only reach it one call later.
+	s.messages = append(s.messages, s.client.UserMessage(fmt.Sprintf(
+		"[harness] this session just moved from the %s model to the %s model (%s). You are the %s model. The reasoning of the earlier turns was removed, because it was the other model's: the commands and results above are what happened, the plans behind them are not shown, so check a half-finished step before you continue it.",
+		from, config.Strong, strings.TrimPrefix(reason, "escalate: "), config.Strong), nil))
 	s.event("tier", map[string]any{"tier": config.Strong, "from": from, "reason": reason})
 	if ev.Tier != nil {
 		ev.Tier(TierChoice{Tier: config.Strong, From: from, Reason: reason})
