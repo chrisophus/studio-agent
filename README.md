@@ -817,8 +817,24 @@ studio-agent acp --sandbox --sandbox-rw ~/src/shared --sandbox-ro ~/.gitconfig
 
 In the box:
 
-- the system is read-only; the home directory is empty (a scratch directory
-  that goes with the command) except what is bound back;
+- only a fixed set of system directories is mounted, read-only, each when it
+  exists: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/etc`, `/opt`
+  and `/nix`, plus `/proc`, `/dev` and a private `/tmp`. Everything else at the
+  top level (`/srv`, `/var`, `/home`, `/root`, `/mnt`, `/media`, `/run`, ...)
+  is absent unless bound back below. The home directory is empty (a scratch
+  directory that goes with the command);
+- inside `/etc` and `/opt`, what other users could not read is masked, although
+  the command runs as you: a file without the other-read bit is replaced by an
+  empty read-only file, a directory without other-read and other-execute by an
+  empty private tmpfs (and is not searched further; what a command writes there
+  is lost when it ends, and a working directory or `--sandbox-rw`/`--sandbox-ro`
+  path below it is still bound in). So a key file you own
+  with mode 600 or 640, such as `/etc/redline/env`, reads as empty. The two
+  directories are walked once, when the box is first built, and the list is kept
+  for the life of the process: a file created, or whose mode changes, later is
+  not re-judged (a directory that could not be listed is tried again). Links are not followed. `--sandbox-ro <path>` binds a masked path
+  back. `/etc/resolv.conf` and the file it links to (often under `/run`) are
+  bound, so names resolve; certificates under `/etc/ssl` work;
 - writable: the session's working directory, the git common directory when the
   working directory is a git worktree, the session's own directory in the state
   directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
@@ -826,9 +842,13 @@ In the box:
   of the repository are read-only, since the agent runs git outside the box; `--sandbox-ro <dir>` adds read-only directories (a file
   works too) and wins over the rest;
 - the directories of Go, Node, the tools named in the prompt and the agent's
-  own binary that live under your home directory are bound read-only, found
-  from `PATH` with links resolved, so the usual toolchains work; caches such as
-  Go's build cache start empty on each command;
+  own binary that are not in a mounted system directory (under your home
+  directory, `/srv`, `/var`, ...) are bound read-only, found from `PATH` with
+  links resolved (relative `PATH` entries are ignored), so the usual toolchains
+  work. These binds are whole directories and get no permission masks, so an
+  owner-only file next to a tool (a toolchain root such as `/srv/app`) is
+  readable; keep tools in directories that hold nothing else. Caches such as Go's build cache
+  start empty on each command;
 - `/tmp` is private, the network is on, commands have their own PID namespace
   and die with the agent;
 - keys are stripped from the environment as always, and the helper socket stays
@@ -845,7 +865,10 @@ missing or cannot create a sandbox here (a probe is run once, and its error is
 printed).
 
 What it does not protect against: the network is open, so a command can send
-anything it can read to anywhere; anything writable (the working directory, the
+anything it can read to anywhere; a world-readable file in a mounted directory
+(`/usr`, `/etc`, `/opt`, ...) can be read, and so can anything under a
+directory you bind back, since the masks cover only `/etc` and `/opt` (a
+secret kept at mode 644 there, or in `/usr`, is not hidden); anything writable (the working directory, the
 session's directory, the `--sandbox-rw` directories) can be changed or deleted
 (a repository's other files under `.git`, and a `hooks` directory that does not
 exist yet, are not protected, and a `.gitattributes` or file in the work tree

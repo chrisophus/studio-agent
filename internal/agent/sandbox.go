@@ -175,14 +175,188 @@ func within(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
+// sandboxSystemDirs are the only directories of the host the box mounts
+// (read-only, each when it exists), besides /proc, /dev and a private /tmp.
+// Everything else at the top level is absent unless bound back on purpose.
+// Tests change it.
+var sandboxSystemDirs = []string{"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/nix"}
+
+// sandboxMaskRoots are the mounted directories walked for files that "other"
+// cannot read, which are masked in the box. Tests change it.
+var sandboxMaskRoots = []string{"/etc", "/opt"}
+
+// inSystemMount reports whether the box mounts p already, as one of the
+// system directories (or /proc, /dev, /tmp).
+func inSystemMount(p string) bool {
+	for _, d := range append([]string{"/proc", "/dev", "/tmp"}, sandboxSystemDirs...) {
+		if within(p, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// maskSet are the paths inside a walked root that other users could not read.
+type maskSet struct {
+	files, dirs []string
+	unreadable  bool // the root itself could not be listed
+}
+
+var (
+	maskMu    sync.Mutex
+	maskCache = map[string]*maskSet{}
+)
+
+// permissionMasks walks root once per process (the answer is cached) and
+// lists what a user who is neither the owner nor in the group could not read:
+// a file without the other-read bit, a directory without other-read and
+// other-execute (or one that cannot be listed). It does not descend into a
+// masked directory and does not follow links.
+func permissionMasks(root string) *maskSet {
+	maskMu.Lock()
+	defer maskMu.Unlock()
+	if ms, ok := maskCache[root]; ok {
+		return ms
+	}
+	ms := &maskSet{}
+	if !walkMasks(root, "", ms) {
+		// Not cached: a root that could not be listed is tried again.
+		ms.unreadable = true
+		return ms
+	}
+	maskCache[root] = ms
+	return ms
+}
+
+// walkMasks lists dir (root joined with rel) and reports whether it could.
+func walkMasks(root, rel string, ms *maskSet) bool {
+	entries, err := os.ReadDir(filepath.Join(root, rel))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		r := filepath.Join(rel, e.Name())
+		full := filepath.Join(root, r)
+		fi, err := os.Lstat(full)
+		if err != nil {
+			continue
+		}
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
+			// The target is judged where it lives, if it is mounted at all.
+		case fi.IsDir():
+			if fi.Mode().Perm()&0o005 != 0o005 || !walkMasks(root, r, ms) {
+				ms.dirs = append(ms.dirs, full)
+			}
+		default:
+			if fi.Mode().Perm()&0o004 == 0 {
+				ms.files = append(ms.files, full)
+			}
+		}
+	}
+	return true
+}
+
 // baseArgs are the bwrap arguments that need no paths of the session: the
-// system read-only, private /tmp, its own PID namespace, dies with the agent,
-// and no controlling terminal (so it cannot push keystrokes into the user's
-// shell with TIOCSTI).
+// allowlisted system directories read-only with what other users could not
+// read masked, /dev, /proc, a private /tmp, its own PID namespace, dies with
+// the agent, and no controlling terminal (so it cannot push keystrokes into
+// the user's shell with TIOCSTI).
 // The network namespace is left shared.
 func baseArgs() []string {
-	return []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-		"--unshare-pid", "--die-with-parent", "--new-session"}
+	args := []string{"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
+	mounted := map[string]bool{}
+	for _, d := range sandboxSystemDirs {
+		fi, err := os.Lstat(d)
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			// A link such as /bin -> usr/bin stays a link when it points into
+			// another mounted directory.
+			if link, err := os.Readlink(d); err == nil {
+				t := link
+				if !filepath.IsAbs(t) {
+					t = filepath.Join(filepath.Dir(d), t)
+				}
+				if t = filepath.Clean(t); t != d && slices.ContainsFunc(sandboxSystemDirs, func(o string) bool { return o != d && within(t, o) }) {
+					args = append(args, "--symlink", link, d)
+					continue
+				}
+			}
+		}
+		if slices.Contains(sandboxMaskRoots, d) && permissionMasks(evalOr(d)).unreadable {
+			continue // cannot tell what is in it: leave it out
+		}
+		args = append(args, "--ro-bind", d, d)
+		mounted[d] = true
+	}
+	for _, root := range sandboxMaskRoots {
+		if !mounted[root] {
+			continue
+		}
+		ms := permissionMasks(evalOr(root))
+		base := evalOr(root)
+		for _, f := range ms.files {
+			// A file that is gone, or no longer a file, cannot be masked.
+			if fi, err := os.Lstat(f); err == nil && !fi.IsDir() {
+				args = append(args, "--ro-bind", "/dev/null", filepath.Join(root, strings.TrimPrefix(f, base)))
+			}
+		}
+		for _, d := range ms.dirs {
+			if fi, err := os.Lstat(d); err == nil && fi.IsDir() {
+				m := filepath.Join(root, strings.TrimPrefix(d, base))
+				// Not remounted read-only: a working directory or a
+				// --sandbox-rw/ro path below it is bound later, and bwrap
+				// must be able to create the mount point inside.
+				args = append(args, "--tmpfs", m)
+			}
+		}
+	}
+	args = append(args, resolvArgs()...)
+	return append(args, "--unshare-pid", "--die-with-parent", "--new-session")
+}
+
+// resolvArgs make /etc/resolv.conf work when it is a link out of the mounted
+// directories (into /run, say): the links are recreated and the file they end
+// in is bound read-only, when other users can read it.
+func resolvArgs() []string {
+	const conf = "/etc/resolv.conf"
+	if !slices.Contains(sandboxSystemDirs, "/etc") {
+		return nil
+	}
+	var args []string
+	cur := conf
+	for i := 0; i < 10; i++ {
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		link, err := os.Readlink(cur)
+		if err != nil {
+			return nil
+		}
+		next := link
+		if !filepath.IsAbs(next) {
+			next = filepath.Join(filepath.Dir(cur), next)
+		}
+		next = filepath.Clean(next)
+		if cur != conf && !inSystemMount(cur) {
+			args = append(args, "--symlink", link, cur)
+		}
+		cur = next
+	}
+	real, err := filepath.EvalSymlinks(conf)
+	if err != nil || inSystemMount(real) {
+		return args
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o004 == 0 {
+		return nil
+	}
+	return append(args, "--ro-bind", real, real)
 }
 
 // sandboxPrefix is the command line that starts a boxed command: bwrap and
@@ -202,10 +376,9 @@ func (s *Session) sandboxPrefix() []string {
 		args = append(args, "--tmpfs", home)
 	}
 	var ro, rw []string
-	// Toolchains under the home directory, read-only, so they still work.
-	if home != "" {
-		ro = append(ro, toolDirs(home, commandPath())...)
-	}
+	// Toolchains and the agent's binary outside the mounted system
+	// directories, read-only, so they still work.
+	ro = append(ro, toolDirs(home, commandPath())...)
 	cwd := s.Meta.Cwd
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
@@ -338,11 +511,12 @@ func gitProtectedIn(gitDir string) []string {
 	return out
 }
 
-// sandboxTools are the commands whose directories under home are bound back,
+// sandboxTools are the commands whose directories outside the system ones are bound back,
 // besides the tools the prompt names and the agent's own directory.
 var sandboxTools = []string{"go", "gofmt", "node", "npm", "npx"}
 
-// toolDirs are the directories under home that hold Go, Node, the tools the
+// toolDirs are the directories, anywhere that the box does not mount already
+// (and not home or above it), that hold Go, Node, the tools the
 // system prompt names and the agent's own binary, found from path with links
 // resolved: the directory on path, the directory of the resolved file and,
 // when that is a bin directory, its parent (a toolchain's root).
@@ -354,7 +528,7 @@ func toolDirs(home, path string) []string {
 	var dirs []string
 	add := func(d string) {
 		d = evalOr(d)
-		if d != home && within(d, home) && !slices.Contains(dirs, d) {
+		if d != "/" && d != home && !inSystemMount(d) && (home == "" || !within(home, d)) && !slices.Contains(dirs, d) {
 			dirs = append(dirs, d)
 		}
 	}
@@ -363,7 +537,7 @@ func toolDirs(home, path string) []string {
 	}
 	for _, name := range names {
 		for _, dir := range filepath.SplitList(path) {
-			if dir == "" {
+			if !filepath.IsAbs(dir) { // bwrap needs absolute paths
 				continue
 			}
 			p := filepath.Join(dir, name)
@@ -375,9 +549,9 @@ func toolDirs(home, path string) []string {
 			if real, err := filepath.EvalSymlinks(p); err == nil {
 				d := filepath.Dir(real)
 				add(d)
-				// Not when that is a directory like ~/.local, which holds
-				// more than the tool.
-				if up := filepath.Dir(d); filepath.Base(d) == "bin" && filepath.Dir(up) != home {
+				// Not when that is a directory like ~/.local or /srv, which
+				// holds more than the tool.
+				if up := filepath.Dir(d); filepath.Base(d) == "bin" && filepath.Dir(up) != home && filepath.Dir(up) != "/" && up != "/" {
 					add(up)
 				}
 			}

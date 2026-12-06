@@ -2,11 +2,24 @@ package agent
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -289,6 +302,224 @@ func TestSandboxSubCwdStaysInside(t *testing.T) {
 		if err := checkSubCwd(s.Dir, d); err == nil {
 			t.Errorf("%s accepted", d)
 		}
+	}
+}
+
+// standIn makes a directory that plays /etc for the test: mounted and walked
+// in the box like the real one.
+func etcStandIn(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(evalOr(t.TempDir()), "etc")
+	oldDirs, oldRoots := sandboxSystemDirs, sandboxMaskRoots
+	sandboxSystemDirs = append(slices.Clone(oldDirs), dir)
+	sandboxMaskRoots = []string{dir}
+	t.Cleanup(func() { sandboxSystemDirs, sandboxMaskRoots = oldDirs, oldRoots })
+	return dir
+}
+
+func TestSandboxMasksWhatOthersCannotRead(t *testing.T) {
+	if err := bwrapProbe(); err != nil {
+		t.Skip(err)
+	}
+	etc := etcStandIn(t)
+	write := func(rel, text string, mode os.FileMode) {
+		p := filepath.Join(etc, rel)
+		mustWrite(t, p, text)
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("public.conf", "public-text", 0o644)
+	write("key600", "secret-600", 0o600)
+	write("key640", "secret-640", 0o640)
+	write("sub/open", "open-text", 0o644)
+	write("closed/inner", "secret-inner", 0o644) // readable file in a directory others cannot enter
+	write("noexec/inner", "secret-noexec", 0o644)
+	write("sub/deep600", "secret-deep", 0o600)
+	if err := os.Chmod(filepath.Join(etc, "closed"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(etc, "noexec"), 0o744); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(etc, "key600"), filepath.Join(etc, "link")); err != nil {
+		t.Fatal(err)
+	}
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	s := sandboxSession(t, proj)
+
+	cmd := "for f in public.conf key600 key640 sub/open sub/deep600 closed/inner noexec/inner link; do echo \"[$f]\"; cat " + etc + "/$f 2>&1; done; ls " + etc + "/closed " + etc + "/noexec 2>&1"
+	out, _ := runIn(t, s, cmd)
+	for _, secret := range []string{"secret-600", "secret-640", "secret-inner", "secret-noexec", "secret-deep"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("box read %s:\n%s", secret, out)
+		}
+	}
+	for _, want := range []string{"public-text", "open-text"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("box could not read %s:\n%s", want, out)
+		}
+	}
+	// A masked file cannot be written or replaced.
+	if out, exit := runIn(t, s, "echo x > "+etc+"/key600"); exit == 0 {
+		t.Errorf("write to a masked file worked: %q", out)
+	}
+	if out, exit := runIn(t, s, "mv "+etc+"/key600 "+etc+"/moved"); exit == 0 {
+		t.Errorf("rename of a masked file worked: %q", out)
+	}
+	// --sandbox-ro binds it back and wins.
+	if err := EnableSandbox(Sandbox{RO: []string{filepath.Join(etc, "key600")}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := runIn(t, s, "cat "+etc+"/key600"); !strings.Contains(out, "secret-600") {
+		t.Errorf("--sandbox-ro did not win: %q", out)
+	}
+}
+
+func TestSandboxCwdInsideMaskedDirectory(t *testing.T) {
+	if err := bwrapProbe(); err != nil {
+		t.Skip(err)
+	}
+	etc := etcStandIn(t)
+	proj := filepath.Join(etc, "work", "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "here-text")
+	mustWrite(t, filepath.Join(etc, "work", "other.txt"), "secret-sibling")
+	if err := os.Chmod(filepath.Join(etc, "work"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sandboxed(t, Sandbox{})
+	s := sandboxSession(t, proj)
+	out, exit := runIn(t, s, "cat a.txt; cat "+etc+"/work/other.txt 2>&1")
+	if !strings.Contains(out, "here-text") {
+		t.Errorf("a working directory below a masked directory is not usable: exit %d %q", exit, out)
+	}
+	if strings.Contains(out, "secret-sibling") {
+		t.Errorf("sibling of the working directory readable: %q", out)
+	}
+}
+
+func TestSandboxHidesTopLevelDirectories(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	s := sandboxSession(t, proj)
+	for _, d := range []string{"/srv", "/home", "/var", "/root", "/mnt", "/media"} {
+		out, _ := runIn(t, s, "ls -A "+d+" 2>&1")
+		host, _ := os.ReadDir(d)
+		for _, e := range host {
+			if strings.Contains(out, e.Name()) && e.Name() != "proj" {
+				t.Errorf("ls %s shows %s: %q", d, e.Name(), out)
+			}
+		}
+	}
+	runIn(t, s, "echo x > /newtop")
+	if _, err := os.Stat("/newtop"); err == nil {
+		t.Errorf("a write to / reached the host")
+	}
+	if out, exit := runIn(t, s, "test -x /bin/sh && /bin/sh -c 'echo ok' && ls /lib* >/dev/null"); exit != 0 || !strings.Contains(out, "ok") {
+		t.Errorf("system dirs: exit %d %q", exit, out)
+	}
+}
+
+func TestSandboxToolDirOutsideHome(t *testing.T) {
+	// Not under /tmp, which the box mounts privately.
+	root, err := os.MkdirTemp(".", "tooldirs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	root, err = filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = evalOr(root)
+	bin := filepath.Join(root, "tools", "x", "bin")
+	mustWrite(t, filepath.Join(bin, "go"), "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(bin, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := toolDirs(filepath.Join(root, "home"), bin)
+	want := []string{filepath.Join(root, "tools", "x")}
+	if !slices.Equal(got, want) && !slices.Contains(got, bin) {
+		t.Errorf("toolDirs = %v", got)
+	}
+	if d := toolDirs(root, "/usr/bin:/bin"); len(d) != 0 {
+		t.Errorf("system directories bound again: %v", d)
+	}
+	// A relative PATH entry is ignored: bwrap needs absolute paths.
+	rel, err := filepath.Rel(mustGetwd(t), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range toolDirs(filepath.Join(root, "home"), rel) {
+		if !filepath.IsAbs(d) {
+			t.Errorf("relative directory %q bound", d)
+		}
+	}
+	if d := toolDirs(filepath.Join(root, "home"), rel); slices.Contains(d, bin) {
+		t.Errorf("relative PATH entry accepted: %v", d)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
+}
+
+func TestSandboxBuildGitAndTLS(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	for _, tool := range []string{"go", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("no " + tool)
+		}
+	}
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "go.mod"), "module example.com/p\n\ngo 1.21\n")
+	mustWrite(t, filepath.Join(proj, "main.go"), "package main\n\nfunc main() { println(\"hi\") }\n")
+	s := sandboxSession(t, proj)
+	if out, exit := runIn(t, s, "git init -q . && git status --short"); exit != 0 {
+		t.Fatalf("git status: %d %q", exit, out)
+	}
+	if out, exit := runIn(t, s, "GOFLAGS=-mod=mod GOTOOLCHAIN=local go build -o /tmp/p ./... && /tmp/p"); exit != 0 {
+		t.Fatalf("go build: %d %q", exit, out)
+	}
+
+	// An HTTPS request by name to a local server: the name needs the resolver
+	// config and the certificate needs the CA store.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "tls-ok") }))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	defer srv.Close()
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("no curl")
+	}
+	if out, exit := runIn(t, s, "curl -sS -m 10 --cacert /dev/null https://localhost:1/ 2>&1; getent hosts localhost"); !strings.Contains(out, "localhost") && !strings.Contains(out, "::1") && exit != 0 {
+		t.Errorf("name resolution: %d %q", exit, out)
+	}
+	// Trust the test server's certificate by file inside the proj directory.
+	cert := filepath.Join(proj, "ca.pem")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	if out, exit := runIn(t, s, "curl -sS -m 10 --cacert ca.pem "+u); exit != 0 || !strings.Contains(out, "tls-ok") {
+		t.Errorf("https by name: %d %q", exit, out)
 	}
 }
 

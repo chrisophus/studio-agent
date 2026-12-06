@@ -63,7 +63,10 @@ push from outside, with a token the sandbox never sees, so the most a bad run
 can do is put up a bad pull request.
 
 Outside a studio there is no such boundary, so `--sandbox` makes one for the
-commands alone: each is started through `bwrap` (see the README). The agent
+commands alone: each is started through `bwrap` (see the README), which
+mounts only an allowlist of system directories read-only and masks, inside
+`/etc` and `/opt`, what other users could not read (walked once per process),
+so the host's other files and the user's own key files are not there. The agent
 process stays outside it, because it holds the keys and needs the network; the
 helper socket's directory is bound back so `ask`, `search`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
