@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The studio's checks for this repository: `check.sh vet` and `check.sh test`.
+# CI's checks for this repository: `check.sh vet` and `check.sh test` (.github/workflows/ci.yml).
+# Sandbox Studio and people run the git hooks in .githooks instead, which do the same before a push.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in

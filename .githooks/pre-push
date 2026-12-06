@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Before a push: the checks the pushed commits can affect. A push that changes no Go code takes a
+# second. One that does runs gofmt, go vet, go build and the whole test suite with -race, about
+# half a minute on an idle machine (the race detector adds a few seconds). CI runs the same through
+# .sandbox/check.sh; this hook is what catches it before the push.
+# Sandbox Studio runs this hook as a check (.sandbox/sandbox.yaml, checks: hooks).
+#
+# git passes the remote's name and URL as arguments and, on stdin, one line per ref it pushes:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# Run with no stdin (by hand, or by an agent: .githooks/pre-push </dev/null), it checks the
+# commits on HEAD that origin/main does not have.
+set -uo pipefail
+export PATH="$PATH:/usr/local/go/bin"
+# In a studio slot, keep Go's caches in the slot (warm across turns, removed with it), not in the user's home.
+if [ -n "${SANDBOX_SLOT_DIR:-}" ]; then
+  export GOCACHE="$SANDBOX_SLOT_DIR/gocache" GOMODCACHE="$SANDBOX_SLOT_DIR/gomod" GOFLAGS=-mod=mod
+fi
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+files=""
+everything=0
+
+# add_range <head> <remote sha or empty>: the files changed by the commits <head> adds.
+add_range() {
+  local head=$1 base=$2
+  if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    base="$(git merge-base "$head" origin/main 2>/dev/null)" || base=""
+  fi
+  if [ -z "$base" ]; then
+    everything=1
+    return
+  fi
+  files+="$(git diff --name-only "$base" "$head")"$'\n'
+  [ "$(git rev-parse "$head")" = "$(git rev-parse HEAD)" ] || other_head=1
+}
+
+other_head=0
+lines=0
+if [ ! -t 0 ]; then
+  while read -r _ local_sha _ remote_sha; do
+    lines=$((lines + 1))
+    [[ $local_sha =~ ^0+$ ]] && continue # a branch being deleted
+    [[ $remote_sha =~ ^0+$ ]] && remote_sha=""
+    add_range "$local_sha" "$remote_sha"
+  done
+fi
+[ "$lines" -gt 0 ] || add_range HEAD ""
+
+# The checks run on the working tree, so say when it is not what is being pushed.
+if [ "$other_head" = 1 ]; then
+  echo "pre-push: pushing a commit other than HEAD; checking the working tree at HEAD" >&2
+fi
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "pre-push: the working tree has uncommitted changes, and they are checked too" >&2
+fi
+
+go=0 scripts=()
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  case "$f" in
+    *.go | go.mod | go.sum | */testdata/* | bench/*) go=1 ;;
+  esac
+  case "$f" in
+    *.sh | .githooks/*) [ -f "$f" ] && scripts+=("$f") ;;
+  esac
+done <<<"$files"
+if [ "$everything" = 1 ]; then
+  echo "pre-push: no merge base with origin/main; running every check" >&2
+  go=1
+  mapfile -t scripts < <(git ls-files '*.sh' '.githooks/*')
+fi
+
+failed=()
+step() {
+  local name=$1 start=$SECONDS
+  shift
+  echo "pre-push: $name" >&2
+  if "$@"; then
+    echo "pre-push: $name ok ($((SECONDS - start))s)" >&2
+  else
+    echo "pre-push: $name FAILED ($((SECONDS - start))s)" >&2
+    failed+=("$name")
+  fi
+}
+
+gofmt_all() {
+  local bad
+  bad="$(gofmt -l .)"
+  [ -z "$bad" ] || { echo "gofmt would change:" >&2; echo "$bad" >&2; return 1; }
+}
+
+parse_scripts() {
+  local f bad=0
+  for f in "${scripts[@]}"; do
+    bash -n "$f" || bad=1
+  done
+  return "$bad"
+}
+
+[ "${#scripts[@]}" = 0 ] || step "shell scripts parse" parse_scripts
+if [ "$go" = 1 ]; then
+  step gofmt gofmt_all
+  step "go vet" go vet ./...
+  step "go build" go build ./...
+  step "go test -race" go test -race ./...
+fi
+
+if [ "$go" = 0 ] && [ "${#scripts[@]}" = 0 ]; then
+  echo "pre-push: nothing to check for these changes" >&2
+fi
+if [ "${#failed[@]}" -gt 0 ]; then
+  echo "pre-push: push stopped, failed: ${failed[*]} (git push --no-verify skips this hook)" >&2
+  exit 1
+fi
