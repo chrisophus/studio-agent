@@ -507,6 +507,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
+| `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
 
 Writing an event never fails a prompt: on a write error the agent says so once
@@ -585,6 +586,27 @@ The system prompt names `mcp` and the servers' names only when there are
 servers. The prompt is written when the session starts, so a session resumed
 with other servers keeps its old prompt; the commands still work. Each call is
 an `mcp` event in the event log.
+
+### The session's browser
+
+A browser tool keeps its browser running between commands, but under
+`--sandbox` everything a command starts ends with that command's box. So the
+agent process keeps a headless Chromium for the session instead. It is started
+before the first command that runs `agent-browser` or `chrome-devtools-axi`
+(or by `studio-agent browser`, which prints its DevTools address), and ended
+when the session is closed. It runs in a box of its own with the same rules as
+a command's, so it reads and writes only what a command could; the boxes share
+the network. Commands from then on have `STUDIO_AGENT_BROWSER`,
+`AGENT_BROWSER_CDP` and `CHROME_DEVTOOLS_AXI_BROWSER_URL` set to its address,
+so the tools connect to it instead of starting their own. Chromium is looked
+for on `PATH` as `chromium`, `chromium-browser`, `google-chrome-stable` or
+`google-chrome`; when there is none, or it does not start, the commands run
+as they would have, and the failure is a thought and a `browser` event. Its
+profile is `browser/` in the session directory and its output `browser.log`.
+
+agent-browser works this way across commands. chrome-devtools-axi keeps its
+own state in the home directory, which the box empties after each command, so
+under `--sandbox` its page references last only one command.
 
 ### Editing files
 

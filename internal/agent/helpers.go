@@ -347,6 +347,8 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	} else {
 		if strings.HasPrefix(req.Kind, "mcp_") {
 			res = s.runMCP(ctx, req)
+		} else if req.Kind == "browser" {
+			res = s.runBrowser(ctx)
 		} else {
 			res = RunHelper(ctx, s.cfg, s.Dir, req)
 		}
