@@ -897,8 +897,9 @@ Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
 
 CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build` and
-`go test -race ./...` on pull requests and on pushes to `main`, on the
-self-hosted runner that has bubblewrap for the `--sandbox` tests.
+`go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
+hosted `ubuntu-24.04` runner. It installs bubblewrap and allows unprivileged
+user namespaces, then fails if any `--sandbox` test skipped.
 
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a
