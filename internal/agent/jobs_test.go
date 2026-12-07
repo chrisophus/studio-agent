@@ -231,8 +231,9 @@ func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
-	stop := make(chan struct{})
+	stop, saving := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(saving)
 		for {
 			select {
 			case <-stop:
@@ -242,6 +243,7 @@ func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
 			}
 		}
 	}()
+	defer func() { close(stop); <-saving }() // no save may outlive the test's temp dir
 	for i := 1; i <= 10; i++ {
 		res := s.runJob(context.Background(), HelperRequest{Kind: "job_start",
 			Text: "echo x > $STUDIO_AGENT_SESSION/meta.json 2>/dev/null && echo WROTE; echo started"})
@@ -251,12 +253,10 @@ func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
 		<-s.findJob(i).done
 		log, _ := os.ReadFile(s.findJob(i).log)
 		if !strings.Contains(string(log), "started") {
-			close(stop)
 			t.Fatalf("job %d did not start: %s", i, log)
 		}
 		if strings.Contains(string(log), "WROTE") {
 			t.Errorf("job %d wrote the session's meta.json", i)
 		}
 	}
-	close(stop)
 }
