@@ -56,7 +56,7 @@ func runInstall(t *testing.T, release, installDir string, env ...string) (string
 
 func TestInstallScript(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
-		t.Skip("curl not installed")
+		t.Fatal("the install script test needs curl (file:// downloads)")
 	}
 	const archive = "studio-agent_1.2.3_linux_amd64.tar.gz"
 
