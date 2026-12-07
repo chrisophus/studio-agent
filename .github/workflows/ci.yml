@@ -33,6 +33,11 @@ jobs:
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
+      - name: Shell scripts
+        run: |
+          sh -n install.sh
+          # shellcheck is on the runner; the scripts under .githooks are bash.
+          shellcheck install.sh
       - name: Vet
         run: go vet ./...
       - name: Build
