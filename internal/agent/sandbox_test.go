@@ -487,10 +487,21 @@ func TestSandboxHidesTopLevelDirectories(t *testing.T) {
 	proj := filepath.Join(home, "proj")
 	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
 	s := sandboxSession(t, proj)
+	// The box binds some directories on purpose, and the path components
+	// leading to them show in the listing; wherever the checkout and TMPDIR
+	// are, that is all that may show.
+	bound := append([]string{proj, home, s.Dir, os.TempDir(), mustGetwd(t), agentDir()},
+		toolDirs(home, os.Getenv("PATH"))...)
+	for i, b := range bound {
+		bound[i] = evalOr(b)
+	}
 	for _, d := range []string{"/srv", "/home", "/var", "/root", "/mnt", "/media"} {
 		out, _ := runIn(t, s, "ls -A "+d+" 2>&1")
 		host, _ := os.ReadDir(d)
 		for _, e := range host {
+			if leadsToBound(filepath.Join(d, e.Name()), bound) {
+				continue
+			}
 			if strings.Contains(out, e.Name()) && e.Name() != "proj" {
 				t.Errorf("ls %s shows %s: %q", d, e.Name(), out)
 			}
@@ -503,6 +514,17 @@ func TestSandboxHidesTopLevelDirectories(t *testing.T) {
 	if out, exit := runIn(t, s, "test -x /bin/sh && /bin/sh -c 'echo ok' && ls /lib* >/dev/null"); exit != 0 || !strings.Contains(out, "ok") {
 		t.Errorf("system dirs: exit %d %q", exit, out)
 	}
+}
+
+// leadsToBound reports whether p is one of the bound directories or a
+// directory above one.
+func leadsToBound(p string, bound []string) bool {
+	for _, b := range bound {
+		if b != "" && within(b, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestSandboxToolDirOutsideHome(t *testing.T) {
@@ -522,13 +544,23 @@ func TestSandboxToolDirOutsideHome(t *testing.T) {
 	if err := os.Chmod(filepath.Join(bin, "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got := toolDirs(filepath.Join(root, "home"), bin)
+	// The running binary's directory is bound on purpose, and may be under
+	// TMPDIR: leave it out.
+	got := slices.DeleteFunc(toolDirs(filepath.Join(root, "home"), bin), func(d string) bool {
+		return d == evalOr(agentDir())
+	})
 	want := []string{filepath.Join(root, "tools", "x")}
 	if !slices.Equal(got, want) && !slices.Contains(got, bin) {
 		t.Errorf("toolDirs = %v", got)
 	}
-	if d := toolDirs(root, "/usr/bin:/bin"); len(d) != 0 {
-		t.Errorf("system directories bound again: %v", d)
+	var sys []string
+	for _, d := range toolDirs(root, "/usr/bin:/bin") {
+		if d != evalOr(agentDir()) {
+			sys = append(sys, d)
+		}
+	}
+	if len(sys) != 0 {
+		t.Errorf("system directories bound again: %v", sys)
 	}
 	// A relative PATH entry is ignored: bwrap needs absolute paths.
 	rel, err := filepath.Rel(mustGetwd(t), bin)
@@ -616,7 +648,13 @@ func TestSandboxPromptListsOnlyToolsThatRunInTheBox(t *testing.T) {
 	t.Cleanup(func() { knownTools = old })
 	knownTools = []struct{ name, what string }{{"sa-outside", "x"}, {"sa-inside", "y"}}
 	cwd := evalOr(t.TempDir())
-	outside := evalOr(t.TempDir()) // under /tmp, which is private in the box
+	// Explicitly under /tmp, which is private in the box, whatever TMPDIR is.
+	outside, err := os.MkdirTemp("/tmp", "sa-outside")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(outside) })
+	outside = evalOr(outside)
 	script := "#!/bin/sh\necho 1.0\n"
 	mustWrite(t, filepath.Join(outside, "sa-outside"), script)
 	mustWrite(t, filepath.Join(cwd, "bin", "sa-inside"), script)
