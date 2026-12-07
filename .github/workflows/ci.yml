@@ -17,22 +17,34 @@ permissions:
 
 jobs:
   check:
-    # studio-agent-1, on the user's workstation: it has working bubblewrap,
-    # which the --sandbox tests need.
-    runs-on: [self-hosted, minerva]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          # The runner keeps Go's caches on disk; restoring an archive
-          # saturated the host's disk (sandbox-studio-lab#143).
-          cache: false
+          cache: true
+      # The --sandbox tests need bubblewrap and unprivileged user namespaces,
+      # which Ubuntu 24.04's AppArmor restricts by default.
+      - name: Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
+      - name: Shell scripts
+        run: |
+          sh -n install.sh
+          # The self-hosted runner may not have shellcheck; run it when present.
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck install.sh
+          else
+            echo "::warning::shellcheck not installed on this runner; skipped"
+          fi
       - name: Vet
         run: go vet ./...
       - name: Build
@@ -45,3 +57,7 @@ jobs:
           distribution: goreleaser
           version: "~> v2"
           args: check
+      - name: Sandbox tests ran, none skipped
+        run: |
+          go test -count=1 -v ./internal/agent -run Sandbox | tee sandbox.txt
+          ! grep -q -- '--- SKIP' sandbox.txt

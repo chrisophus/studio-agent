@@ -10,6 +10,29 @@ reports that this beats each vendor's own harness on frontier models at about
 half the cost, and loses to them on mid-tier models. So here the strong model
 runs the loop, and the cheaper models are commands it can call.
 
+## Install
+
+Any one of these:
+
+```sh
+# a release binary (linux or darwin, amd64 or arm64) into ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/chrisophus/studio-agent/main/install.sh | sh
+
+# with Go
+go install github.com/chrisophus/studio-agent/cmd/studio-agent@latest
+
+# from a clone: see "Building" below
+```
+
+`install.sh` installs the latest release, or the one in `STUDIO_AGENT_VERSION`
+(for example `v1.2.3`), into `$INSTALL_DIR` (`~/.local/bin` by default). It
+checks the archive's SHA-256 against the release's `checksums.txt`, needs no
+`sudo`, and says so when the directory is not on your `PATH`. Check the result
+with `studio-agent version`.
+
+`--sandbox` needs Linux and bubblewrap. For the API key and the config file,
+see "Models".
+
 ## What the agent is
 
 - **One loop.** Send the conversation, run the bash calls the model makes,
@@ -888,6 +911,8 @@ files like `/etc/sandbox-studio/env` or `/etc/redline/env`. Name them with
 
 ## Building
 
+From a clone:
+
 ```sh
 go build -o bin/studio-agent ./cmd/studio-agent
 go test -race ./...
@@ -897,8 +922,9 @@ Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
 
 CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build` and
-`go test -race ./...` on pull requests and on pushes to `main`, on the
-self-hosted runner that has bubblewrap for the `--sandbox` tests. It also runs
+`go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
+hosted `ubuntu-24.04` runner. It installs bubblewrap and allows unprivileged
+user namespaces, then fails if any `--sandbox` test skipped. It also runs
 `goreleaser check`, so a broken `.goreleaser.yaml` fails a pull request.
 
 ### Releases
