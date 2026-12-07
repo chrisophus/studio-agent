@@ -223,8 +223,10 @@ run it. Its ledger line (`"kind": "search"`) carries the tier, the number of
 
 ## Guidance
 
-Two uses of the decision model, each a few cheap yes/no questions. Both do
-nothing when the config has no `decision` block.
+Uses of the decision model, each a few cheap yes/no questions: the finish
+checks and the tier choice below, the confirmation gate, and reading
+background jobs' output ("Background jobs"). All do nothing when the config
+has no `decision` block.
 
 **Finish checks.** When the model replies without a tool call, before the
 prompt ends, the decision model reads the final reply, the commands run during
@@ -531,6 +533,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
+| `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
 
 Writing an event never fails a prompt: on a write error the agent says so once
@@ -630,6 +633,47 @@ profile is `browser/` in the session directory and its output `browser.log`.
 agent-browser works this way across commands. chrome-devtools-axi keeps its
 own state in the home directory, which the box empties after each command, so
 under `--sandbox` its page references last only one command.
+
+### Background jobs
+
+A dev server, a watcher or a long test run has to outlast the command that
+starts it, which under `--sandbox` it cannot. `studio-agent job start [-name
+N] [-watch "<what>"] -- <command>` has the agent process start it, in a box of
+its own with the same rules as a command's, in the command's directory. It
+runs until it exits, `studio-agent job stop <id>`, or the session closes. Its
+output goes to `jobs/<id>.log` in the session directory; `job list` shows the
+jobs.
+
+The model does not read that output as it comes; the decision model does.
+Each new stretch of output (once it has been quiet for 2 seconds, or 15
+seconds into a steady stream, at most every 5 seconds) is put to it with
+three questions: is the program ready (listening, serving, watching), does it
+show a failure to act on (an error, a crash, failing tests), and is it waiting
+for a person's input; plus, with `-watch`, whether it shows what the model
+asked about. A question answered yes (0.7 or more) is not asked again for
+that job. This is the decision model's kind of work: the output is long and
+keeps coming, and sending it to the main model each time would be slow, a
+call each time, and a broken prompt cache, yet it has to be read, not
+compared.
+
+A yes, and the job's exit, become a notice: the job, what was seen, its last
+lines and its log. The model gets it in the next status line while it works;
+`studio-agent job wait [id] [-timeout 600]` returns as soon as one comes, so
+the model can start a server and wait until it is ready; and notices that come
+while the agent is idle come with the next prompt. Nothing wakes an idle agent
+by itself: ACP has no way for an agent to start a turn. Without a decision
+model only exits are notices. Each judgment is a `job_watch` line in the
+ledger.
+
+### What the agent knows about itself
+
+`studio-agent about` prints what this agent is and has, from the running
+session: its models, the decision model and what it is used for, its
+commands, MCP servers, whether commands run in a sandbox and what the box
+shows, hides and keeps, the command timeout and the context limit. The system
+prompt tells the model to run it for questions about itself, which sessions
+showed it answering from guesses (that it ran one command at a time, had no
+MCP client, or that a folder the sandbox hid did not exist).
 
 ### Editing files
 

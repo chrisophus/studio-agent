@@ -191,6 +191,28 @@ and left for when a second kind of background tool is needed: it brings back
 leftover processes, files changed between commands, and state carried between
 commands.
 
+## Background jobs, read by the decision model
+
+Background jobs are that second kind, built the browser's way rather than as a
+session box: the agent process starts each job in a box of its own, by name,
+so what outlives a command is only what the model asked for, and the agent can
+list and stop it. The new part is who reads the output. The decision model is
+not a better judge than the main model; it is faster and far cheaper, and
+asking it does not touch the main model's prompt cache. So it is used where
+the main model would have to be called often on long text that needs reading:
+a job's output as it streams. The main model hears only the result: ready,
+failed, waiting for input, what it asked to watch for, or exited.
+
+## Approach and self-knowledge are in the prompt
+
+Kept sessions showed the agent opening every task the same way (it never
+showed a bug failing before fixing it, never searched, never planned) and
+answering questions about itself from guesses. Neither is a judgment the main
+model gets wrong given the facts: it reads the task and the question itself.
+So both are in the prompt, not in a decision model call: one paragraph on how
+to approach a bug, a proposed fix, outside facts and long work, and a pointer
+to `studio-agent about`.
+
 ## Not built yet
 
 - A message to a running turn.

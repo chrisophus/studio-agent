@@ -1,0 +1,599 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/decide"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// A background job is a command the agent process starts for the model
+// (`studio-agent job start`) and keeps until it ends or the session closes. A
+// command cannot keep one itself: with --sandbox each command's box, and
+// everything started in it, ends with the command. A job runs in a box of its
+// own with the same rules as a command's.
+//
+// The model does not read a job's output as it comes. The decision model does:
+// each new stretch of output is put to it with a few narrow questions (is the
+// server ready, did something fail, is it waiting for input, and whatever the
+// model asked to be told about). This is what the decision model is for: the
+// output is long and keeps coming, so sending it to the main model would be
+// slow, would cost a call each time and would break its prompt cache, yet it
+// needs reading, not a comparison. An answer above its threshold, and the
+// job's exit, become a notice: the next status line carries it, a prompt
+// that starts carries those that came while the agent was idle, and
+// `studio-agent job wait` returns on one.
+
+// jobQuestions are put to the decision model about a job's new output. Each,
+// once flagged, is not asked again for that job.
+var jobQuestions = []decide.Question{
+	{Name: "ready", Ask: "Does this output show that a server or long-running program has finished starting and is now ready (listening on a port, serving, or watching for changes)?"},
+	{Name: "failure", Ask: "Does this output show a failure the agent should act on now: an error that stops the program or the build, a crash, a panic, or failing tests?"},
+	{Name: "input", Ask: "Does this output end with the program waiting for a person to type something (a prompt, a question, a confirmation or a password)?"},
+}
+
+// jobThreshold is the probability above which an answer becomes a notice.
+const jobThreshold = 0.7
+
+// How the watcher batches output: it judges once output has been quiet for
+// jobQuiet, or jobMaxWait after the first unjudged output if it keeps
+// coming, and at most every jobMinGap. Output not yet judged when the job
+// exits is judged before the exit is told.
+var (
+	jobQuiet   = 2 * time.Second
+	jobMaxWait = 5 * time.Second
+	jobMinGap  = 3 * time.Second
+)
+
+const (
+	// jobEvidence is how much of the newest unjudged output is judged.
+	jobEvidence = 4000
+	// jobTail is how much of a job's latest output a notice shows.
+	jobTail = 800
+	// maxJobs is how many jobs may run at once.
+	maxJobs = 8
+)
+
+type job struct {
+	id      int
+	name    string
+	command string
+	watch   string
+	log     string
+	cmd     *exec.Cmd
+	started time.Time
+	done    chan struct{}
+	kick    chan struct{}
+
+	mu      sync.Mutex
+	pending []byte // output not yet judged
+	tail    []byte // the latest output, up to jobTail*4 bytes
+	flagged map[string]bool
+	exit    int
+	// stopped is set when the model stopped the job: its exit is no news.
+	stopped bool
+}
+
+// notice is one thing a job's watcher wants the model to know.
+type notice struct {
+	job       int
+	text      string
+	delivered bool
+}
+
+// jobSet is a session's jobs and their notices.
+type jobSet struct {
+	mu      sync.Mutex
+	next    int
+	jobs    []*job
+	notices []notice
+	// changed is closed, and replaced, when a notice is added.
+	changed chan struct{}
+}
+
+func (j *job) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	j.pending = appendCapped(j.pending, p, jobEvidence*4)
+	j.tail = appendCapped(j.tail, p, jobTail*4)
+	j.mu.Unlock()
+	select {
+	case j.kick <- struct{}{}:
+	default:
+	}
+	return len(p), nil
+}
+
+func appendCapped(b, p []byte, max int) []byte {
+	b = append(b, p...)
+	if len(b) > max {
+		b = append([]byte(nil), b[len(b)-max:]...)
+	}
+	return b
+}
+
+func (j *job) running() bool {
+	select {
+	case <-j.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (j *job) label() string {
+	if j.name != "" {
+		return fmt.Sprintf("job %d (%s)", j.id, j.name)
+	}
+	return fmt.Sprintf("job %d", j.id)
+}
+
+// lastLines is the end of the job's output, at most jobTail bytes, from a
+// line start where there is one.
+func (j *job) lastLines() string {
+	j.mu.Lock()
+	t := string(j.tail)
+	j.mu.Unlock()
+	return lastLinesOf(t)
+}
+
+// failureLine picks out lines a person would point at in a failure. It only
+// chooses what a notice shows; the decision model has judged the output.
+var failureLine = regexp.MustCompile(`(?i)\b(fail(ed|ure)?|error|panic|fatal|exception|traceback)\b`)
+
+// telling is what a notice shows of output the decision model judged: the
+// lines that look like a failure (up to 12, with the line after each), else
+// its last lines.
+func telling(out string) string {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	var pick []string
+	for i, l := range lines {
+		if failureLine.MatchString(l) {
+			pick = append(pick, l)
+			if i+1 < len(lines) && !failureLine.MatchString(lines[i+1]) {
+				pick = append(pick, lines[i+1])
+			}
+			if len(pick) >= 12 {
+				break
+			}
+		}
+	}
+	if len(pick) == 0 {
+		return lastLinesOf(out)
+	}
+	return lastLinesOf(strings.Join(pick, "\n"))
+}
+
+func lastLinesOf(t string) string {
+	if len(t) > jobTail {
+		t = t[len(t)-jobTail:]
+		if i := strings.IndexByte(t, '\n'); i >= 0 && i < len(t)-1 {
+			t = t[i+1:]
+		}
+	}
+	return strings.TrimRight(t, "\n")
+}
+
+func (s *Session) jobSet() *jobSet {
+	s.jobsOnce.Do(func() { s.jobs = &jobSet{changed: make(chan struct{})} })
+	return s.jobs
+}
+
+// addNotice records a notice for the model, with the job's last lines.
+func (s *Session) addNotice(j *job, what string) { s.addNoticeWith(j, what, "") }
+
+// addNoticeWith records a notice that shows the end of judged, the output
+// the decision model read, or the job's last lines when judged is "".
+func (s *Session) addNoticeWith(j *job, what, judged string) {
+	text := fmt.Sprintf("%s `%s`: %s", j.label(), oneLine(j.command, 80), what)
+	t := j.lastLines()
+	if judged != "" {
+		t = telling(judged)
+	}
+	if t != "" {
+		text += "\n" + indent(t)
+	}
+	text += "\nFull output: " + j.log
+	js := s.jobSet()
+	js.mu.Lock()
+	js.notices = append(js.notices, notice{job: j.id, text: text})
+	close(js.changed)
+	js.changed = make(chan struct{})
+	js.mu.Unlock()
+	s.mcpEvent("job", map[string]any{"id": j.id, "notice": what})
+}
+
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = s[:n-3] + "..."
+	}
+	return s
+}
+
+func indent(s string) string {
+	return "    " + strings.ReplaceAll(s, "\n", "\n    ")
+}
+
+// takeNotices returns the notices not yet given to the model, and marks
+// them given. id, when not 0, takes only that job's.
+func (s *Session) takeNotices(id int) []string {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	var out []string
+	for i := range js.notices {
+		n := &js.notices[i]
+		if n.delivered || (id != 0 && n.job != id) {
+			continue
+		}
+		n.delivered = true
+		out = append(out, n.text)
+	}
+	return out
+}
+
+// jobNote is the notices for the next status line, or "".
+func (s *Session) jobNote() string {
+	ns := s.takeNotices(0)
+	if len(ns) == 0 {
+		return ""
+	}
+	return "[harness] Background jobs:\n" + strings.Join(ns, "\n") + "\n"
+}
+
+// startJob starts command in a box of its own (with --sandbox) in dir.
+func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
+	if strings.TrimSpace(command) == "" {
+		return nil, errors.New("no command to run")
+	}
+	if dir == "" {
+		dir = s.Meta.Cwd
+	}
+	js := s.jobSet()
+	js.mu.Lock()
+	running := 0
+	for _, j := range js.jobs {
+		if j.running() {
+			running++
+		}
+	}
+	if running >= maxJobs {
+		js.mu.Unlock()
+		return nil, fmt.Errorf("%d jobs are running already: stop one first (studio-agent job stop <id>)", running)
+	}
+	js.next++
+	id := js.next
+	js.mu.Unlock()
+
+	logDir := filepath.Join(s.Dir, "jobs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return nil, err
+	}
+	logPath := filepath.Join(logDir, fmt.Sprintf("%d.log", id))
+	f, err := os.Create(logPath)
+	if err != nil {
+		return nil, err
+	}
+	j := &job{id: id, name: name, command: command, watch: strings.TrimSpace(watch), log: logPath,
+		started: time.Now(), done: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+	argv := append(slices.Clone(s.jobPrefix()), "bash", "-c", command)
+	// Not the prompt's context: the job outlives the command that started it.
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	cmd.Env = s.env()
+	out := &teeWriter{f: f, j: j}
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Stdin = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("starting the job: %w", err)
+	}
+	j.cmd = cmd
+	js.mu.Lock()
+	js.jobs = append(js.jobs, j)
+	js.mu.Unlock()
+	s.mcpEvent("job", map[string]any{"id": id, "started": true, "watch": j.watch != "", "decision": s.cfg.Decision != nil})
+	go func() {
+		err := cmd.Wait()
+		f.Close()
+		code := 0
+		if err != nil {
+			code = -1
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				code = ee.ExitCode()
+			}
+		}
+		j.mu.Lock()
+		j.exit = code
+		stopped := j.stopped
+		j.mu.Unlock()
+		if !stopped {
+			// What the watcher had not judged yet (a failure halfway through
+			// a test run) comes before the exit, which shows only the end.
+			s.judgeJob(j)
+			// Before done is closed, so whoever sees it ended finds the notice.
+			s.addNotice(j, fmt.Sprintf("exited with code %d after %s", code, time.Since(j.started).Round(time.Second)))
+		}
+		close(j.done)
+	}()
+	go s.watchJob(j, jobQuiet, jobMaxWait, jobMinGap)
+	return j, nil
+}
+
+// teeWriter writes a job's output to its log and to its watcher.
+type teeWriter struct {
+	mu sync.Mutex
+	f  *os.File
+	j  *job
+}
+
+func (w *teeWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, _ = w.f.Write(p)
+	return w.j.Write(p)
+}
+
+// watchJob judges a job's output as it comes, until the job ends.
+func (s *Session) watchJob(j *job, quiet, maxWait, minGap time.Duration) {
+	if s.cfg.Decision == nil {
+		return
+	}
+	var first, last time.Time
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	for {
+		select {
+		case <-j.done:
+			timer.Stop()
+			return
+		case <-j.kick:
+			now := time.Now()
+			if first.IsZero() {
+				first = now
+			}
+			wait := quiet
+			if d := first.Add(maxWait).Sub(now); d < wait {
+				wait = d
+			}
+			if d := last.Add(minGap).Sub(now); d > wait {
+				wait = d
+			}
+			if wait < 0 {
+				wait = 0
+			}
+			timer.Reset(wait)
+		case <-timer.C:
+			first, last = time.Time{}, time.Now()
+			s.judgeJob(j)
+		}
+	}
+}
+
+// judgeJob puts the job's unjudged output to the decision model.
+func (s *Session) judgeJob(j *job) {
+	if s.cfg.Decision == nil {
+		return
+	}
+	j.mu.Lock()
+	out := string(j.pending)
+	j.pending = nil
+	var qs []decide.Question
+	for _, q := range jobQuestions {
+		if !j.flagged[q.Name] {
+			qs = append(qs, q)
+		}
+	}
+	if j.watch != "" && !j.flagged["watch"] {
+		qs = append(qs, decide.Question{Name: "watch", Ask: "Does this output show the following? " + j.watch})
+	}
+	j.mu.Unlock()
+	if strings.TrimSpace(out) == "" || len(qs) == 0 {
+		return
+	}
+	if len(out) > jobEvidence {
+		out = out[len(out)-jobEvidence:]
+	}
+	evidence := fmt.Sprintf("A background job a coding agent started.\nCommand: %s\n\nIts newest output:\n%s", j.command, out)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, evidence, qs)
+	charge(s.Dir, "job_watch", s.cfg.Decision.Model, llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, err, map[string]any{"job": j.id})
+	if err != nil {
+		s.mcpEvent("job", map[string]any{"id": j.id, "watch_error": err.Error()})
+		return
+	}
+	// What one stretch of output showed is one notice.
+	var seen []string
+	for _, q := range qs {
+		p := probs[q.Name]
+		if p < jobThreshold {
+			continue
+		}
+		j.mu.Lock()
+		j.flagged[q.Name] = true
+		j.mu.Unlock()
+		what := map[string]string{
+			"ready":   "looks ready",
+			"failure": "shows a failure",
+			"input":   "looks like it is waiting for input",
+			"watch":   "shows what you asked to be told about (" + j.watch + ")",
+		}[q.Name]
+		seen = append(seen, fmt.Sprintf("%s (p %.2f)", what, p))
+	}
+	if len(seen) > 0 {
+		s.addNoticeWith(j, strings.Join(seen, "; ")+", says the decision model", out)
+	}
+}
+
+func (s *Session) findJob(id int) *job {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	for _, j := range js.jobs {
+		if j.id == id {
+			return j
+		}
+	}
+	return nil
+}
+
+// stopJob ends a job and everything it started, and waits for it.
+func stopJob(j *job) {
+	if !j.running() {
+		return
+	}
+	j.mu.Lock()
+	j.stopped = true
+	j.mu.Unlock()
+	_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGTERM)
+	select {
+	case <-j.done:
+	case <-time.After(5 * time.Second):
+		_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL)
+		<-j.done
+	}
+}
+
+// closeJobs ends the session's jobs.
+func (s *Session) closeJobs() {
+	js := s.jobSet()
+	js.mu.Lock()
+	jobs := slices.Clone(js.jobs)
+	js.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Add(1)
+		go func() { defer wg.Done(); stopJob(j) }()
+	}
+	wg.Wait()
+}
+
+// waitJob waits until a notice comes that the model has not seen (of job id,
+// or of any job when id is 0), or timeout. It returns the notices.
+func (s *Session) waitJob(ctx context.Context, id int, timeout time.Duration) ([]string, error) {
+	var only *job
+	if id != 0 {
+		if only = s.findJob(id); only == nil {
+			return nil, fmt.Errorf("no job %d", id)
+		}
+	}
+	deadline := time.After(timeout)
+	for {
+		js := s.jobSet()
+		js.mu.Lock()
+		changed := js.changed
+		js.mu.Unlock()
+		if ns := s.takeNotices(id); len(ns) > 0 {
+			return ns, nil
+		}
+		if id == 0 && !s.anyJobRunning() {
+			return nil, errors.New("no job is running, and none has news")
+		}
+		if only != nil && !only.running() {
+			only.mu.Lock()
+			code := only.exit
+			only.mu.Unlock()
+			return nil, fmt.Errorf("%s has ended (exit %d) and has no news since", only.label(), code)
+		}
+		select {
+		case <-changed:
+		case <-deadline:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (s *Session) anyJobRunning() bool {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	for _, j := range js.jobs {
+		if j.running() {
+			return true
+		}
+	}
+	return false
+}
+
+// runJob answers `studio-agent job ...`.
+func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
+	switch req.Kind {
+	case "job_start":
+		j, err := s.startJob(req.Name, req.Text, req.Watch, req.Cwd)
+		if err != nil {
+			return HelperResult{Error: err.Error()}
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s started; output goes to %s\n", j.label(), j.log)
+		if s.cfg.Decision != nil {
+			b.WriteString("A decision model reads its output as it comes. You are told, in the status line or when `studio-agent job wait` returns, when it looks ready, shows a failure, waits for input")
+			if j.watch != "" {
+				b.WriteString(", or shows: " + j.watch)
+			}
+			b.WriteString("; and when it exits.\n")
+		} else {
+			b.WriteString("No decision model is configured, so you are told only when it exits; read its log for the rest.\n")
+		}
+		b.WriteString("It runs until it exits, `studio-agent job stop " + fmt.Sprint(j.id) + "`, or the session ends.\n")
+		return HelperResult{Stdout: b.String()}
+	case "job_list":
+		js := s.jobSet()
+		js.mu.Lock()
+		jobs := slices.Clone(js.jobs)
+		js.mu.Unlock()
+		if len(jobs) == 0 {
+			return HelperResult{Stdout: "no jobs\n"}
+		}
+		var b strings.Builder
+		for _, j := range jobs {
+			state := "running " + time.Since(j.started).Round(time.Second).String()
+			if !j.running() {
+				j.mu.Lock()
+				state = fmt.Sprintf("exited %d", j.exit)
+				j.mu.Unlock()
+			}
+			fmt.Fprintf(&b, "%d\t%s\t%s\t%s\t%s\n", j.id, state, j.name, oneLine(j.command, 60), j.log)
+		}
+		return HelperResult{Stdout: b.String()}
+	case "job_stop":
+		j := s.findJob(req.ID)
+		if j == nil {
+			return HelperResult{Error: fmt.Sprintf("no job %d", req.ID)}
+		}
+		stopJob(j)
+		j.mu.Lock()
+		code := j.exit
+		j.mu.Unlock()
+		return HelperResult{Stdout: fmt.Sprintf("%s stopped (exit %d)\n", j.label(), code)}
+	case "job_wait":
+		t := time.Duration(req.TimeoutS) * time.Second
+		if t <= 0 {
+			t = 10 * time.Minute
+		}
+		ns, err := s.waitJob(ctx, req.ID, t)
+		if err != nil {
+			return HelperResult{Error: err.Error()}
+		}
+		if len(ns) == 0 {
+			return HelperResult{Stdout: fmt.Sprintf("nothing to report after %s\n", t)}
+		}
+		return HelperResult{Stdout: strings.Join(ns, "\n") + "\n"}
+	}
+	return HelperResult{Error: "unknown job request " + req.Kind}
+}

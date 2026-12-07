@@ -9,8 +9,8 @@ import (
 
 // The core prompt follows "Freehand: The Bitter Lesson Comes to Agent
 // Harnesses" (arXiv 2612.02442, Appendix B): say what the loop does and
-// decide nothing else. What follows it are facts about this environment, not
-// rules about how to work.
+// decide nothing else. What follows it are facts about this environment, and
+// one paragraph on approach (approachPrompt).
 const taskPrompt = `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.`
 
 const interactivePrompt = `You are an agent working with a person, who can see your work and interrupt it. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the request and how you use your context are yours to manage. Ask when the request is ambiguous or before something hard to undo; otherwise carry on, giving it your best effort.`
@@ -22,6 +22,16 @@ Tool: bash; calls made in one reply run at the same time.
 Your editable context is stored in %[1]s. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as %[2]s to %[1]s; you will see it on the next turn.
 
 After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time, and the time left when the driver has set a limit for the turn. `
+
+// approachPrompt says how to approach four kinds of work. Kept sessions
+// showed the agent opening every task the same way: it never showed a bug
+// failing before fixing it, never checked a fix the ticket proposed, never
+// searched, and never planned, even on tasks cut off at the turn limit. It
+// also answered questions about itself from guesses. The model can tell
+// which kind of work it has; it had not been asked to work differently.
+const approachPrompt = `
+
+How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
 
 const taskEnd = `When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`
 
@@ -49,7 +59,7 @@ const transcriptRef = "$STUDIO_AGENT_SESSION/transcript.json"
 
 // knownTools are commands worth telling the model about when they are
 // installed. One line each: what it is for, not when to use it. With the
-// studio-agent lines in systemPrompt, the whole list stays under 130 words.
+// studio-agent lines in systemPrompt, the whole list stays under 160 words.
 var knownTools = []struct{ name, what string }{
 	{"tsrefactor", "read-only TypeScript context for a change (callers, callees, types, tests)"},
 	{"redline", "measured evidence about a change (`redline run`)"},
@@ -92,6 +102,7 @@ func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, 
 			fmt.Fprintf(&b, "- %s: %s\n", t.name, t.what)
 		}
 	}
+	fmt.Fprintf(&b, "- %s job start [-watch \"<what, in words>\"] -- <cmd> / job wait / job stop <id>: background jobs that outlast the command; you are told when one is ready, fails, waits for input or exits.\n", self)
 	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: replace one exact block of text; for a small change to one file. Stdin: old, a line `=======`, new; old must occur once (-all: each).\n", self)
 	if len(tiers) > 0 {
 		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model; stdin is added.\n", self, strings.Join(tiers, "|"))
@@ -107,6 +118,7 @@ func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, 
 		fmt.Fprintf(&b, "- %[1]s mcp list [server] / mcp call <server> <tool> '<json>': tools of MCP servers (%[2]s); list shows each tool's input schema.\n", self, strings.Join(mcp, ", "))
 	}
 	b.WriteString("What these calls cost is included in the line the framework appends.")
+	fmt.Fprintf(&b, approachPrompt, SessionEnv, self)
 
 	for _, e := range extra {
 		if e = strings.TrimSpace(e); e != "" {

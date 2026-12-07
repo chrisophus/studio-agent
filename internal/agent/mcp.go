@@ -96,6 +96,7 @@ func (s *Session) SetMCPServers(servers []config.MCPServer) {
 // browser. A session can be prompted again afterwards; its servers are
 // started again, and its browser on the next `studio-agent browser`.
 func (s *Session) Close() {
+	s.closeJobs()
 	s.closeBrowser()
 	s.mcpMu.Lock()
 	h := s.mcp

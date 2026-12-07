@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,6 +65,14 @@ func main() {
 		} else {
 			err = helper(ctx, agent.HelperRequest{Kind: "browser"})
 		}
+	case "job":
+		err = cmdJob(ctx, args)
+	case "about":
+		if len(args) > 0 {
+			err = errors.New("usage: studio-agent about")
+		} else {
+			err = helper(ctx, agent.HelperRequest{Kind: "about"})
+		}
 	case "stats":
 		err = cmdStats(args)
 	case "version":
@@ -102,6 +111,13 @@ func usage() {
                                           call an MCP tool and print its result
   studio-agent browser                    start the session's headless Chromium (it lasts the
                                           session) and print its DevTools address
+  studio-agent job start [-name N] [-watch "<what to be told about>"] -- <command>
+                                          run a command in the background for the session; a
+                                          decision model reads its output and the agent is told
+                                          when it is ready, fails, waits for input or exits
+  studio-agent job list | job stop <id> | job wait [id] [-timeout 600]
+                                          (wait returns when a job has news, or at the timeout)
+  studio-agent about                      what this agent is, its models, commands and sandbox
   studio-agent version [-json]
   studio-agent stats [-json] [-since 24h] [dir ...]
                                           (-curve <session>: context size of each model call)
@@ -454,6 +470,82 @@ func cmdMCP(ctx context.Context, args []string) error {
 		return helper(ctx, req)
 	}
 	return errors.New(use)
+}
+
+func cmdJob(ctx context.Context, args []string) error {
+	const use = `usage: studio-agent job start [-name N] [-watch "<what>"] -- <command> | job list | job stop <id> | job wait [id] [-timeout 600]`
+	if len(args) == 0 {
+		return errors.New(use)
+	}
+	switch args[0] {
+	case "start":
+		fs := flag.NewFlagSet("job start", flag.ContinueOnError)
+		name := fs.String("name", "", "a short name for the job")
+		watch := fs.String("watch", "", "what else to be told about, in words (e.g. \"the migration finished\")")
+		if err := fs.Parse(args[1:]); err != nil {
+			return errors.New(use)
+		}
+		command := jobCommand(fs.Args())
+		if strings.TrimSpace(command) == "" {
+			return errors.New(use)
+		}
+		cwd, _ := os.Getwd()
+		return helper(ctx, agent.HelperRequest{Kind: "job_start", Name: *name, Watch: *watch, Text: command, Cwd: cwd})
+	case "list":
+		return helper(ctx, agent.HelperRequest{Kind: "job_list"})
+	case "stop":
+		if len(args) != 2 {
+			return errors.New(use)
+		}
+		id, err := strconv.Atoi(args[1])
+		if err != nil {
+			return errors.New(use)
+		}
+		return helper(ctx, agent.HelperRequest{Kind: "job_stop", ID: id})
+	case "wait":
+		fs := flag.NewFlagSet("job wait", flag.ContinueOnError)
+		timeout := fs.Int("timeout", 600, "seconds to wait for news")
+		if err := fs.Parse(args[1:]); err != nil {
+			return errors.New(use)
+		}
+		req := agent.HelperRequest{Kind: "job_wait", TimeoutS: *timeout}
+		if fs.NArg() > 1 {
+			return errors.New(use)
+		}
+		if fs.NArg() == 1 {
+			id, err := strconv.Atoi(fs.Arg(0))
+			if err != nil {
+				return errors.New(use)
+			}
+			req.ID = id
+		}
+		return helper(ctx, req)
+	}
+	return errors.New(use)
+}
+
+// jobCommand is the shell command a job runs: one argument is a shell
+// command as it stands (job start -- 'make dev && tail -f log'); several are a
+// program and its arguments, each quoted so it reaches the program whole
+// (job start -- bash -c 'sleep 20; echo done').
+func jobCommand(args []string) string {
+	if len(args) == 1 {
+		return args[0]
+	}
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = shellQuote(a)
+	}
+	return strings.Join(q, " ")
+}
+
+func shellQuote(a string) string {
+	if a != "" && strings.IndexFunc(a, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:,+@%", r))
+	}) < 0 {
+		return a
+	}
+	return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 }
 
 func cmdStats(args []string) error {

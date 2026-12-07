@@ -403,7 +403,16 @@ func resolvArgs() []string {
 // sandboxPrefix is the command line that starts a boxed command: bwrap and
 // its arguments, to which the command itself is appended. It is nil when
 // commands are not boxed.
-func (s *Session) sandboxPrefix() []string {
+func (s *Session) sandboxPrefix() []string { return s.boxPrefix(true) }
+
+// jobPrefix is sandboxPrefix for a background job, whose box gets the
+// session directory read-only as a whole. A job's box is set up while the
+// session goes on (the turn that started it may end and save meta.json
+// then), and binding meta.json over itself races with that save, which
+// replaces the file. A job writes its log through the agent, not the box.
+func (s *Session) jobPrefix() []string { return s.boxPrefix(false) }
+
+func (s *Session) boxPrefix(sessionRW bool) []string {
 	sb := currentSandbox()
 	if sb == nil {
 		return nil
@@ -439,15 +448,19 @@ func (s *Session) sandboxPrefix() []string {
 	// another session's meta.json, or a new session, could name a directory
 	// that a later load binds writable.
 	ro = append(ro, evalOr(Home()))
-	rw = append(rw, evalOr(s.Dir))
-	if s.socket != "" {
+	if sessionRW {
+		rw = append(rw, evalOr(s.Dir))
+	} else {
+		ro = append(ro, evalOr(s.Dir))
+	}
+	if s.socket != "" && sessionRW {
 		rw = append(rw, filepath.Dir(s.socket))
 	}
 	rw = append(rw, sb.RW...)
 	// The session's meta.json holds the working directory the next turn
 	// binds writable, so a command must not rewrite it.
 	var roFiles []string
-	if m := filepath.Join(evalOr(s.Dir), "meta.json"); fileExists(m) {
+	if m := filepath.Join(evalOr(s.Dir), "meta.json"); sessionRW && fileExists(m) {
 		roFiles = append(roFiles, m)
 	}
 	roFiles = append(roFiles, gitConfigPaths(cwd, common, gitDir)...)

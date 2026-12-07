@@ -55,6 +55,13 @@ type HelperRequest struct {
 	Args   string `json:"args,omitempty"`
 	// N is how many results search lists.
 	N int `json:"n,omitempty"`
+	// Name, Watch, ID and TimeoutS are a background job's (Kind "job_start",
+	// "job_list", "job_stop" or "job_wait"): Text is the command, Watch what
+	// else the model wants to be told about, TimeoutS how long job_wait waits.
+	Name     string `json:"name,omitempty"`
+	Watch    string `json:"watch,omitempty"`
+	ID       int    `json:"id,omitempty"`
+	TimeoutS int    `json:"timeout_s,omitempty"`
 }
 
 // HelperResult is what the helper prints and whether it failed.
@@ -78,8 +85,10 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		res, err = helperSub(ctx, cfg, dir, req)
 	case "decide":
 		res, err = helperDecide(ctx, cfg, dir, req)
-	case "mcp_list", "mcp_call":
-		err = fmt.Errorf("MCP servers belong to a session: run this from a command the agent started")
+	case "mcp_list", "mcp_call", "job_start", "job_list", "job_stop", "job_wait":
+		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", strings.SplitN(req.Kind, "_", 2)[0])
+	case "about":
+		err = fmt.Errorf("about describes a session: run this from a command the agent started")
 	default:
 		err = fmt.Errorf("unknown helper %q", req.Kind)
 	}
@@ -349,6 +358,10 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 			res = s.runMCP(ctx, req)
 		} else if req.Kind == "browser" {
 			res = s.runBrowser(ctx)
+		} else if strings.HasPrefix(req.Kind, "job_") {
+			res = s.runJob(ctx, req)
+		} else if req.Kind == "about" {
+			res = HelperResult{Stdout: s.about()}
 		} else {
 			res = RunHelper(ctx, s.cfg, s.Dir, req)
 		}
