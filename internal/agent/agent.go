@@ -785,6 +785,8 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	// that a second finish always ends it.
 	var cmds []Ran
 	checked := false
+	// jobsTold: a finish with a job still running is told so once per prompt.
+	jobsTold := false
 
 	// fallback is the conversation to return to if the API refuses one the
 	// model edited.
@@ -885,6 +887,16 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					"[harness] Your reply reached the output limit and was cut off. Continue from where it stopped.", nil))
 				_ = s.save()
 				continue
+			}
+			if !jobsTold && reply.Stop == llm.StopEnd {
+				jobsTold = true
+				if note := s.runningJobsNote(); note != "" {
+					s.messages = append(s.messages, s.client.UserMessage(note, nil))
+					if err := s.save(); err != nil {
+						return Result{}, err
+					}
+					continue
+				}
 			}
 			if !checked && reply.Stop == llm.StopEnd {
 				checked = true

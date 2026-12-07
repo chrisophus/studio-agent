@@ -88,7 +88,7 @@ func (s *Session) about() string {
 	if len(tools) > 0 {
 		fmt.Fprintf(&b, "- Also installed: %s.\n", strings.Join(tools, ", "))
 	}
-	b.WriteString("- Nothing wakes the agent between prompts; a job's news reaches it with the next prompt, or at once with `job wait`.\n")
+	b.WriteString("- A job lasts as long as this agent process. Some drivers (`studio-agent run`, Sandbox Studio) start the process for one turn and end it, and its jobs, when the turn ends; others (an editor such as Zed) keep it between prompts, and a job's news then comes with the next prompt. Nothing wakes an idle agent; `job wait` gets news at once.\n")
 
 	b.WriteString("\nWhere commands run\n")
 	if sb := currentSandbox(); sb != nil {

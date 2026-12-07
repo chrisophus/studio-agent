@@ -642,11 +642,17 @@ N] [-watch "<what>"] -- <command>` has the agent process start it, in a box of
 its own with the same rules as a command's, in the command's directory. It
 runs until it exits, `studio-agent job stop <id>`, or the session closes. Its
 output goes to `jobs/<id>.log` in the session directory; `job list` shows the
-jobs.
+jobs. A job lasts only as long as the agent process: `studio-agent run`, and
+drivers such as Sandbox Studio that start the agent for each turn, end its
+jobs with the turn. So the prompt tells the model to `job wait` for a result
+it needs, and a model that ends its turn with a job still running is told so
+once (which jobs, and that they may end now) and may wait for it, stop it, or
+say in its reply that it runs.
 
 The model does not read that output as it comes; the decision model does.
-Each new stretch of output (once it has been quiet for 2 seconds, or 15
-seconds into a steady stream, at most every 5 seconds) is put to it with
+Each new stretch of output (once it has been quiet for 2 seconds, or 5
+seconds into a steady stream, at most every 3 seconds, and whatever is left
+when the job exits) is put to it with
 three questions: is the program ready (listening, serving, watching), does it
 show a failure to act on (an error, a crash, failing tests), and is it waiting
 for a person's input; plus, with `-watch`, whether it shows what the model
@@ -660,8 +666,9 @@ A yes, and the job's exit, become a notice: the job, what was seen, its last
 lines and its log. The model gets it in the next status line while it works;
 `studio-agent job wait [id] [-timeout 600]` returns as soon as one comes, so
 the model can start a server and wait until it is ready; and notices that come
-while the agent is idle come with the next prompt. Nothing wakes an idle agent
-by itself: ACP has no way for an agent to start a turn. Without a decision
+while the agent is idle come with the next prompt, under a driver that keeps
+the agent running between prompts. Nothing wakes an idle agent by itself: ACP
+has no way for an agent to start a turn. Without a decision
 model only exits are notices. Each judgment is a `job_watch` line in the
 ledger.
 

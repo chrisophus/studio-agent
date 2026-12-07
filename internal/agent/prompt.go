@@ -102,7 +102,7 @@ func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, 
 			fmt.Fprintf(&b, "- %s: %s\n", t.name, t.what)
 		}
 	}
-	fmt.Fprintf(&b, "- %s job start [-watch \"<what, in words>\"] -- <cmd> / job wait / job stop <id>: background jobs that outlast the command; you are told when one is ready, fails, waits for input or exits.\n", self)
+	fmt.Fprintf(&b, "- %s job start [-watch \"<what, in words>\"] -- <cmd> / job wait / job stop <id>: background jobs that outlast the command, maybe not your turn; you hear when one is ready, fails, waits or exits.\n", self)
 	fmt.Fprintf(&b, "- %s edit <file> [-all] [-sep <marker>]: replace one exact block of text; for a small change to one file. Stdin: old, a line `=======`, new; old must occur once (-all: each).\n", self)
 	if len(tiers) > 0 {
 		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model; stdin is added.\n", self, strings.Join(tiers, "|"))

@@ -260,3 +260,39 @@ func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
 		}
 	}
 }
+
+// A turn that ends with a job running is told once which jobs run and that
+// they may end with it; the second finish ends the turn.
+func TestEndingATurnWithAJobRunningIsToldOnce(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "done"}, fakellm.Step{Text: "it keeps running"})
+	s, err := New(guidedConfig(t, f, nil, nil), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Name: "web", Text: "exec sleep 60"})
+	res, err := s.Prompt(context.Background(), "start the server", nil, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "it keeps running" {
+		t.Errorf("reply = %q", res.Text)
+	}
+	second := strings.Join(f.Messages(1), "\n")
+	if !strings.Contains(second, "job 1 (web) is still running") || !strings.Contains(second, "job wait") {
+		t.Errorf("the second call lacks the note:\n%s", second)
+	}
+
+	// With nothing running, a finish is not held up.
+	g := fakellm.New(t, fakellm.Step{Text: "done"})
+	s2, err := New(guidedConfig(t, g, nil, nil), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s2.Close)
+	s2.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exit 0"})
+	<-s2.findJob(1).done
+	if res, err := s2.Prompt(context.Background(), "hi", nil, Events{}); err != nil || res.Text != "done" {
+		t.Errorf("finish with an ended job: %+v, %v", res, err)
+	}
+}
