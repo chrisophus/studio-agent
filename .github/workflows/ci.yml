@@ -51,6 +51,12 @@ jobs:
         run: go build ./...
       - name: Test
         run: go test -race -count=1 ./...
+      - name: GoReleaser config
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
       - name: Sandbox tests ran, none skipped
         run: |
           go test -count=1 -v ./internal/agent -run Sandbox | tee sandbox.txt
