@@ -146,6 +146,10 @@ type Session struct {
 	// has started it.
 	browserMu sync.Mutex
 	browser   *sessionBrowser
+	// jobs are the background jobs `studio-agent job start` started, and
+	// what their watchers have to say.
+	jobsOnce sync.Once
+	jobs     *jobSet
 	// warned is set from the call that crossed the context warning level until
 	// the context drops below it again; warning is the sentence the next
 	// status line carries.
@@ -769,6 +773,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		stopHelpers = func() {}
 	}
 	defer func() { stopHelpers(); s.noHelpers = "" }()
+	// What background jobs said while the agent was idle comes with the prompt.
+	if note := s.jobNote(); note != "" {
+		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
+	}
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
@@ -942,6 +950,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			note += n
 		}
 		note += s.takeWarning()
+		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()
 		results := s.client.ToolResults(reply.Calls, outputs, note+footer)

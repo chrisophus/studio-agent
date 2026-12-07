@@ -1,0 +1,262 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+)
+
+// fastWatch makes the job watcher judge output soon after it comes.
+func fastWatch(t *testing.T) {
+	q, m, g := jobQuiet, jobMaxWait, jobMinGap
+	jobQuiet, jobMaxWait, jobMinGap = 100*time.Millisecond, 300*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { jobQuiet, jobMaxWait, jobMinGap = q, m, g })
+}
+
+func jobSession(t *testing.T, d *fakellm.Decisions) *Session {
+	t.Helper()
+	s, err := New(guidedConfig(t, fakellm.New(t), nil, d), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestJobWaitReturnsWhenTheDecisionModelSaysReady(t *testing.T) {
+	fastWatch(t)
+	d := fakellm.NewDecisions(t, map[string]float64{"ready": 0.95})
+	s := jobSession(t, d)
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Name: "web", Text: "echo listening on :8080; exec sleep 60"})
+	if res.Error != "" || !strings.Contains(res.Stdout, "job 1 (web) started") {
+		t.Fatalf("start: %+v", res)
+	}
+	got := s.runJob(context.Background(), HelperRequest{Kind: "job_wait", ID: 1, TimeoutS: 10})
+	if got.Error != "" || !strings.Contains(got.Stdout, "looks ready") || !strings.Contains(got.Stdout, "listening on :8080") {
+		t.Fatalf("wait: %+v", got)
+	}
+	inputs, _ := d.Calls()
+	if len(inputs) == 0 || !strings.Contains(inputs[0], "listening on :8080") || !strings.Contains(inputs[0], "exec sleep 60") {
+		t.Errorf("the decision model was not shown the command and its output: %q", inputs)
+	}
+	if note := s.jobNote(); note != "" {
+		t.Errorf("a notice job wait returned comes again in the status line: %q", note)
+	}
+	if j := s.findJob(1); !j.running() {
+		t.Error("the job ended")
+	}
+	if strings.Contains(s.runJob(context.Background(), HelperRequest{Kind: "job_list"}).Stdout, "running") == false {
+		t.Error("job list does not show it running")
+	}
+}
+
+func TestAFlaggedQuestionIsNotAskedAgain(t *testing.T) {
+	fastWatch(t)
+	d := fakellm.NewDecisions(t, map[string]float64{"ready": 0.95})
+	s := jobSession(t, d)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "echo up; sleep 1; echo more; exec sleep 60"})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, names := d.Calls(); len(names) >= 2 {
+			if slices.Contains(names[1], "ready") {
+				t.Errorf("ready was asked again: %v", names)
+			}
+			if !slices.Contains(names[1], "failure") {
+				t.Errorf("the other questions were not asked again: %v", names)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			_, names := d.Calls()
+			t.Fatalf("the second output was not judged: %v", names)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ns := s.takeNotices(0); len(ns) != 1 {
+		t.Errorf("notices = %q, want one", ns)
+	}
+}
+
+func TestAJobsExitReachesTheNextStatusLineAndPrompt(t *testing.T) {
+	s := jobSession(t, nil) // no decision model: only the exit is news
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "echo built; exit 3"})
+	if !strings.Contains(res.Stdout, "told only when it exits") {
+		t.Errorf("start does not say what it will be told: %q", res.Stdout)
+	}
+	<-s.findJob(1).done
+	note := s.jobNote()
+	if !strings.Contains(note, "exited with code 3") || !strings.Contains(note, "built") || !strings.Contains(note, "jobs/1.log") {
+		t.Fatalf("note = %q", note)
+	}
+	if again := s.jobNote(); again != "" {
+		t.Errorf("the notice came twice: %q", again)
+	}
+
+	// One that ends while the agent is idle comes with the next prompt.
+	f := fakellm.New(t, fakellm.Step{Text: "ok"})
+	s2, err := New(guidedConfig(t, f, nil, nil), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s2.Close)
+	s2.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "echo migrated; exit 0"})
+	<-s2.findJob(1).done
+	if _, err := s2.Prompt(context.Background(), "what happened?", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := strings.Join(f.Messages(0), "\n"); !strings.Contains(msgs, "what happened?") || !strings.Contains(msgs, "exited with code 0") {
+		t.Errorf("the prompt lacks the job's news:\n%s", msgs)
+	}
+}
+
+func TestJobStopAndWaitOnAnEndedJob(t *testing.T) {
+	s := jobSession(t, nil)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exec sleep 60"})
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_stop", ID: 1})
+	if res.Error != "" || !strings.Contains(res.Stdout, "stopped") {
+		t.Fatalf("stop: %+v", res)
+	}
+	if note := s.jobNote(); note != "" {
+		t.Errorf("a job the model stopped is news: %q", note)
+	}
+	if w := s.runJob(context.Background(), HelperRequest{Kind: "job_wait", ID: 1, TimeoutS: 5}); !strings.Contains(w.Error, "has ended") {
+		t.Errorf("wait on an ended job: %+v", w)
+	}
+	if w := s.runJob(context.Background(), HelperRequest{Kind: "job_wait", TimeoutS: 5}); !strings.Contains(w.Error, "no job is running") {
+		t.Errorf("wait with nothing running: %+v", w)
+	}
+	if w := s.runJob(context.Background(), HelperRequest{Kind: "job_stop", ID: 9}); !strings.Contains(w.Error, "no job 9") {
+		t.Errorf("stop of a job that does not exist: %+v", w)
+	}
+}
+
+// Under --sandbox a job outlives the command that started it, keeps the
+// box's rules, and ends with the session.
+func TestSandboxedJobOutlivesItsCommand(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	secret := filepath.Join(home, "secret.txt")
+	mustWrite(t, secret, "do not read")
+	s := sandboxSession(t, proj)
+	t.Cleanup(s.Close)
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start",
+		Text: "cat " + secret + " > seen.txt 2>&1; touch " + filepath.Join(home, "made.txt") + " 2>/dev/null; while :; do date +%s%N > tick; sleep 0.1; done"})
+	if res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	if out, exit := runIn(t, s, "true"); exit != 0 {
+		t.Fatalf("a command: %s", out)
+	}
+	tick := filepath.Join(proj, "tick")
+	time.Sleep(500 * time.Millisecond)
+	a, _ := os.ReadFile(tick)
+	time.Sleep(400 * time.Millisecond)
+	b, _ := os.ReadFile(tick)
+	if len(a) == 0 || string(a) == string(b) {
+		t.Fatalf("the job is not running after a command ended: %q, %q", a, b)
+	}
+	if seen, _ := os.ReadFile(filepath.Join(proj, "seen.txt")); strings.Contains(string(seen), "do not read") {
+		t.Errorf("the job read a file the box hides: %q", seen)
+	}
+	if _, err := os.Stat(filepath.Join(home, "made.txt")); err == nil {
+		t.Error("the job wrote into the host's home")
+	}
+	pid := s.findJob(1).cmd.Process.Pid
+	s.Close()
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Error("the job still runs after Close")
+	}
+}
+
+func TestAboutSaysWhatTheSessionHas(t *testing.T) {
+	d := fakellm.NewDecisions(t, nil)
+	s := jobSession(t, d)
+	a := s.about()
+	for _, want := range []string{"studio-agent", "at the same time", "transcript.json", "job start", "mcp list|call: MCP client",
+		"decision model", "Directly on the host", "claude-opus-5-5 (runs this session)"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("about lacks %q:\n%s", want, a)
+		}
+	}
+
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	sb := sandboxSession(t, proj)
+	a = sb.about()
+	for _, want := range []string{"bubblewrap", "ends with it", "is empty in the box", "that is the sandbox, not the disk", "--sandbox-ro"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("sandboxed about lacks %q:\n%s", want, a)
+		}
+	}
+}
+
+// Output the watcher had not judged when the job exited is judged before the
+// exit is told, and the notice shows the failing lines, not just the end.
+func TestUnjudgedOutputIsJudgedBeforeTheExit(t *testing.T) {
+	q, m := jobQuiet, jobMaxWait
+	jobQuiet, jobMaxWait = time.Hour, time.Hour // a stream the watcher never paused on
+	t.Cleanup(func() { jobQuiet, jobMaxWait = q, m })
+	d := fakellm.NewDecisions(t, map[string]float64{"failure": 0.9})
+	s := jobSession(t, d)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start",
+		Text: "echo ok 1; echo 'FAIL test_total: got 0'; echo '    total_test.go:8'; for i in $(seq 2 60); do echo ok $i; done; exit 1"})
+	<-s.findJob(1).done
+	ns := s.takeNotices(1)
+	if len(ns) != 2 || !strings.Contains(ns[0], "shows a failure") || !strings.Contains(ns[1], "exited with code 1") {
+		t.Fatalf("notices = %q", ns)
+	}
+	if !strings.Contains(ns[0], "FAIL test_total: got 0") || !strings.Contains(ns[0], "total_test.go:8") {
+		t.Errorf("the failure notice does not show the failing lines:\n%s", ns[0])
+	}
+}
+
+// A job's box comes up while the session saves meta.json, which replaces the
+// file; the box must not depend on that file staying put, nor let the job
+// write the session's files.
+func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
+	s := sandboxSession(t, proj)
+	t.Cleanup(s.Close)
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = s.save()
+			}
+		}
+	}()
+	for i := 1; i <= 10; i++ {
+		res := s.runJob(context.Background(), HelperRequest{Kind: "job_start",
+			Text: "echo x > $STUDIO_AGENT_SESSION/meta.json 2>/dev/null && echo WROTE; echo started"})
+		if res.Error != "" {
+			t.Fatal(res.Error)
+		}
+		<-s.findJob(i).done
+		log, _ := os.ReadFile(s.findJob(i).log)
+		if !strings.Contains(string(log), "started") {
+			close(stop)
+			t.Fatalf("job %d did not start: %s", i, log)
+		}
+		if strings.Contains(string(log), "WROTE") {
+			t.Errorf("job %d wrote the session's meta.json", i)
+		}
+	}
+	close(stop)
+}

@@ -47,8 +47,8 @@ func TestToolListStaysShort(t *testing.T) {
 		}
 	}
 	list := toolList(systemPrompt("", "t.json", "img", "studio-agent", []string{"cheap", "strong"}, true, true, nil))
-	if n := len(strings.Fields(list)); n >= 130 {
-		t.Errorf("the tool list is %d words, want under 130:\n%s", n, list)
+	if n := len(strings.Fields(list)); n >= 160 {
+		t.Errorf("the tool list is %d words, want under 160:\n%s", n, list)
 	}
 	for _, want := range []string{"- tsrefactor: ", "- redline: ", "studio-agent edit", "studio-agent sub", "studio-agent ask"} {
 		if !strings.Contains(list, want) {
@@ -117,5 +117,17 @@ func TestSessionModeRecorded(t *testing.T) {
 	}
 	if _, err := New(cfg, Options{Cwd: t.TempDir(), Mode: "chat"}); err == nil {
 		t.Error("mode chat accepted")
+	}
+}
+
+func TestPromptSaysHowToApproachWork(t *testing.T) {
+	for _, mode := range []string{ModeTask, ModeInteractive} {
+		p := systemPrompt(mode, "t.json", "img", "studio-agent", nil, false, false, nil)
+		for _, want := range []string{"show it failing", "check that it is right before building it", "look them up",
+			"$STUDIO_AGENT_SESSION/plan.md", "run `studio-agent about`", "studio-agent job start"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("%s prompt lacks %q", mode, want)
+			}
+		}
 	}
 }

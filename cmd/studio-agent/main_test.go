@@ -188,3 +188,16 @@ func TestSearchRejectsABadQueryOrCount(t *testing.T) {
 		t.Fatalf("n=0: err = %v", err)
 	}
 }
+
+func TestJobCommandKeepsEachArgumentWhole(t *testing.T) {
+	for args, want := range map[string]string{
+		"make dev && tail -f log":           "make dev && tail -f log",
+		"bash\x00-c\x00sleep 20; echo done": `bash -c 'sleep 20; echo done'`,
+		"python3\x00server.py":              "python3 server.py",
+		"echo\x00it's":                      `echo 'it'\''s'`,
+	} {
+		if got := jobCommand(strings.Split(args, "\x00")); got != want {
+			t.Errorf("%q: %q, want %q", args, got, want)
+		}
+	}
+}
