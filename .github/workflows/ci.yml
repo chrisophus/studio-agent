@@ -36,6 +36,15 @@ jobs:
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
+      - name: Shell scripts
+        run: |
+          sh -n install.sh
+          # The self-hosted runner may not have shellcheck; run it when present.
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck install.sh
+          else
+            echo "::warning::shellcheck not installed on this runner; skipped"
+          fi
       - name: Vet
         run: go vet ./...
       - name: Build

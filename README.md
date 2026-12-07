@@ -10,6 +10,29 @@ reports that this beats each vendor's own harness on frontier models at about
 half the cost, and loses to them on mid-tier models. So here the strong model
 runs the loop, and the cheaper models are commands it can call.
 
+## Install
+
+Any one of these:
+
+```sh
+# a release binary (linux or darwin, amd64 or arm64) into ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/chrisophus/studio-agent/main/install.sh | sh
+
+# with Go
+go install github.com/chrisophus/studio-agent/cmd/studio-agent@latest
+
+# from a clone: see "Building" below
+```
+
+`install.sh` installs the latest release, or the one in `STUDIO_AGENT_VERSION`
+(for example `v1.2.3`), into `$INSTALL_DIR` (`~/.local/bin` by default). It
+checks the archive's SHA-256 against the release's `checksums.txt`, needs no
+`sudo`, and says so when the directory is not on your `PATH`. Check the result
+with `studio-agent version`.
+
+`--sandbox` needs Linux and bubblewrap. For the API key and the config file,
+see "Models".
+
 ## What the agent is
 
 - **One loop.** Send the conversation, run the bash calls the model makes,
@@ -887,6 +910,8 @@ files like `/etc/sandbox-studio/env` or `/etc/redline/env`. Name them with
 /etc/redline/env`); nothing is hidden unless you do.
 
 ## Building
+
+From a clone:
 
 ```sh
 go build -o bin/studio-agent ./cmd/studio-agent
