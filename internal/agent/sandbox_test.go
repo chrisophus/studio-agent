@@ -490,7 +490,7 @@ func TestSandboxHidesTopLevelDirectories(t *testing.T) {
 	// The box binds some directories on purpose, and the path components
 	// leading to them show in the listing; wherever the checkout and TMPDIR
 	// are, that is all that may show.
-	bound := append([]string{proj, home, s.Dir, os.TempDir(), mustGetwd(t), agentDir()},
+	bound := append([]string{proj, home, s.Dir, agentDir()},
 		toolDirs(home, os.Getenv("PATH"))...)
 	for i, b := range bound {
 		bound[i] = evalOr(b)
