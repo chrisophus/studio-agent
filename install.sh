@@ -48,7 +48,7 @@ if [ -z "$tag" ]; then
   [ -z "${STUDIO_AGENT_BASE_URL:-}" ] || die "STUDIO_AGENT_BASE_URL needs STUDIO_AGENT_VERSION"
   tag=$(fetch "https://api.github.com/repos/$repo/releases/latest" - |
     sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-  [ -n "$tag" ] || die "could not find the latest release of $repo"
+  [ -n "$tag" ] || die "could not find the latest release of $repo (GitHub may be rate-limiting you; set STUDIO_AGENT_VERSION, for example v1.0.0, to skip the lookup)"
 fi
 case $tag in v*) ;; *) tag=v$tag ;; esac
 version=${tag#v}
@@ -80,9 +80,12 @@ tar -xzf "$tmp/$archive" -C "$tmp/x" studio-agent || die "$archive has no studio
 dir=${INSTALL_DIR:-$HOME/.local/bin}
 mkdir -p "$dir"
 # Copy next to the target and rename, so a running studio-agent is replaced, not overwritten.
-cp "$tmp/x/studio-agent" "$dir/.studio-agent.new"
-chmod 755 "$dir/.studio-agent.new"
-mv -f "$dir/.studio-agent.new" "$dir/studio-agent"
+new=$dir/.studio-agent.new
+trap 'rm -rf "$tmp" "$new"' EXIT INT TERM
+rm -f "$new"
+cp "$tmp/x/studio-agent" "$new"
+chmod 755 "$new"
+mv -f "$new" "$dir/studio-agent"
 
 echo "Installed $dir/studio-agent"
 "$dir/studio-agent" version
