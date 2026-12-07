@@ -23,6 +23,7 @@ type Event struct {
 	Time time.Time `json:"time"`
 	// Type is "prompt", "model", "command", "edit", "reread", "tier",
 	// "checks", "mcp" (a call), "mcp_start" (a server started or failed),
+	// "browser" (the session's browser started, or failed to),
 	// "context_warning" or "compact".
 	Type string `json:"type"`
 

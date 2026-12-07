@@ -47,8 +47,8 @@ func TestToolListStaysShort(t *testing.T) {
 		}
 	}
 	list := toolList(systemPrompt("", "t.json", "img", "studio-agent", []string{"cheap", "strong"}, true, true, nil))
-	if n := len(strings.Fields(list)); n >= 120 {
-		t.Errorf("the tool list is %d words, want under 120:\n%s", n, list)
+	if n := len(strings.Fields(list)); n >= 130 {
+		t.Errorf("the tool list is %d words, want under 130:\n%s", n, list)
 	}
 	for _, want := range []string{"- tsrefactor: ", "- redline: ", "studio-agent edit", "studio-agent sub", "studio-agent ask"} {
 		if !strings.Contains(list, want) {

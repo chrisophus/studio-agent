@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,20 +206,25 @@ func TestCancelStopsARunningCommand(t *testing.T) {
 var sleeps = []string{"sleep 1; echo first", "sleep 1; echo second", "sleep 1; echo third"}
 
 func TestCallsOfOneReplyRunAtTheSameTime(t *testing.T) {
-	f := fakellm.New(t, fakellm.Step{Commands: sleeps}, fakellm.Step{Text: "done"})
+	// Each call records that it started, then waits until all three have
+	// started (up to 10 s), so the test passes only if they overlap.
+	dir := t.TempDir()
+	var barrier []string
+	for _, name := range []string{"first", "second", "third"} {
+		barrier = append(barrier, fmt.Sprintf(
+			"touch %[1]s/%[2]s; i=0; while [ $(ls %[1]s | wc -l) -lt 3 ]; do i=$((i+1)); [ $i -gt 200 ] && { echo never overlapped; exit 1; }; sleep 0.05; done; echo %[2]s",
+			dir, name))
+	}
+	f := fakellm.New(t, fakellm.Step{Commands: barrier}, fakellm.Step{Text: "done"})
 	s := newSession(t, f)
 	var mu sync.Mutex
 	var events []string
-	start := time.Now()
 	_, err := s.Prompt(context.Background(), "go", nil, Events{
 		ToolStart: func(id, _ string, _ int) { mu.Lock(); events = append(events, "start "+id); mu.Unlock() },
 		ToolEnd:   func(id, _ string, _ int, _ time.Duration) { mu.Lock(); events = append(events, "end "+id); mu.Unlock() },
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if took := time.Since(start); took > 2500*time.Millisecond {
-		t.Errorf("three one-second calls took %s", took)
 	}
 	if len(events) != 6 {
 		t.Fatalf("events = %v", events)
