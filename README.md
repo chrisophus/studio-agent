@@ -898,7 +898,21 @@ Messages API and for the decision model, so they need no key.
 
 CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build` and
 `go test -race ./...` on pull requests and on pushes to `main`, on the
-self-hosted runner that has bubblewrap for the `--sandbox` tests.
+self-hosted runner that has bubblewrap for the `--sandbox` tests. It also runs
+`goreleaser check`, so a broken `.goreleaser.yaml` fails a pull request.
+
+### Releases
+
+Pushing a tag `v*` runs `.github/workflows/release.yml`, which runs GoReleaser
+(`.goreleaser.yaml`) and publishes a GitHub release: a `tar.gz` per OS and
+architecture (`linux` and `darwin`, `amd64` and `arm64`), named
+`studio-agent_<version>_<os>_<arch>.tar.gz` and holding the binary and
+`README.md`, a `checksums.txt`, and a changelog of the commits since the
+previous tag. The binaries are static (`CGO_ENABLED=0`). No `-ldflags` are
+needed: Go stamps the tag into the build info of a build from a clean checkout
+at the tag, so `studio-agent version` prints it (see "Version"). To try it
+locally: `goreleaser release --snapshot --clean` (the snapshot version is a
+pseudo-version, and `modified` while the tree has uncommitted changes).
 
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a

@@ -1,0 +1,27 @@
+# Release config: `goreleaser release --clean` runs on each v* tag
+# (.github/workflows/release.yml); `goreleaser check` runs in CI.
+version: 2
+
+project_name: studio-agent
+
+builds:
+  - id: studio-agent
+    main: ./cmd/studio-agent
+    binary: studio-agent
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+
+archives:
+  - id: studio-agent
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
