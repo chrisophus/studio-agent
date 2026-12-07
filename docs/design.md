@@ -176,6 +176,21 @@ first prompt, not in `New`, because there is no event sink yet to report a
 failure to; the prompt lists their names from the configuration, before they
 have started.
 
+## The session's browser
+
+Under `--sandbox` each command runs in its own box, and everything it started
+ends with it, which is what keeps one command from leaving something behind
+that changes what later ones see. A browser tool needs its browser to outlive
+the command, so the agent process starts one headless Chromium per session,
+before the first command that runs a browser tool, and passes its address in
+the environment. It is boxed like a command, not run outside like an MCP
+server: the model drives it, and a browser outside the box could read the
+files the box hides through `file://` pages. A session box that would let
+commands keep any background process (dev servers, watchers) was considered
+and left for when a second kind of background tool is needed: it brings back
+leftover processes, files changed between commands, and state carried between
+commands.
+
 ## Not built yet
 
 - A message to a running turn.

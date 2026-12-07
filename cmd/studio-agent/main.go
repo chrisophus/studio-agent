@@ -58,6 +58,12 @@ func main() {
 		err = cmdDecide(ctx, args)
 	case "mcp":
 		err = cmdMCP(ctx, args)
+	case "browser":
+		if len(args) > 0 {
+			err = errors.New("usage: studio-agent browser")
+		} else {
+			err = helper(ctx, agent.HelperRequest{Kind: "browser"})
+		}
 	case "stats":
 		err = cmdStats(args)
 	case "version":
@@ -94,6 +100,8 @@ func usage() {
   studio-agent mcp list [server]          the tools of the session's MCP servers, with schemas
   studio-agent mcp call <server> <tool> '<json>'
                                           call an MCP tool and print its result
+  studio-agent browser                    start the session's headless Chromium (it lasts the
+                                          session) and print its DevTools address
   studio-agent version [-json]
   studio-agent stats [-json] [-since 24h] [dir ...]
                                           (-curve <session>: context size of each model call)

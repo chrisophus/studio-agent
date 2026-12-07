@@ -49,11 +49,12 @@ const transcriptRef = "$STUDIO_AGENT_SESSION/transcript.json"
 
 // knownTools are commands worth telling the model about when they are
 // installed. One line each: what it is for, not when to use it. With the
-// studio-agent lines in systemPrompt, the whole list stays under 120 words.
+// studio-agent lines in systemPrompt, the whole list stays under 130 words.
 var knownTools = []struct{ name, what string }{
 	{"tsrefactor", "read-only TypeScript context for a change (callers, callees, types, tests)"},
 	{"redline", "measured evidence about a change (`redline run`)"},
 	{"gh", "GitHub's CLI"},
+	{"agent-browser", "drive web pages"},
 }
 
 // onPath reports whether an executable file called name is in one of the

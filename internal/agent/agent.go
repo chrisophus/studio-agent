@@ -142,6 +142,10 @@ type Session struct {
 	mcpServers []config.MCPServer
 	mcpMu      sync.Mutex
 	mcp        *mcpHub
+	// browser is the session's headless Chromium once `studio-agent browser`
+	// has started it.
+	browserMu sync.Mutex
+	browser   *sessionBrowser
 	// warned is set from the call that crossed the context warning level until
 	// the context drops below it again; warning is the sentence the next
 	// status line carries.
@@ -584,6 +588,11 @@ func agentDir() string {
 // directory and helper socket named.
 func (s *Session) env() []string {
 	keys := map[string]bool{SocketEnv: true, SessionEnv: true, UnavailableEnv: true}
+	// The session's own browser, not one the agent's environment names.
+	for _, kv := range browserEnv("") {
+		name, _, _ := strings.Cut(kv, "=")
+		keys[name] = true
+	}
 	for _, k := range s.cfg.KeyEnvs() {
 		keys[k] = true
 	}
@@ -606,6 +615,9 @@ func (s *Session) env() []string {
 	if s.noHelpers != "" {
 		env = append(env, UnavailableEnv+"="+strings.ReplaceAll(s.noHelpers, "\n", " "))
 	}
+	if url := s.browserURL(); url != "" {
+		env = append(env, browserEnv(url)...)
+	}
 	return env
 }
 
@@ -624,6 +636,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	if limit < 1 {
 		limit = config.DefaultMaxParallel
 	}
+	s.browserFor(ctx, calls, ev)
 	env := s.env()
 	first := agentDir()
 	prefix := s.sandboxPrefix()

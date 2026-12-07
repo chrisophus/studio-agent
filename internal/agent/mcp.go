@@ -92,9 +92,11 @@ func (s *Session) SetMCPServers(servers []config.MCPServer) {
 	s.mcpMu.Unlock()
 }
 
-// Close ends what the session holds open: its MCP connections. A session
-// can be prompted again afterwards; its servers are started again.
+// Close ends what the session holds open: its MCP connections and its
+// browser. A session can be prompted again afterwards; its servers are
+// started again, and its browser on the next `studio-agent browser`.
 func (s *Session) Close() {
+	s.closeBrowser()
 	s.mcpMu.Lock()
 	h := s.mcp
 	s.mcp = nil
