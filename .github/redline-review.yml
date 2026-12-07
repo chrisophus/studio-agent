@@ -1,0 +1,21 @@
+# The gate profile redline-pr-watch posts this repository's reviews with. The markers
+# are what the Sandbox Studio ticket loop reads to know a pull request's head was reviewed
+# (.sandbox/redline-fresh.sh). Every field: redline-review.yml.example in the redline repository.
+review_marker: redline-review:v1
+finding_marker: redline-finding:v1
+blocking: [error, warning]
+require_head: true
+fail_closed_pane: false
+body_style: walkthrough
+
+# Optional extras in the walkthrough. coverage and lint are left out.
+body_include:
+  - intent            # the stated intent of the change
+  - evidence          # the evidence offered for it
+  - confirmations     # what the review confirmed
+  - unknowns          # what the review could not establish
+  - line-counts       # +/- beside each file and on each group heading
+  - test-totals       # test files as a heading with totals, no rows
+  - generated-totals  # one heading with the generated files' totals
+  - low-confidence    # unsure and hedged findings, folded instead of withheld
+  - diff-links        # each file links to its diff, except tests
