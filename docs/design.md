@@ -203,6 +203,14 @@ the main model would have to be called often on long text that needs reading:
 a job's output as it streams. The main model hears only the result: ready,
 failed, waiting for input, what it asked to watch for, or exited.
 
+A job lives in the agent process, and drivers differ on how long that is:
+`studio-agent run` and Sandbox Studio start it for one turn, an editor keeps
+it between prompts. The agent cannot tell which driver it has, so it does not
+guess: the prompt says a job may end with the turn, and a turn that ends with
+a job running gets one harness note naming the jobs, so the model waits, stops
+them, or says they run. The note costs one more model call, and only on a turn
+that leaves a job running.
+
 ## Approach and self-knowledge are in the prompt
 
 Kept sessions showed the agent opening every task the same way (it never
