@@ -896,9 +896,16 @@ go test -race ./...
 Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
 
-CI (`.github/workflows/ci.yml`) runs `.sandbox/check.sh vet` and
-`.sandbox/check.sh test` on pull requests and on pushes to `main`, on the
+CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build` and
+`go test -race ./...` on pull requests and on pushes to `main`, on the
 self-hosted runner that has bubblewrap for the `--sandbox` tests.
+
+The git hooks in `.githooks` run the same before a push: `pre-commit` checks
+that the staged Go files are gofmt-formatted and the staged scripts parse, in a
+second or two; `pre-push` runs gofmt, `go vet`, `go build` and
+`go test -race ./...` when the pushed commits change Go code or `bench/`
+(about half a minute). Turn them on with `git config core.hooksPath .githooks`.
+Sandbox Studio runs the same two hooks as its checks (`.sandbox/sandbox.yaml`).
 
 For each adopted edit, `stats` works out whether it paid off, and sums the
 edits per session (`tokens_removed`, `edit_cost`, `edit_saved`, `edit_net`,

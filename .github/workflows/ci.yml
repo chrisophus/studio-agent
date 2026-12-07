@@ -29,7 +29,13 @@ jobs:
           # The runner keeps Go's caches on disk; restoring an archive
           # saturated the host's disk (sandbox-studio-lab#143).
           cache: false
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
       - name: Vet
-        run: .sandbox/check.sh vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
       - name: Test
-        run: .sandbox/check.sh test
+        run: go test -race -count=1 ./...
