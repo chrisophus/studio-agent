@@ -241,6 +241,7 @@ func cmdRun(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	s.EndsWithTurn = true // run ends with its one task, and its jobs with it
 	fmt.Fprintln(os.Stderr, "session:", s.Dir)
 	if *asJSON {
 		emit(map[string]any{"type": "start", "session": s.Dir, "commit": version.Get().Commit})

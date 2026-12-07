@@ -296,3 +296,27 @@ func TestEndingATurnWithAJobRunningIsToldOnce(t *testing.T) {
 		t.Errorf("finish with an ended job: %+v, %v", res, err)
 	}
 }
+
+// Under `run` the agent knows its jobs end with the turn, and says so.
+func TestRunSaysJobsEndWithTheTurn(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "done"}, fakellm.Step{Text: "ok"})
+	s, err := New(guidedConfig(t, f, nil, nil), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.EndsWithTurn = true
+	start := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exec sleep 60"})
+	if !strings.Contains(start.Stdout, "or your turn ends") || strings.Contains(start.Stdout, "some drivers") {
+		t.Errorf("job start: %q", start.Stdout)
+	}
+	if a := s.about(); !strings.Contains(a, "ends with this turn") {
+		t.Errorf("about:\n%s", a)
+	}
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if note := strings.Join(f.Messages(1), "\n"); !strings.Contains(note, "This agent process ends with your turn") || strings.Contains(note, "some drivers") {
+		t.Errorf("the note:\n%s", note)
+	}
+}

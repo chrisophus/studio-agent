@@ -551,6 +551,11 @@ func (s *Session) runningJobsNote() string {
 	if len(names) > 1 {
 		verb = "are"
 	}
+	if s.EndsWithTurn {
+		return "[harness] You are ending your turn while " + strings.Join(names, ", ") + " " + verb + " still running. " +
+			"This agent process ends with your turn, and its jobs with it. " +
+			"If you need a job's result, `" + selfName() + " job wait` now; otherwise say in your reply that it will be stopped.\n"
+	}
 	return "[harness] You are ending your turn while " + strings.Join(names, ", ") + " " + verb + " still running. " +
 		"A job lasts only as long as this agent process, and some drivers (`studio-agent run`, Sandbox Studio) end it when your turn ends. " +
 		"If you need a job's result, `" + selfName() + " job wait`; if you are done with it, `job stop` it; if it should keep running, say so in your reply.\n"
@@ -575,7 +580,11 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 		} else {
 			b.WriteString("No decision model is configured, so you are told only when it exits; read its log for the rest.\n")
 		}
-		b.WriteString("It runs until it exits, `studio-agent job stop " + fmt.Sprint(j.id) + "`, or this agent process ends, which under some drivers (`studio-agent run`, Sandbox Studio) is the end of your turn: `job wait` for any result you need before you finish.\n")
+		if s.EndsWithTurn {
+			b.WriteString("It runs until it exits, `studio-agent job stop " + fmt.Sprint(j.id) + "`, or your turn ends, which ends this agent process: `job wait` for any result you need before you finish.\n")
+		} else {
+			b.WriteString("It runs until it exits, `studio-agent job stop " + fmt.Sprint(j.id) + "`, or this agent process ends, which under some drivers (`studio-agent run`, Sandbox Studio) is the end of your turn: `job wait` for any result you need before you finish.\n")
+		}
 		return HelperResult{Stdout: b.String()}
 	case "job_list":
 		js := s.jobSet()
