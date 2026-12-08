@@ -140,3 +140,42 @@ func TestACommandWithABrowserToolStartsTheBrowser(t *testing.T) {
 		t.Fatalf("browser = %q after a command with agent-browser", url)
 	}
 }
+
+func TestFindPlaywrightBrowserPicksTheNewestRevision(t *testing.T) {
+	root := t.TempDir()
+	for _, rev := range []string{"900", "1255", "1000"} {
+		mustWrite(t, filepath.Join(root, "chromium-"+rev, "chrome-linux64", "chrome"), "x")
+		if err := os.Chmod(filepath.Join(root, "chromium-"+rev, "chrome-linux64", "chrome"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The headless shell is not a full Chromium: never picked.
+	mustWrite(t, filepath.Join(root, "chromium_headless_shell-2000", "chrome-linux", "headless_shell"), "x")
+	want := filepath.Join(root, "chromium-1255", "chrome-linux64", "chrome")
+	if got := findPlaywrightBrowser([]string{t.TempDir(), root}); got != want {
+		t.Fatalf("findPlaywrightBrowser = %q, want %q", got, want)
+	}
+	if got := findPlaywrightBrowser([]string{t.TempDir()}); got != "" {
+		t.Fatalf("no install: got %q", got)
+	}
+}
+
+func TestLocateBrowserPrefersPath(t *testing.T) {
+	bin := t.TempDir()
+	mustWrite(t, filepath.Join(bin, "chromium"), "x")
+	if err := os.Chmod(filepath.Join(bin, "chromium"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pw := t.TempDir()
+	mustWrite(t, filepath.Join(pw, "chromium-1", "chrome-linux", "chrome"), "x")
+	if err := os.Chmod(filepath.Join(pw, "chromium-1", "chrome-linux", "chrome"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", pw)
+	if got := locateBrowser(bin); got != filepath.Join(bin, "chromium") {
+		t.Fatalf("PATH should win: %q", got)
+	}
+	if got := locateBrowser(t.TempDir()); got != filepath.Join(pw, "chromium-1", "chrome-linux", "chrome") {
+		t.Fatalf("fallback: %q", got)
+	}
+}

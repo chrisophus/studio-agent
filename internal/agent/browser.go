@@ -45,7 +45,7 @@ var browserTools = regexp.MustCompile(`(^|[^\w.-])(agent-browser|chrome-devtools
 func (s *Session) browserFor(ctx context.Context, calls []llm.ToolCall, ev Events) {
 	if s.browserURL() != "" || !slices.ContainsFunc(calls, func(c llm.ToolCall) bool {
 		return c.Bad == "" && browserTools.MatchString(c.Command)
-	}) || findBrowser(commandPath()) == "" {
+	}) || locateBrowser(commandPath()) == "" {
 		return
 	}
 	_, started, err := s.ensureBrowser(ctx)
@@ -82,6 +82,48 @@ func findBrowser(path string) string {
 		}
 	}
 	return ""
+}
+
+// playwrightRoots are the directories searched for a Playwright-installed
+// Chromium when none is on PATH: PLAYWRIGHT_BROWSERS_PATH, then the shared
+// build the studio's workers keep.
+func playwrightRoots() []string {
+	var roots []string
+	if r := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); r != "" && r != "0" {
+		roots = append(roots, r)
+	}
+	return append(roots, "/opt/ms-playwright")
+}
+
+// findPlaywrightBrowser is the newest Chromium of a Playwright install under
+// roots (chromium-<revision>/chrome-linux*/chrome), or "".
+func findPlaywrightBrowser(roots []string) string {
+	for _, root := range roots {
+		dirs, _ := filepath.Glob(filepath.Join(root, "chromium-*"))
+		rev := func(d string) int {
+			n, _ := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "chromium-"))
+			return n
+		}
+		slices.SortFunc(dirs, func(a, b string) int { return rev(b) - rev(a) })
+		for _, d := range dirs {
+			cands, _ := filepath.Glob(filepath.Join(d, "chrome-linux*", "chrome"))
+			for _, p := range cands {
+				if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// locateBrowser is the Chromium the session browser runs: the first on path,
+// else the newest Playwright one, or "".
+func locateBrowser(path string) string {
+	if p := findBrowser(path); p != "" {
+		return p
+	}
+	return findPlaywrightBrowser(playwrightRoots())
 }
 
 // browserEnv are the variables that point commands and the browser tools at
@@ -146,9 +188,9 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 			return b.url, false, nil
 		}
 	}
-	bin := findBrowser(commandPath())
+	bin := locateBrowser(commandPath())
 	if bin == "" {
-		return "", false, fmt.Errorf("no Chromium on PATH (looked for %s)", strings.Join(browserNames, ", "))
+		return "", false, fmt.Errorf("no Chromium on PATH (looked for %s) or in %s", strings.Join(browserNames, ", "), strings.Join(playwrightRoots(), ", "))
 	}
 	dir := filepath.Join(s.Dir, "browser")
 	// A profile left by an earlier run of the session would hold its port.

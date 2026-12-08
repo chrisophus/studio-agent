@@ -63,7 +63,7 @@ func (s *Session) about() string {
 		fmt.Fprintf(&b, "- %s search: web search.\n", self)
 	}
 	fmt.Fprintf(&b, "- %s job start|list|stop|wait: background jobs (servers, long builds, test runs) that outlive the command that starts them. A decision model reads their output and the agent is told when one is ready, fails, waits for input, or exits.\n", self)
-	if findBrowser(commandPath()) != "" {
+	if locateBrowser(commandPath()) != "" {
 		fmt.Fprintf(&b, "- %s browser: a headless Chromium for the session; agent-browser uses it.\n", self)
 	}
 	if len(s.mcpServers) > 0 {
