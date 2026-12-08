@@ -140,3 +140,53 @@ func TestACommandWithABrowserToolStartsTheBrowser(t *testing.T) {
 		t.Fatalf("browser = %q after a command with agent-browser", url)
 	}
 }
+
+func fakePlaywright(t *testing.T, root string, revs ...string) {
+	t.Helper()
+	for _, r := range revs {
+		d := filepath.Join(root, "chromium-"+r, "chrome-linux")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "chrome"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPlaywrightFallbackPicksNewestRevision(t *testing.T) {
+	root := t.TempDir()
+	fakePlaywright(t, root, "999", "1255", "1000")
+	got := findPlaywrightBrowser([]string{t.TempDir(), root})
+	if want := filepath.Join(root, "chromium-1255", "chrome-linux", "chrome"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestPathBrowserBeatsPlaywright(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	root := t.TempDir()
+	fakePlaywright(t, root, "1255")
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
+	fakeChromium(t, "4242", "exec sleep 300")
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.closeBrowser)
+	if res := s.runBrowser(context.Background()); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	if got := findBrowser(commandPath()); !strings.HasSuffix(got, "/chromium") {
+		t.Errorf("findBrowser = %q", got)
+	}
+}
+
+func TestNoBrowserErrorNamesPaths(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
+	t.Setenv("PATH", t.TempDir())
+	s := sandboxSession(t, t.TempDir())
+	res := s.runBrowser(context.Background())
+	if !strings.Contains(res.Error, root) || !strings.Contains(res.Error, playwrightDefault) {
+		t.Fatalf("error = %q, want the searched paths", res.Error)
+	}
+}

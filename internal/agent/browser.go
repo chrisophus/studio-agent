@@ -84,6 +84,47 @@ func findBrowser(path string) string {
 	return ""
 }
 
+// playwrightDefault is where the studio's shared Playwright browsers live.
+const playwrightDefault = "/opt/ms-playwright"
+
+// playwrightRoots are the directories searched for a Playwright Chromium:
+// PLAYWRIGHT_BROWSERS_PATH, then the shared default.
+func playwrightRoots() []string {
+	var roots []string
+	if p := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); p != "" {
+		roots = append(roots, p)
+	}
+	if !slices.Contains(roots, playwrightDefault) {
+		roots = append(roots, playwrightDefault)
+	}
+	return roots
+}
+
+// findPlaywrightBrowser is the newest-revision chromium-*/chrome-linux*/chrome
+// in the first of roots that has one, or "".
+func findPlaywrightBrowser(roots []string) string {
+	for _, root := range roots {
+		matches, _ := filepath.Glob(filepath.Join(root, "chromium-*", "chrome-linux*", "chrome"))
+		rev := func(p string) int {
+			d := filepath.Base(filepath.Dir(filepath.Dir(p)))
+			n, _ := strconv.Atoi(strings.TrimPrefix(d, "chromium-"))
+			return n
+		}
+		slices.SortFunc(matches, func(a, b string) int {
+			if c := rev(b) - rev(a); c != 0 {
+				return c
+			}
+			return strings.Compare(b, a)
+		})
+		for _, p := range matches {
+			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // browserEnv are the variables that point commands and the browser tools at
 // the session's browser at url.
 func browserEnv(url string) []string {
@@ -148,7 +189,11 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 	}
 	bin := findBrowser(commandPath())
 	if bin == "" {
-		return "", false, fmt.Errorf("no Chromium on PATH (looked for %s)", strings.Join(browserNames, ", "))
+		roots := playwrightRoots()
+		if bin = findPlaywrightBrowser(roots); bin == "" {
+			return "", false, fmt.Errorf("no Chromium on PATH (looked for %s) or in %s (looked for chromium-*/chrome-linux*/chrome)",
+				strings.Join(browserNames, ", "), strings.Join(roots, ", "))
+		}
 	}
 	dir := filepath.Join(s.Dir, "browser")
 	// A profile left by an earlier run of the session would hold its port.
