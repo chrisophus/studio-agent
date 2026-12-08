@@ -626,7 +626,9 @@ the network. Commands from then on have `STUDIO_AGENT_BROWSER`,
 `AGENT_BROWSER_CDP` and `CHROME_DEVTOOLS_AXI_BROWSER_URL` set to its address,
 so the tools connect to it instead of starting their own. Chromium is looked
 for on `PATH` as `chromium`, `chromium-browser`, `google-chrome-stable` or
-`google-chrome`; when there is none, or it does not start, the commands run
+`google-chrome`; failing that, in the newest `chromium-*/chrome-linux*/chrome`
+under `PLAYWRIGHT_BROWSERS_PATH`, then `/opt/ms-playwright`. When there is none
+(the error lists the paths looked in), or it does not start, the commands run
 as they would have, and the failure is a thought and a `browser` event. Its
 profile is `browser/` in the session directory and its output `browser.log`.
 
