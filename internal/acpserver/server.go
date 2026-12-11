@@ -466,6 +466,14 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}
 	s.mu.Lock()
 	if s.busy[p.SessionId] {
+		var steer bool
+		_ = json.Unmarshal(p.Meta["steer"], &steer)
+		if steer {
+			text, images := promptParts(p.Prompt)
+			sess.Steer(text, images)
+			s.mu.Unlock()
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
 		s.mu.Unlock()
 		return acp.PromptResponse{}, invalid("session %s is already working on a prompt", p.SessionId)
 	}

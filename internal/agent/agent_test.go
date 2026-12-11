@@ -524,3 +524,50 @@ func TestAutoWithoutDecisionModelRunsStrongAndSaysWhy(t *testing.T) {
 	}
 	t.Error("no tier event")
 }
+
+func TestSteerJoinsAfterToolResults(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo hi"}},
+		fakellm.Step{Text: "done"},
+	)
+	s := newSession(t, f)
+	res, err := s.Prompt(context.Background(), "go", nil, Events{
+		ToolStart: func(string, string, int) { s.Steer("actually, stop", nil) },
+	})
+	if err != nil || res.Text != "done" {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	msgs := f.Messages(1)
+	if len(msgs) != 4 || !strings.Contains(msgs[2], "exit code: 0") || !strings.Contains(msgs[3], "actually, stop") {
+		t.Fatalf("second request: %v", msgs)
+	}
+	evs, _ := ReadEvents(s.Dir)
+	found := false
+	for _, e := range evs {
+		found = found || e.Type == "steer"
+	}
+	if !found {
+		t.Error("no steer event")
+	}
+}
+
+func TestSteerAsTurnEndsReachesModel(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "first"}, fakellm.Step{Text: "second"})
+	s := newSession(t, f)
+	sent := false
+	res, err := s.Prompt(context.Background(), "go", nil, Events{
+		Text: func(string) {
+			if !sent {
+				sent = true
+				s.Steer("late", nil)
+			}
+		},
+	})
+	if err != nil || res.Text != "second" {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	msgs := f.Messages(1)
+	if !strings.Contains(msgs[len(msgs)-1], "late") {
+		t.Fatalf("second request: %v", msgs)
+	}
+}
