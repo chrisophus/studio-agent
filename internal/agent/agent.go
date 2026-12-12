@@ -133,6 +133,12 @@ type Session struct {
 	eventErr bool
 	// clk is the time limit of the prompt that is running.
 	clk clock
+	// steers are messages sent while a prompt runs; the loop takes them as
+	// user input before its next model call.
+	steerMu sync.Mutex
+	steers  []steerMsg
+	// steering is true while a prompt's loop can still take a steer.
+	steering bool
 	// allowed are the exact command texts the user allowed for this session.
 	confirmMu sync.Mutex
 	allowed   map[string]bool
@@ -727,10 +733,67 @@ func (s *Session) timeout(call llm.ToolCall) int {
 	return call.TimeoutS
 }
 
+type steerMsg struct {
+	text   string
+	images []llm.Image
+}
+
+// Steer queues a user message for the prompt that is running. The loop adds
+// it before its next model call; nothing in flight is cancelled. It reports
+// false, queuing nothing, when no prompt can take it (none is running, or its
+// loop has just finished): the caller then sends the text as a prompt.
+func (s *Session) Steer(text string, images []llm.Image) bool {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	if !s.steering {
+		return false
+	}
+	s.steers = append(s.steers, steerMsg{text, images})
+	return true
+}
+
+// closeSteering ends the prompt's intake of steers. With onlyIfEmpty it does
+// nothing, and says false, when a steer is waiting.
+func (s *Session) closeSteering(onlyIfEmpty bool) bool {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	if onlyIfEmpty && len(s.steers) > 0 {
+		return false
+	}
+	s.steering = false
+	return true
+}
+
+func (s *Session) steerPending() int {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	return len(s.steers)
+}
+
+// drainSteers adds the queued messages to the conversation, in order, and
+// returns them. iteration is the model call they join.
+func (s *Session) drainSteers(iteration int) []json.RawMessage {
+	s.steerMu.Lock()
+	q := s.steers
+	s.steers = nil
+	s.steerMu.Unlock()
+	var added []json.RawMessage
+	for _, m := range q {
+		msg := s.client.UserMessage(m.text, m.images)
+		added = append(added, msg)
+		s.messages = append(s.messages, msg)
+		s.event("steer", map[string]any{"length": len(m.text), "iteration": iteration})
+	}
+	return added
+}
+
 // Prompt gives the session a user message and runs the loop until the model
 // replies without calling a tool. A cancelled context stops it at once and
 // leaves the conversation in a state the next prompt can continue from.
 func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (res Result, err error) {
+	s.steerMu.Lock()
+	s.steering = true
+	s.steerMu.Unlock()
 	usageBefore, costBefore := s.Meta.Usage, s.Cost()
 	started := time.Now()
 	var modelTime, commandTime time.Duration
@@ -747,6 +810,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			"usage": res.Usage, "cost": res.Cost}
 		if err != nil {
 			end["stop"], end["error"] = "error", err.Error()
+		}
+		s.closeSteering(false)
+		if n := s.steerPending(); n > 0 {
+			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; kept for the next prompt"})
 		}
 		s.event("prompt", end)
 	}()
@@ -805,6 +872,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	failures := map[string]int{}
 	promptTurns := 0
 	for {
+		if added := s.drainSteers(promptTurns + 1); len(added) > 0 {
+			if fallback != nil {
+				// A refused edit returns to the fallback; it must keep the steer.
+				fallback = append(fallback, added...)
+			}
+			if err := s.save(); err != nil {
+				return Result{}, err
+			}
+		}
 		if reason := s.escalation(failures, promptTurns); reason != "" {
 			if err := s.escalate(reason, ev); err != nil {
 				return Result{}, err
@@ -915,6 +991,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					continue
 				}
 			}
+			if reply.Stop == llm.StopEnd && !s.closeSteering(true) {
+				// Sent as the turn ends: it starts the next iteration.
+				_ = s.save()
+				continue
+			}
+			s.closeSteering(false)
 			err := s.save()
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}

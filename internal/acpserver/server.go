@@ -30,12 +30,14 @@ type server struct {
 	mu       sync.Mutex
 	sessions map[acp.SessionId]*agent.Session
 	busy     map[acp.SessionId]bool
-	diffs    diffs
+	// cancels stop the running prompt of a session (see promptContext).
+	cancels map[acp.SessionId]context.CancelFunc
+	diffs   diffs
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}}
+	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -396,9 +398,40 @@ func (s *server) SetSessionConfigOption(context.Context, acp.SetSessionConfigOpt
 	return acp.SetSessionConfigOptionResponse{}, invalid("this agent has no config options")
 }
 
-// Cancel needs no code here: the connection cancels the running prompt's
-// context, and the loop stops when it sees that.
-func (s *server) Cancel(context.Context, acp.CancelNotification) error { return nil }
+// Cancel stops the session's running prompt; the loop stops when it sees the
+// context end.
+func (s *server) Cancel(_ context.Context, n acp.CancelNotification) error {
+	s.mu.Lock()
+	cancel := s.cancels[n.SessionId]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// promptContext is the context a prompt runs in. The SDK cancels a session's
+// running prompt whenever another prompt for it arrives, which would turn
+// every steer into an interrupt, so the prompt does not take its
+// cancellation from the request. It ends on session/cancel (Cancel) or when
+// the client disconnects. The caller holds s.mu.
+func (s *server) promptContext(ctx context.Context, id acp.SessionId) (context.Context, func()) {
+	pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.cancels[id] = cancel
+	go func() {
+		select {
+		case <-s.conn.Done():
+			cancel()
+		case <-pctx.Done():
+		}
+	}()
+	return pctx, func() {
+		s.mu.Lock()
+		delete(s.cancels, id)
+		s.mu.Unlock()
+		cancel()
+	}
+}
 
 // promptParts turns the client's content blocks into the text and images of
 // one user message.
@@ -464,18 +497,46 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	s.mu.Lock()
-	if s.busy[p.SessionId] {
+	var steer bool
+	_ = json.Unmarshal(p.Meta["steer"], &steer)
+	var endPrompt func()
+	for {
+		s.mu.Lock()
+		if !s.busy[p.SessionId] {
+			s.busy[p.SessionId] = true
+			// Registered with busy, so a cancel cannot fall between them.
+			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
+			s.mu.Unlock()
+			break
+		}
+		if !steer {
+			s.mu.Unlock()
+			return acp.PromptResponse{}, invalid("session %s is already working on a prompt", p.SessionId)
+		}
+		text, images := promptParts(p.Prompt)
+		if text == "" && len(images) == 0 {
+			s.mu.Unlock()
+			return acp.PromptResponse{}, invalid("a steer needs text or an image")
+		}
+		queued := sess.Steer(text, images)
 		s.mu.Unlock()
-		return acp.PromptResponse{}, invalid("session %s is already working on a prompt", p.SessionId)
+		if queued {
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		// The running prompt cannot take it (it is ending, or the session is
+		// loading): wait for the session and run it as a prompt.
+		select {
+		case <-ctx.Done():
+			return acp.PromptResponse{}, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
-	s.busy[p.SessionId] = true
-	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.busy, p.SessionId)
 		s.mu.Unlock()
 	}()
+	defer endPrompt()
 
 	// Updates still go out after a cancel, so the client sees how the
 	// stopped commands ended. The bash calls of one reply run at the same

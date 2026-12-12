@@ -137,9 +137,19 @@ the README). This lives in `internal/acpserver` only; the transcript and what
 the model reads are unchanged. The studio sets the switch because it reports
 changes itself.
 
-ACP version 1 has no way to hand a running turn a message. The studio's
-existing fallback applies: stop the turn at a safe point and send the message
-as the next prompt in the same session.
+ACP version 1 has no way to hand a running turn a message, so the agent takes
+one in `_meta`: a `session/prompt` on a busy session with `"steer": true` is
+queued (`Session.Steer`) and answered at once with `end_turn`. The loop adds
+queued messages as user input, in order, at the top of each iteration, before
+the next model call; nothing in flight is cancelled. A steer queued as the
+turn ends starts one more iteration. The loop stops taking steers atomically
+as it ends, so a steer that misses it is not acknowledged: the server waits
+for the session to be free and runs it as an ordinary prompt (so does one sent
+while the session loads). Steers still queued when a prompt is cancelled stay
+for the next prompt (in memory only), and the event log says so
+(`steer_kept`). A steer on an idle session is an ordinary
+prompt. Without the flag a busy session still refuses. This is the agent's
+only mid-turn input; interrupting is `session/cancel`.
 
 The same backend drives any other ACP agent, which is why the protocol was
 chosen over a private one.
@@ -223,7 +233,6 @@ to `studio-agent about`.
 
 ## Not built yet
 
-- A message to a running turn.
 - MCP servers that need OAuth sign-in, and the `sse` transport.
 - A studio command inside the sandbox (open a sibling ticket, attach a
   screenshot to the pull request).
