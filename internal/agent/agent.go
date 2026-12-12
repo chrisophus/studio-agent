@@ -731,9 +731,6 @@ func (s *Session) timeout(call llm.ToolCall) int {
 	return call.TimeoutS
 }
 
-// Prompt gives the session a user message and runs the loop until the model
-// replies without calling a tool. A cancelled context stops it at once and
-// leaves the conversation in a state the next prompt can continue from.
 type steerMsg struct {
 	text   string
 	images []llm.Image
@@ -755,19 +752,25 @@ func (s *Session) steerPending() int {
 }
 
 // drainSteers adds the queued messages to the conversation, in order, and
-// reports whether there were any. iteration is the model call they join.
-func (s *Session) drainSteers(iteration int) bool {
+// returns them. iteration is the model call they join.
+func (s *Session) drainSteers(iteration int) []json.RawMessage {
 	s.steerMu.Lock()
 	q := s.steers
 	s.steers = nil
 	s.steerMu.Unlock()
+	var added []json.RawMessage
 	for _, m := range q {
-		s.messages = append(s.messages, s.client.UserMessage(m.text, m.images))
+		msg := s.client.UserMessage(m.text, m.images)
+		added = append(added, msg)
+		s.messages = append(s.messages, msg)
 		s.event("steer", map[string]any{"length": len(m.text), "iteration": iteration})
 	}
-	return len(q) > 0
+	return added
 }
 
+// Prompt gives the session a user message and runs the loop until the model
+// replies without calling a tool. A cancelled context stops it at once and
+// leaves the conversation in a state the next prompt can continue from.
 func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (res Result, err error) {
 	usageBefore, costBefore := s.Meta.Usage, s.Cost()
 	started := time.Now()
@@ -846,7 +849,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	failures := map[string]int{}
 	promptTurns := 0
 	for {
-		if s.drainSteers(promptTurns + 1) {
+		if added := s.drainSteers(promptTurns + 1); len(added) > 0 {
+			if fallback != nil {
+				// A refused edit returns to the fallback; it must keep the steer.
+				fallback = append(fallback, added...)
+			}
 			if err := s.save(); err != nil {
 				return Result{}, err
 			}

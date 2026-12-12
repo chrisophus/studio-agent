@@ -230,7 +230,6 @@ to `studio-agent about`.
 
 ## Not built yet
 
-- A message to a running turn.
 - MCP servers that need OAuth sign-in, and the `sse` transport.
 - A studio command inside the sandbox (open a sibling ticket, attach a
   screenshot to the pull request).
