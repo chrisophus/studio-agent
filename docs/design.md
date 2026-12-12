@@ -142,9 +142,12 @@ one in `_meta`: a `session/prompt` on a busy session with `"steer": true` is
 queued (`Session.Steer`) and answered at once with `end_turn`. The loop adds
 queued messages as user input, in order, at the top of each iteration, before
 the next model call; nothing in flight is cancelled. A steer queued as the
-turn ends starts one more iteration; one that arrives after the loop has ended
-(or while a prompt is cancelled) stays queued for the next prompt, and the
-event log says so (`steer_kept`). A steer on an idle session is an ordinary
+turn ends starts one more iteration. The loop stops taking steers atomically
+as it ends, so a steer that misses it is not acknowledged: the server waits
+for the session to be free and runs it as an ordinary prompt (so does one sent
+while the session loads). Steers still queued when a prompt is cancelled stay
+for the next prompt (in memory only), and the event log says so
+(`steer_kept`). A steer on an idle session is an ordinary
 prompt. Without the flag a busy session still refuses. This is the agent's
 only mid-turn input; interrupting is `session/cancel`.
 

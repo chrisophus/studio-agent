@@ -414,12 +414,10 @@ func (s *server) Cancel(_ context.Context, n acp.CancelNotification) error {
 // running prompt whenever another prompt for it arrives, which would turn
 // every steer into an interrupt, so the prompt does not take its
 // cancellation from the request. It ends on session/cancel (Cancel) or when
-// the client disconnects.
+// the client disconnects. The caller holds s.mu.
 func (s *server) promptContext(ctx context.Context, id acp.SessionId) (context.Context, func()) {
 	pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s.mu.Lock()
 	s.cancels[id] = cancel
-	s.mu.Unlock()
 	go func() {
 		select {
 		case <-s.conn.Done():
@@ -499,32 +497,45 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	s.mu.Lock()
-	if s.busy[p.SessionId] {
-		var steer bool
-		_ = json.Unmarshal(p.Meta["steer"], &steer)
-		if steer {
-			text, images := promptParts(p.Prompt)
-			if text == "" && len(images) == 0 {
-				s.mu.Unlock()
-				return acp.PromptResponse{}, invalid("a steer needs text or an image")
-			}
-			sess.Steer(text, images)
+	var steer bool
+	_ = json.Unmarshal(p.Meta["steer"], &steer)
+	var endPrompt func()
+	for {
+		s.mu.Lock()
+		if !s.busy[p.SessionId] {
+			s.busy[p.SessionId] = true
+			// Registered with busy, so a cancel cannot fall between them.
+			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
 			s.mu.Unlock()
+			break
+		}
+		if !steer {
+			s.mu.Unlock()
+			return acp.PromptResponse{}, invalid("session %s is already working on a prompt", p.SessionId)
+		}
+		text, images := promptParts(p.Prompt)
+		if text == "" && len(images) == 0 {
+			s.mu.Unlock()
+			return acp.PromptResponse{}, invalid("a steer needs text or an image")
+		}
+		queued := sess.Steer(text, images)
+		s.mu.Unlock()
+		if queued {
 			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 		}
-		s.mu.Unlock()
-		return acp.PromptResponse{}, invalid("session %s is already working on a prompt", p.SessionId)
+		// The running prompt cannot take it (it is ending, or the session is
+		// loading): wait for the session and run it as a prompt.
+		select {
+		case <-ctx.Done():
+			return acp.PromptResponse{}, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
-	s.busy[p.SessionId] = true
-	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.busy, p.SessionId)
 		s.mu.Unlock()
 	}()
-
-	ctx, endPrompt := s.promptContext(ctx, p.SessionId)
 	defer endPrompt()
 
 	// Updates still go out after a cancel, so the client sees how the

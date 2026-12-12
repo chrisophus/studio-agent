@@ -137,6 +137,8 @@ type Session struct {
 	// user input before its next model call.
 	steerMu sync.Mutex
 	steers  []steerMsg
+	// steering is true while a prompt's loop can still take a steer.
+	steering bool
 	// allowed are the exact command texts the user allowed for this session.
 	confirmMu sync.Mutex
 	allowed   map[string]bool
@@ -737,12 +739,29 @@ type steerMsg struct {
 }
 
 // Steer queues a user message for the prompt that is running. The loop adds
-// it before its next model call; nothing in flight is cancelled. With no
-// prompt running it waits for the next one.
-func (s *Session) Steer(text string, images []llm.Image) {
+// it before its next model call; nothing in flight is cancelled. It reports
+// false, queuing nothing, when no prompt can take it (none is running, or its
+// loop has just finished): the caller then sends the text as a prompt.
+func (s *Session) Steer(text string, images []llm.Image) bool {
 	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	if !s.steering {
+		return false
+	}
 	s.steers = append(s.steers, steerMsg{text, images})
-	s.steerMu.Unlock()
+	return true
+}
+
+// closeSteering ends the prompt's intake of steers. With onlyIfEmpty it does
+// nothing, and says false, when a steer is waiting.
+func (s *Session) closeSteering(onlyIfEmpty bool) bool {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	if onlyIfEmpty && len(s.steers) > 0 {
+		return false
+	}
+	s.steering = false
+	return true
 }
 
 func (s *Session) steerPending() int {
@@ -772,6 +791,9 @@ func (s *Session) drainSteers(iteration int) []json.RawMessage {
 // replies without calling a tool. A cancelled context stops it at once and
 // leaves the conversation in a state the next prompt can continue from.
 func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, ev Events) (res Result, err error) {
+	s.steerMu.Lock()
+	s.steering = true
+	s.steerMu.Unlock()
 	usageBefore, costBefore := s.Meta.Usage, s.Cost()
 	started := time.Now()
 	var modelTime, commandTime time.Duration
@@ -789,6 +811,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if err != nil {
 			end["stop"], end["error"] = "error", err.Error()
 		}
+		s.closeSteering(false)
 		if n := s.steerPending(); n > 0 {
 			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; kept for the next prompt"})
 		}
@@ -968,11 +991,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					continue
 				}
 			}
-			if reply.Stop == llm.StopEnd && s.steerPending() > 0 {
+			if reply.Stop == llm.StopEnd && !s.closeSteering(true) {
 				// Sent as the turn ends: it starts the next iteration.
 				_ = s.save()
 				continue
 			}
+			s.closeSteering(false)
 			err := s.save()
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}
