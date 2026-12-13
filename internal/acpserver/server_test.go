@@ -452,6 +452,9 @@ func TestInitializeSaysNoPermissionRequests(t *testing.T) {
 	if got := string(resp.Meta["requestsPermission"]); got != "false" {
 		t.Errorf("_meta.requestsPermission = %q, want false", got)
 	}
+	if got := string(resp.Meta["steer"]); got != "true" {
+		t.Errorf("_meta.steer = %q, want true", got)
+	}
 	v := version.Get()
 	if resp.AgentInfo == nil || resp.AgentInfo.Version != v.String() {
 		t.Errorf("agentInfo = %+v, want version %q", resp.AgentInfo, v.String())
