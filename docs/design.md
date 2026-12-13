@@ -128,6 +128,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | which instruction files the prompt holds | `instructions` in `meta.json` and an `instructions` event: each path read and its size (`omitted` when the 40 kB cap left it out); see README, "What the agent is" |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |
+| whether a busy session can be given a message | `_meta.steer` on `initialize`: `true` means a `session/prompt` with `_meta.steer: true` on a busy session is queued for the running prompt. A build without the field may refuse a prompt to a busy session |
 
 Over ACP the agent edits files through its shell, so a client would see only a
 command. After each command in a git repository the server therefore compares

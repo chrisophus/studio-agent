@@ -82,7 +82,9 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 		// Unless the config turns the gate on, the agent runs every command
 		// without asking, so a driver need not wait for
 		// session/request_permission.
-		Meta: meta(map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "commit": v.Commit, "modified": v.Modified}),
+		// "steer" tells a driver it may send a session/prompt with _meta.steer to a busy session
+		// (Prompt). A build without the field may refuse such a prompt.
+		Meta: meta(map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "commit": v.Commit, "modified": v.Modified}),
 	}, nil
 }
 
