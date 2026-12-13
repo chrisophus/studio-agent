@@ -184,6 +184,10 @@ func TestNoBrowserErrorNamesPaths(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
 	t.Setenv("PATH", t.TempDir())
+	// The host may have the shared browsers (the studio's own does): look in an empty directory instead.
+	was := playwrightDefault
+	playwrightDefault = t.TempDir()
+	t.Cleanup(func() { playwrightDefault = was })
 	s := sandboxSession(t, t.TempDir())
 	res := s.runBrowser(context.Background())
 	if !strings.Contains(res.Error, root) || !strings.Contains(res.Error, playwrightDefault) {

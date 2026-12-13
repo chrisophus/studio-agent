@@ -84,8 +84,9 @@ func findBrowser(path string) string {
 	return ""
 }
 
-// playwrightDefault is where the studio's shared Playwright browsers live.
-const playwrightDefault = "/opt/ms-playwright"
+// playwrightDefault is where the studio's shared Playwright browsers live. A
+// variable so a test on a host that has them can point it elsewhere.
+var playwrightDefault = "/opt/ms-playwright"
 
 // playwrightRoots are the directories searched for a Playwright Chromium:
 // PLAYWRIGHT_BROWSERS_PATH, then the shared default.
