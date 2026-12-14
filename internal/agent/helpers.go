@@ -32,6 +32,10 @@ const UnavailableEnv = "STUDIO_AGENT_NO_HELPERS"
 // SessionEnv names the variable that holds the session directory.
 const SessionEnv = "STUDIO_AGENT_SESSION"
 
+// PreviousEnv names the variable that holds the directory of the earlier
+// session this one continues (Options.Previous), when it has one.
+const PreviousEnv = "STUDIO_AGENT_PREVIOUS"
+
 // HelperRequest is one helper command, as a helper sends it to the agent.
 type HelperRequest struct {
 	// Kind is "ask", "sub", "decide" or "search".

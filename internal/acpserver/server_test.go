@@ -822,3 +822,62 @@ func TestMCPServersFromSessionNew(t *testing.T) {
 		t.Errorf("servers: %+v", got)
 	}
 }
+
+// A fresh session that names the one it continues starts without that
+// conversation, is told it is on disk, and can reach it from its commands.
+func TestNewSessionContinuesAPreviousOne(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "First round done."},
+		fakellm.Step{Commands: []string{"echo prev=$STUDIO_AGENT_PREVIOUS"}},
+		fakellm.Step{Text: "Second round done."},
+	)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	first := promptOnce(t, conn, nil)
+	prevDir := filepath.Join(agent.Home(), "sessions", string(first))
+
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"previousSession": json.RawMessage(`"` + string(first) + `"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("next round")}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.Messages(1)); n != 1 {
+		t.Errorf("the fresh session's first request had %d messages, want 1 (nothing carried over)", n)
+	}
+	sys := f.System(1)
+	if !strings.Contains(sys, "continues an earlier one") || !strings.Contains(sys, "$STUDIO_AGENT_PREVIOUS") {
+		t.Errorf("system prompt does not point at the earlier session:\n%s", sys)
+	}
+	if strings.Contains(sys, prevDir) {
+		t.Errorf("system prompt names the directory itself, so it differs per session:\n%s", sys)
+	}
+	if strings.Contains(f.System(0), "continues an earlier one") {
+		t.Errorf("a session that continues none is told it does")
+	}
+	if got := strings.Join(f.Messages(2), "\n"); !strings.Contains(got, "prev="+prevDir) {
+		t.Errorf("the command did not see $STUDIO_AGENT_PREVIOUS=%s:\n%s", prevDir, got)
+	}
+	var m agent.Meta
+	if err := json.Unmarshal([]byte(sessionFile(t, sess.SessionId, "meta.json")), &m); err != nil || m.Previous != prevDir {
+		t.Errorf("meta.json previous = %q (%v), want %q", m.Previous, err, prevDir)
+	}
+}
+
+func TestNewSessionRefusesAPreviousSessionItLacks(t *testing.T) {
+	conn, _ := connect(t, fakellm.New(t))
+	ctx := context.Background()
+	for _, raw := range []string{`"nope"`, `"../x"`, `7`} {
+		_, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{},
+			Meta: acp.Meta{"previousSession": json.RawMessage(raw)}})
+		if err == nil {
+			t.Errorf("previousSession %s was accepted", raw)
+		}
+	}
+	if _, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"previousSession": json.RawMessage(`""`)}}); err != nil {
+		t.Errorf("an empty previousSession is refused: %v", err)
+	}
+}

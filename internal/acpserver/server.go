@@ -157,8 +157,12 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 	if !agent.ValidMode(mode) {
 		return acp.NewSessionResponse{}, invalid("_meta.mode %q is not supported (want %q or %q)", mode, agent.ModeTask, agent.ModeInteractive)
 	}
+	previous, err := previousDir(p.Meta)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	sess, err := agent.New(s.cfg, agent.Options{Cwd: p.Cwd, Tier: tier, Instructions: system,
-		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm, Mode: mode, MCPServers: mcpServers(p.McpServers)})
+		Labels: agent.LabelsFromMeta(p.Meta), Confirm: confirm, Mode: mode, MCPServers: mcpServers(p.McpServers), Previous: previous})
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -205,6 +209,33 @@ func mcpServers(in []acp.McpServer) []config.MCPServer {
 		}
 	}
 	return out
+}
+
+// previousDir is the directory of the session _meta.previousSession names: a
+// driver starting a fresh session for a later round of the same work names the
+// session it leaves, so the new one can read from it. "" when the key is
+// absent or empty; an id that is not a kept session is refused, so a driver
+// never believes the agent has a history it lacks.
+func previousDir(m acp.Meta) (string, error) {
+	raw, ok := m["previousSession"]
+	if !ok {
+		return "", nil
+	}
+	var id string
+	if json.Unmarshal(raw, &id) != nil {
+		return "", invalid("_meta.previousSession must be a string")
+	}
+	if id == "" {
+		return "", nil
+	}
+	dir, err := sessionDir(acp.SessionId(id))
+	if err != nil {
+		return "", invalid("_meta.previousSession: bad session id")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
+		return "", invalid("_meta.previousSession: no session %s", id)
+	}
+	return dir, nil
 }
 
 func sessionDir(id acp.SessionId) (string, error) {

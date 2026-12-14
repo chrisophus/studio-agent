@@ -106,6 +106,9 @@ type Meta struct {
 	Mode string `json:"mode,omitempty"`
 	// Instructions are the instruction files read into the system prompt.
 	Instructions []InstructionFile `json:"instructions,omitempty"`
+	// Previous is the directory of the earlier session this one continues
+	// (Options.Previous), "" for a session that continues none.
+	Previous string `json:"previous,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -240,6 +243,10 @@ type Options struct {
 	// MCPServers are the client's MCP servers; they win over the config's of
 	// the same name.
 	MCPServers []config.MCPServer
+	// Previous is the directory of an earlier session this one continues: the
+	// system prompt says it is there to read from, and commands get it as
+	// PreviousEnv. Its conversation is not carried over.
+	Previous string
 }
 
 // New starts a session in cwd.
@@ -270,13 +277,21 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	if err := checkSandboxCwd(cwd); err != nil {
 		return nil, err
 	}
+	if o.Previous != "" {
+		if !filepath.IsAbs(o.Previous) {
+			return nil, fmt.Errorf("previous session %q is not an absolute path", o.Previous)
+		}
+		if _, err := os.Stat(filepath.Join(o.Previous, "meta.json")); err != nil {
+			return nil, fmt.Errorf("previous session %s: %w", o.Previous, err)
+		}
+	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
 	if !o.NoHelpers {
 		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
 		s.SetMCPServers(o.MCPServers)
 	}
-	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode, Previous: o.Previous}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
 	if o.Tier == config.Auto {
@@ -601,7 +616,7 @@ func agentDir() string {
 // without any model key, with this binary first on PATH and the session's
 // directory and helper socket named.
 func (s *Session) env() []string {
-	keys := map[string]bool{SocketEnv: true, SessionEnv: true, UnavailableEnv: true}
+	keys := map[string]bool{SocketEnv: true, SessionEnv: true, PreviousEnv: true, UnavailableEnv: true}
 	// The session's own browser, not one the agent's environment names.
 	for _, kv := range browserEnv("") {
 		name, _, _ := strings.Cut(kv, "=")
@@ -623,6 +638,9 @@ func (s *Session) env() []string {
 	}
 	env = append(env, "PATH="+commandPath())
 	env = append(env, SessionEnv+"="+s.Dir)
+	if s.Meta.Previous != "" {
+		env = append(env, PreviousEnv+"="+s.Meta.Previous)
+	}
 	if s.socket != "" {
 		env = append(env, SocketEnv+"="+s.socket)
 	}
