@@ -195,6 +195,40 @@ func TestCancelOverACP(t *testing.T) {
 	}
 }
 
+// A prompt after a cancel carries on in the same session: the studio's Interrupt
+// cancels a turn and the person's next message must continue the conversation.
+func TestPromptAfterCancelContinuesTheSession(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 30"}}, fakellm.Step{Text: "carrying on"})
+	conn, rec := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		_ = conn.Cancel(ctx, acp.CancelNotification{SessionId: sess.SessionId})
+	}()
+	resp, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("first request")}})
+	if err != nil || resp.StopReason != acp.StopReasonCancelled {
+		t.Fatalf("first prompt: %v, %v", resp.StopReason, err)
+	}
+	resp, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("second request")}})
+	if err != nil || resp.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("prompt after the cancel: %v, %v", resp.StopReason, err)
+	}
+	rec.mu.Lock()
+	text := rec.text.String()
+	rec.mu.Unlock()
+	if !strings.Contains(text, "carrying on") {
+		t.Errorf("the agent said %q", text)
+	}
+	msgs := strings.Join(f.Messages(1), "\n")
+	if !strings.Contains(msgs, "first request") || !strings.Contains(msgs, "second request") {
+		t.Errorf("the request after the cancel lost the conversation: %q", msgs)
+	}
+}
+
 func TestOverrideSystemPromptIsRefused(t *testing.T) {
 	conn, _ := connect(t, fakellm.New(t))
 	_, err := conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{},
