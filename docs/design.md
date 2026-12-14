@@ -127,6 +127,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | which prompt mode a session runs | `mode` in `meta.json`: `task` (`run`, the default) or `interactive` (`_meta.mode` on `session/new`, or `"mode"` in the config file); only the core paragraph differs, in whether a tool-less reply ends the task or hands the turn back to the person |
 | which instruction files the prompt holds | `instructions` in `meta.json` and an `instructions` event: each path read and its size (`omitted` when the 40 kB cap left it out); see README, "What the agent is" |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
+| a later round that should not carry the earlier conversation | `_meta.previousSession` on `session/new`: the new session starts empty, is told the earlier one is in `$STUDIO_AGENT_PREVIOUS`, and reads from it only what it needs |
 | whether to wait for a permission request | `_meta.requestsPermission` on `initialize`: `false` and none ever comes, unless the config turns on `"confirm": "destructive"` |
 | whether a busy session can be given a message | `_meta.steer` on `initialize`: `true` means a `session/prompt` with `_meta.steer: true` on a busy session is queued for the running prompt. A build without the field may refuse a prompt to a busy session |
 

@@ -33,6 +33,14 @@ const approachPrompt = `
 
 How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
 
+// previousPrompt is said to a session that continues an earlier one
+// (Options.Previous). A driver starts a fresh session for a later round of the
+// same work so the round does not pay to send the whole earlier conversation
+// again; the earlier one stays on disk to be read from, not carried. It names
+// the directory through PreviousEnv, as transcriptRef does, so the prompt is
+// the same for every such session.
+const previousPrompt = `This session continues an earlier one, which is not in your context. Its directory is $%[1]s: transcript.json is that conversation, out/ holds each command's full output and edits/ the conversation before each of its transcript edits. The request and notes you are given say where the work stands; when you need something they leave out, read just that from the earlier session (grep, or jq on the transcript), not the whole transcript.`
+
 const taskEnd = `When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`
 
 const interactiveEnd = `A reply without a tool call hands the turn back to the person; it does not end anything, so say what you did and what you need from them.`

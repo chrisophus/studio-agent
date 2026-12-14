@@ -368,7 +368,14 @@ session, `prompt_cost` and `prompt_usage` for this prompt, and on failure
 a string of at most 200 characters with no control characters (`run -label key=value` sets the same keys;
 a fork keeps its parent's labels), so a session can be joined with how its
 ticket ended. `session/new` accepts `_meta.tier` to choose
-which tier runs the loop, or `"auto"` (see "Guidance"). By default the agent
+which tier runs the loop, or `"auto"` (see "Guidance"). `_meta.previousSession`
+(a session id) starts a session that continues that one without its
+conversation: a driver uses it for a later round of the same work, so the round
+does not resend, and rewrite the prompt cache for, everything before it. The
+new session's system prompt says the earlier one is on disk and is not in its
+context, and that it should read from it only what the request and notes leave
+out; commands get its directory as `$STUDIO_AGENT_PREVIOUS`, and `meta.json`
+keeps it as `previous`. An id with no session behind it is refused. By default the agent
 never asks for permission (`session/request_permission` is never sent), and
 says so: `initialize`'s response has `_meta.requestsPermission: false`, so a
 driver can tell "never asks" from "has not asked yet". With the confirmation

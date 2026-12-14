@@ -30,6 +30,9 @@ func (s *Session) about() string {
 	b.WriteString("How it works\n")
 	b.WriteString("- One loop: the model's reply is run, each bash call in it at the same time (up to " + fmt.Sprint(s.maxParallel()) + " at once), and the results are appended. The only tool is bash; everything else is a command.\n")
 	fmt.Fprintf(&b, "- The conversation is $%s/transcript.json; the model may edit it to trim or reorganize its own context. Each command's full output stays in $%s/out.\n", SessionEnv, SessionEnv)
+	if s.Meta.Previous != "" {
+		fmt.Fprintf(&b, "- This session continues the earlier one in $%s (%s); its conversation was not carried over and is there to read from.\n", PreviousEnv, s.Meta.Previous)
+	}
 	if s.client != nil {
 		fmt.Fprintf(&b, "- Context limit %d tokens; the status line warns before it and the session compacts near it.\n", s.contextLimit())
 	}
