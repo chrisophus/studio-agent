@@ -287,7 +287,8 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 			running++
 		}
 	}
-	if running+js.starting >= maxJobs {
+	running += js.starting
+	if running >= maxJobs {
 		js.mu.Unlock()
 		return nil, fmt.Errorf("%d jobs are running already: stop one first (studio-agent job stop <id>)", running)
 	}

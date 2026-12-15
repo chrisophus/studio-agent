@@ -372,7 +372,10 @@ func TestConcurrentJobStartsStayWithinTheLimit(t *testing.T) {
 		t.Errorf("%d starts refused, want 1", failed)
 	}
 	n := 0
-	for _, j := range s.jobSet().jobs {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	for _, j := range js.jobs {
 		if j.running() {
 			n++
 		}
