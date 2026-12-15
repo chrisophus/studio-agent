@@ -1068,7 +1068,9 @@ rejects it (or press the option's number).
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
-| `/help`, `/quit` | |
+| `/help`, `/quit` | show this list in a box; leave. Both work even while connecting or with no session |
+
+A message typed while the session is still starting, or after it failed to start, stays in the input box and a note says why it was not sent.
 
 It is not installed by `install.sh`. Each release has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or
