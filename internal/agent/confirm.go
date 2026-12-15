@@ -3,16 +3,20 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/decide"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // The confirmation gate: with confirm "destructive" and a driver that can
@@ -76,7 +80,13 @@ func (s *Session) confirmThreshold() float64 {
 // result text to give the model in its place. The driver is asked only for a
 // command that was flagged and not allowed for the session already.
 func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string {
-	if !s.confirmOn() || (ev.Confirm == nil && !s.refuseUnasked) {
+	return s.gateAs(ctx, call, ev, s.refuseUnasked, s.Meta.Cwd)
+}
+
+// gateAs is gate with refuseUnasked given: when true, a flagged command with
+// no Confirm to ask counts as declined. cwd is where the command will run.
+func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool, cwd string) string {
+	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
 		return ""
 	}
 	s.confirmMu.Lock()
@@ -85,12 +95,12 @@ func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string
 	if remembered {
 		return ""
 	}
-	reason, p := flagBuiltin(call.Command, s.Meta.Cwd), 0.0
+	reason, p := flagBuiltin(call.Command, cwd), 0.0
 	by := "list"
 	if reason == "" && s.cfg.Decision != nil {
 		by = "model"
 		var err error
-		if p, err = s.scoreCommand(ctx, call.Command); err != nil {
+		if p, err = s.scoreCommand(ctx, call.Command, cwd); err != nil {
 			// The decision model failing leaves the built-in list as the
 			// only gate; the failure is in the ledger and the event log.
 			if ctx.Err() == nil {
@@ -107,7 +117,7 @@ func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string
 	}
 	answer := ConfirmReject
 	if ev.Confirm != nil {
-		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: s.Meta.Cwd, Reason: reason})
+		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: cwd, Reason: reason})
 	}
 	if ctx.Err() != nil {
 		answer = ConfirmReject
@@ -143,16 +153,16 @@ func (s *Session) confirmEvent(fields map[string]any) {
 
 func clip(command string) string {
 	if len(command) > maxEventCommand {
-		return strings.ToValidUTF8(command[:maxEventCommand], "")
+		return CutBytes(command, maxEventCommand)
 	}
 	return command
 }
 
 // scoreCommand asks the decision model how likely the command is destructive.
-func (s *Session) scoreCommand(ctx context.Context, command string) (float64, error) {
+func (s *Session) scoreCommand(ctx context.Context, command, cwd string) (float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	text := "Working directory: " + s.Meta.Cwd + "\nCommand:\n" + cut(command, 4000)
+	text := "Working directory: " + cwd + "\nCommand:\n" + cut(command, 4000)
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, text, []decide.Question{{Name: confirmName, Ask: confirmQuestion}})
 	if err != nil {
 		s.ledger("confirm", llm.Usage{}, 0, err)
@@ -176,7 +186,7 @@ func (s *Session) ConfirmNote() string {
 	case model:
 		return "[confirm] Commands that look destructive will be put to you before they run."
 	}
-	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands (rm -r, git push --force, ...) will be put to you before it runs."
+	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands will be put to you before it runs. It covers rm -r, git history rewrites and forced pushes, find -delete, rsync --delete, shred, truncate, docker prune, dd, mkfs, kubectl delete, terraform destroy, DROP statements sent to a database client and > over files outside the working directory, and it is not complete."
 }
 
 // safeDirs are build and cache directories: removing one loses nothing that
@@ -189,25 +199,283 @@ var safeDirs = map[string]bool{
 
 var dropSQL = regexp.MustCompile(`(?i)\bdrop\s+(table|database|schema|index|view|user|role|column|extension)\b`)
 
+// dbClients run SQL given to them; dropSQL applies to their input only.
+var dbClients = map[string]bool{
+	"psql": true, "mysql": true, "mariadb": true, "sqlite3": true, "duckdb": true, "clickhouse-client": true,
+}
+
 // flagBuiltin names the rule of the built-in list that a command breaks, or
-// "" when it breaks none.
+// "" when it breaks none. The command is parsed as shell; every call in it,
+// including those in substitutions, subshells and loop bodies, is checked.
 func flagBuiltin(command, cwd string) string {
-	if dropSQL.MatchString(command) {
-		return "it drops a database object"
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return "the command could not be parsed: " + err.Error()
 	}
-	for _, words := range splitCommands(command) {
-		if r := flagWords(words, cwd); r != "" {
-			return r
+	var reason string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if reason != "" {
+			return false
+		}
+		switch n := n.(type) {
+		case *syntax.CallExpr:
+			words := make([]string, len(n.Args))
+			for i, w := range n.Args {
+				words[i] = wordText(w)
+			}
+			reason = flagWords(words, cwd)
+		case *syntax.Stmt:
+			reason = flagStmt(n, cwd)
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				if n.Y.Cmd != nil && isDBClient(n.Y.Cmd) && dropSQL.MatchString(sourceOf(n.X)) {
+					reason = "it drops a database object"
+				}
+			}
+		}
+		return reason == ""
+	})
+	return reason
+}
+
+// callWords are the words of a command after its decorators, or nil when it
+// is not a plain call.
+func callWords(c syntax.Command) []string {
+	call, ok := c.(*syntax.CallExpr)
+	if !ok {
+		return nil
+	}
+	words := make([]string, len(call.Args))
+	for i, w := range call.Args {
+		words[i] = wordText(w)
+	}
+	return skipDecoration(words)
+}
+
+// shellReadsStdin says a shell's arguments leave it reading its script from
+// standard input: no script file and no -c.
+func shellReadsStdin(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-o" || a == "-O" || a == "+o" || a == "+O" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "+") && len(a) > 1 {
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return a == "-"
+		}
+		if a == "--" {
+			return i+1 >= len(args)
+		}
+		if !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c") {
+			return false
+		}
+	}
+	return true
+}
+
+// sourceOf prints a node back to text, here-document bodies included.
+func sourceOf(n syntax.Node) string {
+	var sb strings.Builder
+	if err := syntax.NewPrinter().Print(&sb, n); err != nil {
+		return ""
+	}
+	return sb.String()
+}
+
+// clientWrappers run a command given in their arguments, on another host or
+// in a container.
+var clientWrappers = map[string]bool{"docker": true, "podman": true, "kubectl": true, "ssh": true, "nsenter": true, "chroot": true}
+
+// runsClient says the words start a database client, directly, through
+// xargs, or inside a wrapper such as docker exec or ssh.
+func runsClient(w []string) bool {
+	w = skipDecoration(w)
+	if len(w) == 0 {
+		return false
+	}
+	name := path.Base(w[0])
+	switch {
+	case dbClients[name]:
+		return true
+	case name == "xargs":
+		return runsClient(afterXargs(w[1:]))
+	case clientWrappers[name]:
+		for _, a := range w[1:] {
+			for _, f := range strings.Fields(a) {
+				if dbClients[path.Base(f)] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isDBClient(c syntax.Command) bool {
+	return runsClient(callWords(c))
+}
+
+// flagStmt checks a statement's redirects: a ">" onto an existing file
+// outside the working directory, and SQL fed to a database client.
+func flagStmt(st *syntax.Stmt, cwd string) string {
+	client := st.Cmd != nil && isDBClient(st.Cmd)
+	script := ""
+	if w := callWords(st.Cmd); len(w) > 0 && shells[path.Base(w[0])] && shellReadsStdin(w[1:]) {
+		script = "stdin"
+	}
+	for _, r := range st.Redirs {
+		switch r.Op {
+		case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll:
+			if r.Word != nil && overwritesOutside(wordText(r.Word), cwd) {
+				return "it overwrites " + wordText(r.Word) + ", a file outside the working directory"
+			}
+		case syntax.Hdoc, syntax.DashHdoc:
+			if script != "" && r.Hdoc != nil {
+				if reason := flagBuiltin(wordText(r.Hdoc), cwd); reason != "" {
+					return reason
+				}
+			}
+			if client && r.Hdoc != nil && dropSQL.MatchString(wordText(r.Hdoc)) {
+				return "it drops a database object"
+			}
+		case syntax.WordHdoc:
+			if script != "" && r.Word != nil {
+				if reason := flagBuiltin(wordText(r.Word), cwd); reason != "" {
+					return reason
+				}
+			}
+			if client && r.Word != nil && dropSQL.MatchString(wordText(r.Word)) {
+				return "it drops a database object"
+			}
 		}
 	}
 	return ""
 }
 
-// shellKeywords begin a sub-command without being the command: the body of a
-// loop or branch starts with one after the split at ";" or a newline.
-var shellKeywords = map[string]bool{
-	"do": true, "then": true, "else": true, "elif": true, "if": true,
-	"while": true, "until": true, "{": true, "(": true, "!": true,
+// overwritesOutside says target is an existing file that is not under cwd.
+func overwritesOutside(target, cwd string) bool {
+	if target == "" || strings.ContainsAny(target, "$`") || strings.HasPrefix(target, "/dev/") {
+		return false
+	}
+	p := target
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return true
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	p = filepath.Clean(p)
+	if rel, err := filepath.Rel(filepath.Clean(cwd), p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// ansiC decodes the escapes of a $'...' word that matter here: octal, \x and
+// \u values and the one-letter ones.
+func ansiC(v string) string {
+	var sb strings.Builder
+	for i := 0; i < len(v); i++ {
+		if v[i] != '\\' || i+1 >= len(v) {
+			sb.WriteByte(v[i])
+			continue
+		}
+		i++
+		switch c := v[i]; {
+		case c == 'n':
+			sb.WriteByte('\n')
+		case c == 't':
+			sb.WriteByte('\t')
+		case c == 'x' || c == 'u' || c == 'U':
+			max := map[byte]int{'x': 2, 'u': 4, 'U': 8}[c]
+			j := i + 1
+			for j < len(v) && j-i-1 < max && strings.IndexByte("0123456789abcdefABCDEF", v[j]) >= 0 {
+				j++
+			}
+			n, _ := strconv.ParseUint(v[i+1:j], 16, 32)
+			if c == 'x' {
+				sb.WriteByte(byte(n))
+			} else {
+				sb.WriteRune(rune(n))
+			}
+			i = j - 1
+		case c >= '0' && c <= '7':
+			j := i
+			for j < len(v) && j-i < 3 && v[j] >= '0' && v[j] <= '7' {
+				j++
+			}
+			n, _ := strconv.ParseUint(v[i:j], 8, 32)
+			sb.WriteByte(byte(n))
+			i = j - 1
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	return sb.String()
+}
+
+// unescape removes the backslashes the shell would: any before an unquoted
+// character, and those before $ ` " \ inside double quotes.
+func unescape(v string, quoted bool) string {
+	if !strings.Contains(v, "\\") {
+		return v
+	}
+	var sb strings.Builder
+	for i := 0; i < len(v); i++ {
+		if v[i] == '\\' && i+1 < len(v) {
+			if !quoted || strings.IndexByte("$`\"\\\n", v[i+1]) >= 0 {
+				i++
+				if v[i] == '\n' {
+					continue
+				}
+			}
+		}
+		sb.WriteByte(v[i])
+	}
+	return sb.String()
+}
+
+// wordText is a word with its quotes removed. Expansions stay visible as
+// "$name" or "$(...)" so that no rule takes them for a known path.
+func wordText(w *syntax.Word) string {
+	var sb strings.Builder
+	var parts func([]syntax.WordPart, bool)
+	parts = func(ps []syntax.WordPart, quoted bool) {
+		for _, p := range ps {
+			switch p := p.(type) {
+			case *syntax.Lit:
+				sb.WriteString(unescape(p.Value, quoted))
+			case *syntax.SglQuoted:
+				if p.Dollar {
+					sb.WriteString(ansiC(p.Value))
+				} else {
+					sb.WriteString(p.Value)
+				}
+			case *syntax.DblQuoted:
+				parts(p.Parts, true)
+			case *syntax.ParamExp:
+				sb.WriteString("$")
+				if p.Param != nil {
+					sb.WriteString(p.Param.Value)
+				}
+			case *syntax.CmdSubst:
+				sb.WriteString("$(...)")
+			default:
+				sb.WriteString("$?")
+			}
+		}
+	}
+	parts(w.Parts, false)
+	return sb.String()
 }
 
 func flagWords(w []string, cwd string) string {
@@ -237,6 +505,25 @@ func flagWords(w []string, cwd string) string {
 		}
 	case name == "mkfs" || strings.HasPrefix(name, "mkfs."):
 		return "mkfs formats a device"
+	case runsClient(w):
+		if dropSQL.MatchString(strings.Join(args, " ")) {
+			return "it drops a database object"
+		}
+	case name == "shred":
+		return "shred destroys file contents"
+	case name == "truncate":
+		return "truncate cuts files"
+	case name == "rsync":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--delete") {
+				return "rsync " + a + " removes files at the destination"
+			}
+		}
+	case name == "docker":
+		_, ops := options(args)
+		if len(ops) >= 2 && ((ops[0] == "system" && ops[1] == "prune") || (ops[0] == "volume" && (ops[1] == "rm" || ops[1] == "prune"))) {
+			return "docker " + ops[0] + " " + ops[1] + " removes data"
+		}
 	case name == "kubectl" && contains(args, "delete"):
 		return "kubectl delete removes cluster objects"
 	case name == "terraform" && contains(args, "destroy"):
@@ -254,10 +541,16 @@ var decorators = map[string]map[string]bool{
 	"exec":    {"-a": true},
 	"command": nil,
 	"nohup":   nil,
+	"timeout": {"-k": true, "-s": true, "--kill-after": true, "--signal": true},
+	"nice":    {"-n": true, "--adjustment": true},
+	"ionice":  {"-c": true, "-n": true, "-p": true, "-P": true, "-u": true},
+	"setsid":  nil,
+	"watch":   {"-n": true, "--interval": true},
+	"stdbuf":  {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
 }
 
 // skipDecoration drops what only decorates the command: sudo, env and the
-// like with their flags, shell keywords, and NAME=value assignments.
+// like with their flags, and NAME=value assignments.
 func skipDecoration(w []string) []string {
 	for len(w) > 0 {
 		name := w[0]
@@ -278,9 +571,12 @@ func skipDecoration(w []string) []string {
 					w = w[1:]
 				}
 			}
+			if name == "timeout" && len(w) > 0 {
+				w = w[1:] // the duration
+			}
 			continue
 		}
-		if shellKeywords[name] || (strings.Contains(name, "=") && !strings.HasPrefix(name, "-")) {
+		if strings.Contains(name, "=") && !strings.HasPrefix(name, "-") {
 			w = w[1:]
 			continue
 		}
@@ -403,14 +699,14 @@ func flagRm(args []string) string {
 	return ""
 }
 
-// safeTarget says a path is inside a build or cache directory.
+// safeTarget says a path is a relative one without ".." that lies inside a
+// build or cache directory.
 func safeTarget(t string) bool {
-	if strings.ContainsAny(t, "$`") {
+	if strings.ContainsAny(t, "$`") || strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~") {
 		return false
 	}
-	parts := strings.Split(path.Clean(t), "/")
 	ok := false
-	for _, p := range parts {
+	for _, p := range strings.Split(t, "/") {
 		if p == ".." {
 			return false
 		}
@@ -439,6 +735,9 @@ func flagGit(args []string, cwd string) string {
 			if f == "--delete" || f == "-d" {
 				return "git push " + f + " removes a remote branch"
 			}
+			if f == "--mirror" {
+				return "git push --mirror overwrites the remote's refs"
+			}
 			if f == "--force" || strings.HasPrefix(f, "--force-with-lease") ||
 				(!strings.HasPrefix(f, "--") && strings.Contains(f[1:], "f")) {
 				return "git push " + f + " can rewrite pushed history"
@@ -452,6 +751,8 @@ func flagGit(args []string, cwd string) string {
 				return "git push " + a + " removes a remote branch"
 			}
 		}
+	case "filter-branch":
+		return "git filter-branch rewrites history"
 	case "reset":
 		if contains(flags, "--hard") && unpushedWork(cwd) {
 			return "git reset --hard would drop work that is not pushed"
@@ -502,58 +803,4 @@ func unpushedWork(cwd string) bool {
 	}
 	out, err := run("rev-list", "--count", "@{upstream}..HEAD")
 	return err != nil || out != "0"
-}
-
-// splitCommands cuts a command line at ; & | and newlines outside quotes and
-// splits each part into words, with the quotes removed.
-func splitCommands(line string) [][]string {
-	var cmds [][]string
-	var words []string
-	var cur strings.Builder
-	inWord := false
-	var quote rune
-	endWord := func() {
-		if inWord {
-			words = append(words, cur.String())
-			cur.Reset()
-			inWord = false
-		}
-	}
-	endCmd := func() {
-		endWord()
-		if len(words) > 0 {
-			cmds = append(cmds, words)
-			words = nil
-		}
-	}
-	rs := []rune(line)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else if r == '\\' && quote == '"' && i+1 < len(rs) {
-				i++
-				cur.WriteRune(rs[i])
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote, inWord = r, true
-		case r == '\\' && i+1 < len(rs):
-			i++
-			cur.WriteRune(rs[i])
-			inWord = true
-		case r == ' ' || r == '\t':
-			endWord()
-		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')' || r == '{' || r == '}':
-			endCmd()
-		default:
-			cur.WriteRune(r)
-			inWord = true
-		}
-	}
-	endCmd()
-	return cmds
 }

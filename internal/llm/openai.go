@@ -79,7 +79,7 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	var reply *Reply
-	err := post(ctx, c.m, url+"/chat/completions", body, ev, func(resp *http.Response, gev Events) error {
+	lost, err := post(ctx, c.m, url+"/chat/completions", body, ev, func(resp *http.Response, gev Events, attempt *Usage) error {
 		var r *chatReply
 		var err error
 		// A server that ignores stream answers with the whole reply.
@@ -90,6 +90,9 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 			r, err = readOpenAIReply(resp.Body)
 		}
 		if err != nil {
+			if r != nil {
+				*attempt = r.reply().Usage
+			}
 			return err
 		}
 		reply = r.reply()
@@ -98,6 +101,9 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 		}
 		return nil
 	})
+	if reply != nil {
+		reply.Usage.Add(lost)
+	}
 	return reply, err
 }
 
@@ -232,10 +238,10 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 				} `json:"error"`
 			}
 			if jerr := json.Unmarshal([]byte(data), &chunk); jerr != nil {
-				return nil, fmt.Errorf("a chunk of the model's reply was not JSON: %w: %.500s", jerr, data)
+				return out, fmt.Errorf("a chunk of the model's reply was not JSON: %w: %.500s", jerr, data)
 			}
 			if chunk.Error != nil {
-				return nil, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", chunk.Error.Message)}
+				return out, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", chunk.Error.Message)}
 			}
 			if chunk.Usage != nil {
 				out.Usage = *chunk.Usage
@@ -257,7 +263,7 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 				}
 				for _, tc := range d.ToolCalls {
 					if tc.Index < 0 || tc.Index > 1000 {
-						return nil, fmt.Errorf("the model's reply had a tool call with index %d", tc.Index)
+						return out, fmt.Errorf("the model's reply had a tool call with index %d", tc.Index)
 					}
 					for len(calls) <= tc.Index {
 						calls = append(calls, nil)
@@ -288,13 +294,13 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 			break
 		}
 		if err != nil {
-			return nil, &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
+			return out, &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
 		}
 	}
 	// Some servers end the stream without [DONE]; a finish reason says the
 	// reply is complete all the same.
 	if !done && out.FinishReason == "" {
-		return nil, &retryError{err: fmt.Errorf("the model's reply ended early")}
+		return out, &retryError{err: fmt.Errorf("the model's reply ended early")}
 	}
 	out.Text, out.Refusal = text.String(), refusal.String()
 	for _, call := range calls {

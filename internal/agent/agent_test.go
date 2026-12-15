@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -569,5 +571,63 @@ func TestSteerAsTurnEndsReachesModel(t *testing.T) {
 	msgs := f.Messages(1)
 	if !strings.Contains(msgs[len(msgs)-1], "late") {
 		t.Fatalf("second request: %v", msgs)
+	}
+}
+
+func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"out/0001-0.log", "edits/0001.json", "jobs/1.log"} {
+		p := filepath.Join(s.Dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("saved "+rel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Put references to both files into the transcript, as notes do.
+	note, _ := json.Marshal(map[string]any{"role": "user", "content": "see " + filepath.Join(s.Dir, "out/0001-0.log") + " and " + filepath.Join(s.Dir, "edits/0001.json") + " and " + filepath.Join(s.Dir, "jobs/1.log")})
+	s.messages = append(s.messages, note)
+	thinking := `{"type":"thinking","thinking":"full output is in ` + filepath.Join(s.Dir, "out/0001-0.log") + `","signature":"sig"}`
+	s.messages = append(s.messages,
+		json.RawMessage(`{"role":"assistant","content":[`+thinking+`]}`),
+		json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"in `+filepath.Join(s.Dir, "out/0001-0.log")+`"}]}`))
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	orig := s.Dir
+	fork, err := Fork(s.cfg, orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(orig); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(fork.Dir, "transcript.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), thinking[:20]) || strings.Count(string(raw), orig) != 1 || !strings.Contains(string(raw), `"thinking":"full output is in `+orig) {
+		t.Fatalf("only the thinking block should still name the original: %s", raw)
+	}
+	raw = []byte(strings.Replace(string(raw), orig, "ORIG", 1))
+	re := regexp.MustCompile(regexp.QuoteMeta(fork.Dir) + `/[\w./-]+`)
+	paths := re.FindAllString(string(raw), -1)
+	n := 0
+	for _, p := range paths {
+		if strings.HasSuffix(p, "transcript.json") {
+			continue
+		}
+		n++
+		if _, err := os.ReadFile(p); err != nil {
+			t.Errorf("referenced file missing: %v", err)
+		}
+	}
+	if n < 4 {
+		t.Errorf("found %d referenced paths in %s", n, raw)
 	}
 }

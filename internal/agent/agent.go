@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -109,6 +110,8 @@ type Meta struct {
 	// Previous is the directory of the earlier session this one continues
 	// (Options.Previous), "" for a session that continues none.
 	Previous string `json:"previous,omitempty"`
+	// Title names the session in a list; when empty, the first user message does.
+	Title string `json:"title,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -150,6 +153,12 @@ type Session struct {
 	// refuseUnasked makes a flagged command count as declined when the driver
 	// cannot be asked (a sub-agent has no one to ask).
 	refuseUnasked bool
+	// promptEv is the running prompt's Events, nil when none runs; a job
+	// started from the helper socket is gated through it.
+	promptMu sync.Mutex
+	promptEv *Events
+	// jobAsks numbers the confirm requests of job starts, so each has its own id.
+	jobAsks atomic.Int64
 	// mcpServers are the session's MCP servers (the config's and the
 	// client's); mcp holds their connections once a prompt has started them.
 	mcpServers []config.MCPServer
@@ -339,7 +348,94 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 			}
 		}
 	}
+	// The transcript names files in the original's out/ and edits/. Copy
+	// them and point the transcript at the copies, so the fork outlives the
+	// original. This rewrites earlier messages once (one cache miss).
+	for _, sub := range []string{"out", "edits", "jobs"} {
+		if err := copyTree(filepath.Join(dir, sub), filepath.Join(s.Dir, sub)); err != nil {
+			return nil, err
+		}
+	}
+	from, to := jsonEscaped(dir), jsonEscaped(s.Dir)
+	s.messages = make([]json.RawMessage, len(src.messages))
+	for i, m := range src.messages {
+		s.messages[i] = rewritePaths(m, from, to)
+	}
 	return s, s.save()
+}
+
+// rewritePaths replaces from with to in a message, except in the model's
+// reasoning (thinking, redacted thinking, OpenAI reasoning items), which is
+// signed or encrypted and must reach the API byte for byte.
+func rewritePaths(m json.RawMessage, from, to string) json.RawMessage {
+	sub := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte(from), []byte(to)) }
+	isReasoning := func(typ json.RawMessage) bool {
+		switch string(typ) {
+		case `"thinking"`, `"redacted_thinking"`, `"reasoning"`:
+			return true
+		}
+		return false
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(m, &msg) != nil || isReasoning(msg["type"]) {
+		return m
+	}
+	for k, v := range msg {
+		switch {
+		case strings.HasPrefix(k, "reasoning"):
+		case k == "content":
+			var blocks []json.RawMessage
+			if json.Unmarshal(v, &blocks) != nil {
+				msg[k] = sub(v)
+				continue
+			}
+			for i, b := range blocks {
+				var bt struct {
+					Type json.RawMessage `json:"type"`
+				}
+				if json.Unmarshal(b, &bt) != nil || !isReasoning(bt.Type) {
+					blocks[i] = sub(b)
+				}
+			}
+			msg[k], _ = json.Marshal(blocks)
+		default:
+			msg[k] = sub(v)
+		}
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return m
+	}
+	return out
+}
+
+func jsonEscaped(path string) string {
+	b, _ := json.Marshal(path)
+	return string(b[1 : len(b)-1])
+}
+
+// copyTree copies the files under src to dst; a missing src is not an error.
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			if p == src && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, rel), data, 0o600)
+	})
 }
 
 // Load reopens a session from its directory.
@@ -372,6 +468,82 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 	}
 	s.written = raw
 	return s, nil
+}
+
+// maxTitle is the most bytes of the first prompt kept as Meta.Title.
+const maxTitle = 500
+
+// Summary is what a session list shows of a session on disk.
+type Summary struct {
+	Meta    Meta
+	Title   string
+	Updated time.Time
+}
+
+// Peek reads only meta.json of the session in dir, and the first user
+// message of the transcript when the meta holds no title. It builds no
+// client and checks neither the tier's key nor the sandbox.
+func Peek(dir string) (Summary, error) {
+	var sum Summary
+	f, err := os.Open(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return sum, err
+	}
+	defer f.Close()
+	if err := json.NewDecoder(f).Decode(&sum.Meta); err != nil {
+		return sum, fmt.Errorf("meta.json: %w", err)
+	}
+	if fi, err := f.Stat(); err == nil {
+		sum.Updated = fi.ModTime()
+	}
+	sum.Title = sum.Meta.Title
+	if sum.Title == "" {
+		sum.Title = firstUserText(filepath.Join(dir, "transcript.json"))
+	}
+	return sum, nil
+}
+
+// firstUserText streams the transcript up to its first user message.
+func firstUserText(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return ""
+	}
+	for dec.More() {
+		var m struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if dec.Decode(&m) != nil {
+			return ""
+		}
+		if m.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(m.Content, &text) != nil {
+			var blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(m.Content, &blocks)
+			for _, b := range blocks {
+				if b.Type == "text" && b.Text != "" {
+					text = b.Text
+					break
+				}
+			}
+		}
+		if text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 func (s *Session) transcriptPath() string { return filepath.Join(s.Dir, "transcript.json") }
@@ -817,7 +989,13 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	var modelTime, commandTime time.Duration
 	flagged := []string{}
 	s.event("prompt", map[string]any{"phase": "start", "commit": version.Get().Commit})
+	s.promptMu.Lock()
+	s.promptEv = &ev
+	s.promptMu.Unlock()
 	defer func() {
+		s.promptMu.Lock()
+		s.promptEv = nil
+		s.promptMu.Unlock()
 		res.Usage = s.Meta.Usage.Minus(usageBefore)
 		res.Cost = s.Cost() - costBefore
 		res.ModelSeconds, res.CommandSeconds = modelTime.Seconds(), commandTime.Seconds()
@@ -836,6 +1014,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.event("prompt", end)
 	}()
 	s.clk = clock{start: started, deadline: ev.Deadline}
+	if t := strings.TrimSpace(text); s.Meta.Title == "" && t != "" {
+		// Kept in meta.json, so a list needs no transcript and the title
+		// outlives a compaction.
+		s.Meta.Title = CutBytes(t, maxTitle)
+	}
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
 

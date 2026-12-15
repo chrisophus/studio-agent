@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,7 +75,12 @@ type job struct {
 	cmd     *exec.Cmd
 	started time.Time
 	done    chan struct{}
-	kick    chan struct{}
+	// drained is closed when the output pipe has reached EOF: later than done
+	// while a background process still holds it.
+	drained chan struct{}
+	// rd is the read end of the output pipe, closed to end the copy.
+	rd   *os.File
+	kick chan struct{}
 
 	mu      sync.Mutex
 	pending []byte // output not yet judged
@@ -94,10 +100,12 @@ type notice struct {
 
 // jobSet is a session's jobs and their notices.
 type jobSet struct {
-	mu      sync.Mutex
-	next    int
-	jobs    []*job
-	notices []notice
+	mu   sync.Mutex
+	next int
+	jobs []*job
+	// starting is jobs whose slot is reserved and whose Start is not done.
+	starting int
+	notices  []notice
 	// changed is closed, and replaced, when a notice is added.
 	changed chan struct{}
 }
@@ -125,6 +133,17 @@ func appendCapped(b, p []byte, max int) []byte {
 func (j *job) running() bool {
 	select {
 	case <-j.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// draining says the output pipe is still open: a process the job started
+// is alive, even if bash has exited.
+func (j *job) draining() bool {
+	select {
+	case <-j.drained:
 		return false
 	default:
 		return true
@@ -216,7 +235,7 @@ func (s *Session) addNoticeWith(j *job, what, judged string) {
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > n {
-		s = s[:n-3] + "..."
+		s = CutBytes(s, n-3) + "..."
 	}
 	return s
 }
@@ -264,50 +283,87 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 	js.mu.Lock()
 	running := 0
 	for _, j := range js.jobs {
-		if j.running() {
+		if j.running() || j.draining() {
 			running++
 		}
 	}
+	running += js.starting
 	if running >= maxJobs {
 		js.mu.Unlock()
 		return nil, fmt.Errorf("%d jobs are running already: stop one first (studio-agent job stop <id>)", running)
 	}
 	js.next++
 	id := js.next
+	js.starting++
 	js.mu.Unlock()
+	release := func() {
+		js.mu.Lock()
+		js.starting--
+		js.mu.Unlock()
+	}
 
 	logDir := filepath.Join(s.Dir, "jobs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		release()
 		return nil, err
 	}
 	logPath := filepath.Join(logDir, fmt.Sprintf("%d.log", id))
 	f, err := os.Create(logPath)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	j := &job{id: id, name: name, command: command, watch: strings.TrimSpace(watch), log: logPath,
-		started: time.Now(), done: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
-	argv := append(slices.Clone(s.jobPrefix()), "bash", "-c", command)
+		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+	argv := append(slices.Clone(s.jobPrefix()), "bash")
+	argv = append(argv, bashArgs(command, agentDir())...)
 	// Not the prompt's context: the job outlives the command that started it.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = s.env()
 	out := &teeWriter{f: f, j: j}
-	cmd.Stdout, cmd.Stderr = out, out
+	// The command's output goes to a pipe of our own, an *os.File, so that
+	// cmd.Wait returns when bash exits, not when the last background process
+	// that holds the pipe does. A goroutine copies it until EOF.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		f.Close()
+		release()
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = pw, pw
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
+		pr.Close()
+		pw.Close()
 		f.Close()
+		release()
 		return nil, fmt.Errorf("starting the job: %w", err)
 	}
+	pw.Close()
 	j.cmd = cmd
+	j.rd = pr
 	js.mu.Lock()
 	js.jobs = append(js.jobs, j)
+	js.starting--
 	js.mu.Unlock()
+	go func() {
+		_, _ = io.Copy(out, pr)
+		pr.Close()
+		f.Close()
+		close(j.drained)
+	}()
 	s.mcpEvent("job", map[string]any{"id": id, "started": true, "watch": j.watch != "", "decision": s.cfg.Decision != nil})
 	go func() {
 		err := cmd.Wait()
-		f.Close()
+		// Output bash wrote before it exited is in the pipe: let it reach the
+		// watcher before the exit is judged, but do not wait for a
+		// background process that keeps the pipe open.
+		select {
+		case <-j.drained:
+		case <-time.After(100 * time.Millisecond):
+		}
 		code := 0
 		if err != nil {
 			code = -1
@@ -357,7 +413,7 @@ func (s *Session) watchJob(j *job, quiet, maxWait, minGap time.Duration) {
 	timer.Stop()
 	for {
 		select {
-		case <-j.done:
+		case <-j.drained:
 			timer.Stop()
 			return
 		case <-j.kick:
@@ -413,6 +469,15 @@ func (s *Session) judgeJob(j *job) {
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, evidence, qs)
 	charge(s.Dir, "job_watch", s.cfg.Decision.Model, llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, err, map[string]any{"job": j.id})
 	if err != nil {
+		// Put the output back in front of what came since, so the next
+		// judgment covers it.
+		j.mu.Lock()
+		back := append([]byte(out), j.pending...)
+		if len(back) > jobEvidence*4 {
+			back = append([]byte(nil), back[len(back)-jobEvidence*4:]...)
+		}
+		j.pending = back
+		j.mu.Unlock()
 		s.mcpEvent("job", map[string]any{"id": j.id, "watch_error": err.Error()})
 		return
 	}
@@ -453,7 +518,7 @@ func (s *Session) findJob(id int) *job {
 
 // stopJob ends a job and everything it started, and waits for it.
 func stopJob(j *job) {
-	if !j.running() {
+	if !j.running() && !j.draining() {
 		return
 	}
 	j.mu.Lock()
@@ -461,11 +526,19 @@ func stopJob(j *job) {
 	j.mu.Unlock()
 	_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGTERM)
 	select {
-	case <-j.done:
+	case <-j.drained:
 	case <-time.After(5 * time.Second):
 		_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL)
-		<-j.done
+		select {
+		case <-j.drained:
+		case <-time.After(2 * time.Second):
+			// A process that left the group (setsid) still holds the pipe:
+			// stop reading it rather than wait for it.
+			j.rd.Close()
+			<-j.drained
+		}
 	}
+	<-j.done
 }
 
 // closeJobs ends the session's jobs.
@@ -565,6 +638,21 @@ func (s *Session) runningJobsNote() string {
 func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 	switch req.Kind {
 	case "job_start":
+		// A job runs a command like any other, so it passes the same gate;
+		// with no prompt running or no one to ask, a flagged one is refused.
+		s.promptMu.Lock()
+		ev := Events{}
+		if s.promptEv != nil {
+			ev = *s.promptEv
+		}
+		s.promptMu.Unlock()
+		dir := req.Cwd
+		if dir == "" {
+			dir = s.Meta.Cwd
+		}
+		if refused := s.gateAs(ctx, llm.ToolCall{ID: fmt.Sprintf("job-%d", s.jobAsks.Add(1)), Command: req.Text}, ev, true, dir); refused != "" {
+			return HelperResult{Error: refused}
+		}
 		j, err := s.startJob(req.Name, req.Text, req.Watch, req.Cwd)
 		if err != nil {
 			return HelperResult{Error: err.Error()}
@@ -601,6 +689,9 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 				j.mu.Lock()
 				state = fmt.Sprintf("exited %d", j.exit)
 				j.mu.Unlock()
+				if j.draining() {
+					state += ", background process still running"
+				}
 			}
 			fmt.Fprintf(&b, "%d\t%s\t%s\t%s\t%s\n", j.id, state, j.name, oneLine(j.command, 60), j.log)
 		}

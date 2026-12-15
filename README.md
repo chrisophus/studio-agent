@@ -318,6 +318,12 @@ studio-agent acp --sandbox                    # run the model's commands inside 
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+`session/load` of a session working on a prompt is refused and changes nothing;
+`session/close` and `session/delete` on one cancel the prompt, wait for it to
+end, then close or delete. `session/list` reads only each session's `meta.json`
+(and the first user message for the title), so sessions whose tier has no key or
+whose directory fails the sandbox check are listed too (`session/load` says why
+they cannot be opened); it is sorted newest first and carries `title` and `updatedAt`.
 When the session's directory is in a git repository, the final update of a call
 also carries a `diff` content block (path, old text, new text) for each file the
 command changed, tracked or new and not ignored: the tree is compared before and
@@ -387,8 +393,10 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
 (see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and, while a prompt runs,
-`helpers.sock`. A fork starts with copies of the original's ledger and event
-log.
+`helpers.sock`. A fork starts with copies of the original's ledger, event
+log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
+original's files, so the original can be deleted (the rewrite costs the fork one
+prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
 
 ### Using the agent outside a sandbox
 
@@ -405,17 +413,26 @@ With the gate on, each command is checked before it runs:
 
 1. A command already allowed for the session (see below) runs.
 2. A short built-in list is flagged without asking the decision model:
-   `rm -r` on anything but a build or cache directory (`build`, `dist`,
-   `target`, `out`, `node_modules`, `.cache`, ...), `git push --force`
-   (`-f`, `--force-with-lease`, `+branch`, `--delete`, `:branch`),
+   `rm -r` on anything but a relative path without `..` inside a build or
+   cache directory (`build`, `dist`, `target`, `out`, `node_modules`,
+   `.cache`, ...), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
+   `+branch`, `--delete`, `:branch`), `git filter-branch`,
    `git reset --hard` when the tree has uncommitted changes or commits no
    upstream has, `git checkout` and `git restore` of files, `git branch -D`,
    `git stash drop|clear`, `git clean` (except `-n`), `dd of=`, `mkfs`,
-   `DROP TABLE|DATABASE|...`, `kubectl delete` and `terraform destroy`. It
-   looks inside `sudo`, `env` and `time`, `bash -c`, `eval`, `xargs` and
-   `find -exec|-delete`. The list reads the command's words, so it is a net
-   with holes (a script that deletes, `./cleanup.sh`, or `python -c` passes
-   it); it is not a sandbox.
+   `shred`, `truncate`, `rsync --delete*`, `docker system prune` and
+   `docker volume rm|prune`, `> file` over an existing file outside the
+   working directory, `DROP TABLE|DATABASE|...` given to a database client
+   (`psql`, `mysql`, `mariadb`, `sqlite3`, `duckdb`, `clickhouse-client`,
+   as an argument, here-document or pipe), `kubectl delete` and
+   `terraform destroy`. The command is parsed as shell (`mvdan.cc/sh`) and
+   every call in it is checked, including backticks, `$(...)`, subshells and
+   loop bodies; a command that does not parse is flagged. It looks inside
+   `sudo`, `env`, `time`, `timeout`, `nice`, `ionice`, `setsid`, `watch`,
+   `stdbuf`, `bash -c`, `eval`, `xargs` and `find -exec|-delete`. The list is
+   short and reads the command's words, so it is a net with holes (a script
+   that deletes, `./cleanup.sh`, or `python -c` passes it); it is not a
+   sandbox.
 3. Any other command is put to the decision model with its text and working
    directory: "Would this command delete data, rewrite git history that was
    pushed, or change something outside the working directory that cannot be
@@ -435,6 +452,9 @@ that turns it on with `_meta.confirm` says so in `session/new`'s
 `_meta.confirm`). With no decision model configured only the built-in list is
 used, and the agent says so in `session/new`'s `_meta.confirm`
 (`decisionModel: false`) and as a thought at the session's first prompt.
+`studio-agent job start` passes the same gate with the job's command, asking the
+running prompt's client; with no prompt running or no one to ask, a flagged job
+command is refused and nothing starts.
 
 ```json
 { "confirm": "destructive",
@@ -659,7 +679,12 @@ N] [-watch "<what>"] -- <command>` has the agent process start it, in a box of
 its own with the same rules as a command's, in the command's directory. It
 runs until it exits, `studio-agent job stop <id>`, or the session closes. Its
 output goes to `jobs/<id>.log` in the session directory; `job list` shows the
-jobs. A job lasts only as long as the agent process: `studio-agent run`, and
+jobs. The job's exit is reported when its shell exits, even if a background
+process it started (`server &`) still holds the output: the log keeps growing,
+`job list` shows "exited N, background process still running" until the output
+closes, and `job stop` ends the whole process group. A job's shell is started
+as the bash tool's is (`bash -lc`, the agent's directory first on PATH), and at
+most 8 jobs run at once. A job lasts only as long as the agent process: `studio-agent run`, and
 drivers such as Sandbox Studio that start the agent for each turn, end its
 jobs with the turn. So the prompt tells the model to `job wait` for a result
 it needs, and a model that ends its turn with a job still running is told so

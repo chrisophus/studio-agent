@@ -87,7 +87,7 @@ func diffsOf(u *acp.SessionToolCallUpdate) (diffs []*acp.ToolCallContentDiff, te
 
 func TestDiffOfEditedTrackedFile(t *testing.T) {
 	dir := repo(t)
-	d, _ := diffsOf(runCommand(t, dir, "sed -i s/two/three/ tracked.txt"))
+	d, _ := diffsOf(runCommand(t, dir, "printf 'one\\nthree\\n' > tracked.txt"))
 	if len(d) != 1 {
 		t.Fatalf("diff blocks = %d, want 1", len(d))
 	}
@@ -191,7 +191,7 @@ func TestNoDiffForModeOnlyChange(t *testing.T) {
 
 func TestDiffOfEditThenCommit(t *testing.T) {
 	dir := repo(t)
-	d, _ := diffsOf(runCommand(t, dir, "sed -i s/two/three/ tracked.txt && git commit -qam edit"))
+	d, _ := diffsOf(runCommand(t, dir, "printf 'one\\nthree\\n' > tracked.txt && git commit -qam edit"))
 	if len(d) != 1 || d[0].NewText != "one\nthree\n" || d[0].OldText == nil || *d[0].OldText != "one\ntwo\n" {
 		t.Errorf("diff = %+v", d)
 	}
@@ -199,7 +199,7 @@ func TestDiffOfEditThenCommit(t *testing.T) {
 
 func TestDiffAfterStagedFileWithSpaceInName(t *testing.T) {
 	dir := repo(t)
-	d, _ := diffsOf(runCommand(t, dir, "echo hi > 'a b.txt' && git add 'a b.txt' && sed -i s/two/three/ tracked.txt"))
+	d, _ := diffsOf(runCommand(t, dir, "echo hi > 'a b.txt' && git add 'a b.txt' && printf 'one\\nthree\\n' > tracked.txt"))
 	if len(d) != 2 || d[0].Path != filepath.Join(dir, "a b.txt") || d[0].NewText != "hi\n" ||
 		d[1].Path != filepath.Join(dir, "tracked.txt") || d[1].NewText != "one\nthree\n" {
 		t.Errorf("diff = %+v", d)

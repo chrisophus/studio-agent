@@ -47,7 +47,8 @@ built-in list, or one the decision model scores at or above
 `session/request_permission` before it runs. It is a net, not a boundary: a
 rejection, no answer or a client that cannot answer all mean the command does
 not run, and a decision model that fails lets the command through (the built-in
-list still applies). See "Using the agent outside a sandbox" in the README.
+list still applies). `job start` is gated the same way, and refused when
+there is no one to ask. See "Using the agent outside a sandbox" in the README.
 
 The boundary moves to where it runs. Under OpenShell the agent's process tree
 sees only the worktree and its own state directory, and reaches only the
@@ -214,6 +215,13 @@ asking it does not touch the main model's prompt cache. So it is used where
 the main model would have to be called often on long text that needs reading:
 a job's output as it streams. The main model hears only the result: ready,
 failed, waiting for input, what it asked to watch for, or exited.
+
+A job's output goes to a pipe the agent makes itself and reads until EOF, not
+through `cmd.Wait`'s copying (which would wait for every process holding the
+pipe) and not with `WaitDelay` (which closes the pipe, so a background server
+gets SIGPIPE on its next write). So the exit is told when bash exits, and the
+log goes on growing while a background process lives. The job limit is checked
+and a slot reserved in one lock section.
 
 A job lives in the agent process, and drivers differ on how long that is:
 `studio-agent run` and Sandbox Studio start it for one turn, an editor keeps
