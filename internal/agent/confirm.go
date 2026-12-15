@@ -76,12 +76,12 @@ func (s *Session) confirmThreshold() float64 {
 // result text to give the model in its place. The driver is asked only for a
 // command that was flagged and not allowed for the session already.
 func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string {
-	return s.gateAs(ctx, call, ev, s.refuseUnasked)
+	return s.gateAs(ctx, call, ev, s.refuseUnasked, s.Meta.Cwd)
 }
 
 // gateAs is gate with refuseUnasked given: when true, a flagged command with
-// no Confirm to ask counts as declined.
-func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool) string {
+// no Confirm to ask counts as declined. cwd is where the command will run.
+func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool, cwd string) string {
 	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
 		return ""
 	}
@@ -91,12 +91,12 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if remembered {
 		return ""
 	}
-	reason, p := flagBuiltin(call.Command, s.Meta.Cwd), 0.0
+	reason, p := flagBuiltin(call.Command, cwd), 0.0
 	by := "list"
 	if reason == "" && s.cfg.Decision != nil {
 		by = "model"
 		var err error
-		if p, err = s.scoreCommand(ctx, call.Command); err != nil {
+		if p, err = s.scoreCommand(ctx, call.Command, cwd); err != nil {
 			// The decision model failing leaves the built-in list as the
 			// only gate; the failure is in the ledger and the event log.
 			if ctx.Err() == nil {
@@ -113,7 +113,7 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	}
 	answer := ConfirmReject
 	if ev.Confirm != nil {
-		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: s.Meta.Cwd, Reason: reason})
+		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: cwd, Reason: reason})
 	}
 	if ctx.Err() != nil {
 		answer = ConfirmReject
@@ -155,10 +155,10 @@ func clip(command string) string {
 }
 
 // scoreCommand asks the decision model how likely the command is destructive.
-func (s *Session) scoreCommand(ctx context.Context, command string) (float64, error) {
+func (s *Session) scoreCommand(ctx context.Context, command, cwd string) (float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	text := "Working directory: " + s.Meta.Cwd + "\nCommand:\n" + cut(command, 4000)
+	text := "Working directory: " + cwd + "\nCommand:\n" + cut(command, 4000)
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, text, []decide.Question{{Name: confirmName, Ask: confirmQuestion}})
 	if err != nil {
 		s.ledger("confirm", llm.Usage{}, 0, err)

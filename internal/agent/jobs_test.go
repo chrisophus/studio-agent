@@ -385,3 +385,16 @@ func TestJobStartIsGated(t *testing.T) {
 		t.Errorf("unflagged: %+v asked=%d jobs=%d", res, asked, count(s))
 	}
 }
+
+// The gate judges and reports a job in the directory it will run in.
+func TestJobStartGateUsesTheJobsCwd(t *testing.T) {
+	var got ConfirmRequest
+	s := confirmJobSession(t, nil, new(int))
+	reject := ConfirmReject
+	s.promptEv = &Events{Confirm: func(_ context.Context, r ConfirmRequest) ConfirmAnswer { got = r; return reject }}
+	other := t.TempDir()
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "rm -rf /tmp/x", Cwd: other})
+	if got.Cwd != other {
+		t.Errorf("confirm cwd = %q, want %q", got.Cwd, other)
+	}
+}

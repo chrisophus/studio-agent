@@ -573,7 +573,11 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 			ev = *s.promptEv
 		}
 		s.promptMu.Unlock()
-		if refused := s.gateAs(ctx, llm.ToolCall{ID: fmt.Sprintf("job-%d", s.jobAsks.Add(1)), Command: req.Text}, ev, true); refused != "" {
+		dir := req.Cwd
+		if dir == "" {
+			dir = s.Meta.Cwd
+		}
+		if refused := s.gateAs(ctx, llm.ToolCall{ID: fmt.Sprintf("job-%d", s.jobAsks.Add(1)), Command: req.Text}, ev, true, dir); refused != "" {
 			return HelperResult{Error: refused}
 		}
 		j, err := s.startJob(req.Name, req.Text, req.Watch, req.Cwd)
