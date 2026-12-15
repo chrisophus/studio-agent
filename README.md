@@ -659,7 +659,12 @@ N] [-watch "<what>"] -- <command>` has the agent process start it, in a box of
 its own with the same rules as a command's, in the command's directory. It
 runs until it exits, `studio-agent job stop <id>`, or the session closes. Its
 output goes to `jobs/<id>.log` in the session directory; `job list` shows the
-jobs. A job lasts only as long as the agent process: `studio-agent run`, and
+jobs. The job's exit is reported when its shell exits, even if a background
+process it started (`server &`) still holds the output: the log keeps growing,
+`job list` shows "exited N, background process still running" until the output
+closes, and `job stop` ends the whole process group. A job's shell is started
+as the bash tool's is (`bash -lc`, the agent's directory first on PATH), and at
+most 8 jobs run at once. A job lasts only as long as the agent process: `studio-agent run`, and
 drivers such as Sandbox Studio that start the agent for each turn, end its
 jobs with the turn. So the prompt tells the model to `job wait` for a result
 it needs, and a model that ends its turn with a job still running is told so
