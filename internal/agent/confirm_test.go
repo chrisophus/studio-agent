@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -101,6 +103,66 @@ func TestFlagBuiltin(t *testing.T) {
 		{"git stash list", false},
 		{"git push --delete origin topic", true},
 		{"git push origin :topic", true},
+		// Issue 126.
+		{"echo `rm -rf ~/x`", true},
+		{"echo $(rm -rf ~/x)", true},
+		{"(rm -rf x)", true},
+		{"rm -rf /etc/cache", true},
+		{"rm -rf /home/me/docs/out", true},
+		{"rm -rf ~/build", true},
+		{"rm -rf build/../x", true},
+		{"timeout 5 rm -rf x", true},
+		{"timeout -k 2 5 rm -rf x", true},
+		{"timeout 5 ls", false},
+		{"nice rm -rf x", true},
+		{"nice -n 5 rm -rf x", true},
+		{"ionice -c 3 rm -rf x", true},
+		{"setsid rm -rf x", true},
+		{"watch -n 2 rm -rf x", true},
+		{"stdbuf -o0 rm -rf x", true},
+		{"git push --mirror", true},
+		{"git filter-branch --all", true},
+		{"rsync -a --delete a/ b/", true},
+		{"rsync -a --delete-after a/ b/", true},
+		{"rsync -a a/ b/", false},
+		{"shred f", true},
+		{"truncate -s 0 f", true},
+		{"docker system prune -f", true},
+		{"docker volume rm v", true},
+		{"docker volume prune", true},
+		{"docker ps", false},
+		{"# rm -rf x", false},
+		{`grep "drop table" docs/`, false},
+		{`echo "drop table x" | psql`, true},
+		{"psql <<EOF\ndrop table x;\nEOF", true},
+		{"psql <<< 'drop table x'", true},
+		{`sudo -u pg psql -c "drop table x"`, true},
+		{`sqlite3 db "DROP TABLE t"`, true},
+		{"echo `unterminated", true},
+		{`"r\m" -rf x`, false}, // inside quotes the backslash stays: not rm
+		{`$'rm' -rf x`, true},
+		{`$'\x72m' -rf x`, true},
+		{`$'\162m' -rf x`, true},
+		{`docker exec db psql -c "drop table x"`, true},
+		{`kubectl exec pod -- psql -c "drop table x"`, true},
+		{`ssh host "psql -c 'drop table x'"`, true},
+		{`echo "drop table x" | xargs psql -c`, true},
+		{"cat <<EOF | psql\ndrop table x;\nEOF", true},
+		{"docker exec db ls", false},
+		{`r\m -rf x`, true},
+		{`\rm -rf x`, true},
+		{`rm -rf \~/x`, true},
+		{`rm -rf "\$HOME/build"`, true},
+		{"bash <<EOF\nrm -rf x\nEOF", true},
+		{"sh <<'EOF'\nrm -rf x\nEOF", true},
+		{"sudo bash <<EOF\nrm -rf x\nEOF", true},
+		{"bash <<< 'rm -rf x'", true},
+		{"bash <<EOF\nls\nEOF", false},
+		{"cat > notes.txt <<EOF\nrm -rf x\nEOF", false},
+		{"echo hi > new.txt", false},
+		{"echo hi >> /etc/hosts", false},
+		{"echo hi > /nonexistent/zzz", false},
+		{"echo hi > /etc/hosts", true},
 	} {
 		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
 			t.Errorf("flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
@@ -173,5 +235,23 @@ func TestUnaskedSessionRefusesFlaggedCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Errorf("the flagged command ran: %v", err)
+	}
+}
+
+func TestConfirmNote(t *testing.T) {
+	s := &Session{cfg: &config.Config{Confirm: config.ConfirmDestructive}}
+	note := s.ConfirmNote()
+	for _, want := range []string{"rm -r", "git history", "rsync --delete", "docker prune", "DROP", "not complete"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note does not name %q: %s", want, note)
+		}
+	}
+	words := strings.Fields(strings.ToLower(note))
+	for n := 1; n <= 4; n++ {
+		for i := 0; i+2*n <= len(words); i++ {
+			if slices.Equal(words[i:i+n], words[i+n:i+2*n]) {
+				t.Errorf("note repeats %q: %s", strings.Join(words[i:i+n], " "), note)
+			}
+		}
 	}
 }
