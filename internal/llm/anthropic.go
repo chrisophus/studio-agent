@@ -193,14 +193,20 @@ func (c *anthropicClient) send(ctx context.Context, system string, messages []js
 		m.Headers["anthropic-version"] = "2023-06-01"
 	}
 	var reply *Reply
-	err := post(ctx, m, anthropicEndpoint(c.m.BaseURL), body, ev, func(resp *http.Response, ev Events) error {
+	lost, err := post(ctx, m, anthropicEndpoint(c.m.BaseURL), body, ev, func(resp *http.Response, ev Events, attempt *Usage) error {
 		r, err := readAnthropicStream(resp.Body, ev)
 		if err != nil {
+			if r != nil {
+				*attempt = r.Usage
+			}
 			return err
 		}
 		reply = r
 		return nil
 	})
+	if reply != nil {
+		reply.Usage.Add(lost)
+	}
 	return reply, err
 }
 
@@ -323,9 +329,9 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 					apiErr := &APIError{Status: 529, Body: e.Error.Type + ": " + e.Error.Message}
 					if e.Error.Type == "invalid_request_error" {
 						apiErr.Status = 400
-						return nil, apiErr
+						return reply, apiErr
 					}
-					return nil, &retryError{err: apiErr}
+					return reply, &retryError{err: apiErr}
 				}
 			}
 		}
@@ -333,11 +339,11 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 			if err == io.EOF {
 				break
 			}
-			return nil, &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
+			return reply, &retryError{err: fmt.Errorf("reading the model's reply: %w", err)}
 		}
 	}
 	if !finished {
-		return nil, &retryError{err: fmt.Errorf("the model's reply ended early")}
+		return reply, &retryError{err: fmt.Errorf("the model's reply ended early")}
 	}
 	content := []any{}
 	for i, b := range blocks {

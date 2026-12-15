@@ -351,3 +351,14 @@ func TestContextLimitRefusesNonsense(t *testing.T) {
 		}
 	}
 }
+
+func TestDecisionEmptyURLRefused(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(`{"decision": {"model": "m"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", p)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "url") {
+		t.Errorf("err = %v, want a refusal naming url", err)
+	}
+}
