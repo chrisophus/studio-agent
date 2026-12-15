@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -154,6 +155,8 @@ type Session struct {
 	// started from the helper socket is gated through it.
 	promptMu sync.Mutex
 	promptEv *Events
+	// jobAsks numbers the confirm requests of job starts, so each has its own id.
+	jobAsks atomic.Int64
 	// mcpServers are the session's MCP servers (the config's and the
 	// client's); mcp holds their connections once a prompt has started them.
 	mcpServers []config.MCPServer

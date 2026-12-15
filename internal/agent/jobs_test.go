@@ -341,7 +341,16 @@ func confirmJobSession(t *testing.T, answer *ConfirmAnswer, asked *int) *Session
 }
 
 func TestJobStartIsGated(t *testing.T) {
-	const flagged = "rm -rf $HOME/x; exec sleep 60"
+	dir := t.TempDir()
+	target := filepath.Join(dir, "x")
+	mk := func() {
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	there := func() bool { _, err := os.Stat(target); return err == nil }
+	// An absolute path outside the working directory is flagged by the list.
+	flagged := "rm -rf " + target + "; exec sleep 60"
 	start := func(s *Session, cmd string) HelperResult {
 		return s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: cmd})
 	}
@@ -349,19 +358,27 @@ func TestJobStartIsGated(t *testing.T) {
 
 	allow, reject := ConfirmAllowOnce, ConfirmReject
 	asked := 0
-	s := confirmJobSession(t, &allow, &asked)
+	mk()
+	s := confirmJobSession(t, &reject, &asked)
+	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || asked != 1 || count(s) != 0 || !there() {
+		t.Errorf("reject: %+v asked=%d jobs=%d there=%v", res, asked, count(s), there())
+	}
+	asked = 0
+	s = confirmJobSession(t, nil, &asked)
+	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || count(s) != 0 || !there() {
+		t.Errorf("unasked: %+v jobs=%d there=%v", res, count(s), there())
+	}
+	s = confirmJobSession(t, &allow, &asked)
 	if res := start(s, flagged); res.Error != "" || asked != 1 || count(s) != 1 {
 		t.Errorf("allow: %+v asked=%d jobs=%d", res, asked, count(s))
 	}
+	for i := 0; i < 100 && there(); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if there() {
+		t.Error("the allowed job did not run")
+	}
 	asked = 0
-	s = confirmJobSession(t, &reject, &asked)
-	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || asked != 1 || count(s) != 0 {
-		t.Errorf("reject: %+v asked=%d jobs=%d", res, asked, count(s))
-	}
-	s = confirmJobSession(t, nil, &asked)
-	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || count(s) != 0 {
-		t.Errorf("unasked: %+v jobs=%d", res, count(s))
-	}
 	asked = 0
 	s = confirmJobSession(t, &reject, &asked)
 	if res := start(s, "exec sleep 60"); res.Error != "" || asked != 0 || count(s) != 1 {
