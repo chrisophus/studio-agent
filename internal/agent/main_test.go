@@ -15,7 +15,13 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(dir, "config.json"))
+	home, err := os.MkdirTemp("", "studio-agent-test-home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home) // no skills from the developer's ~/.claude/skills
 	code := m.Run()
 	os.RemoveAll(dir)
+	os.RemoveAll(home)
 	os.Exit(code)
 }

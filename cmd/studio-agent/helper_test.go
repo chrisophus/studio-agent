@@ -26,7 +26,14 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	home, err := os.MkdirTemp("", "studio-agent-test-home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home) // no skills from the developer's ~/.claude/skills
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
 }
 
 // onPath puts this test binary on PATH as studio-agent.
