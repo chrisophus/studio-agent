@@ -433,7 +433,9 @@ func TestLoadReplaysResumeDoesNot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A new process, as the studio starts one per turn.
+	// A new process, as the studio starts one per turn. The home has no
+	// skills, so the replay ends with an empty commands update.
+	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
 		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
 	}}
