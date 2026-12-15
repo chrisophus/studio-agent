@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -18,6 +20,7 @@ type conn interface {
 	Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error)
 	NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error)
 	LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error)
+	ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
 }
@@ -26,12 +29,14 @@ type conn interface {
 type options struct {
 	cwd    string
 	resume string // the id of a session to continue
+	cwdSet bool   // -C was given
 	tier   string
 }
 
 type (
 	connectedMsg struct {
 		sid acp.SessionId
+		cwd string // a resumed session's own directory
 		err error
 	}
 	turnDoneMsg struct {
@@ -59,9 +64,10 @@ var (
 const toolTail = 8
 
 type model struct {
-	conn conn
-	opts options
-	sid  acp.SessionId
+	conn       conn
+	opts       options
+	sid        acp.SessionId
+	sessionCwd string // a resumed session's directory
 
 	tr         transcript
 	vp         viewport.Model
@@ -90,6 +96,35 @@ func newModel(c conn, o options) *model {
 	return &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true}
 }
 
+// sessionID takes a session's id or the path of its directory, as `studio-agent
+// run` prints it, and returns the id (the directory's name).
+func sessionID(s string) string {
+	s = strings.TrimRight(s, `/\`)
+	if i := strings.LastIndexAny(s, `/\`); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+// listSessions prints each session: id, last change, title; newest first.
+func listSessions(ctx context.Context, c conn, w io.Writer) error {
+	l, err := c.ListSessions(ctx, acp.ListSessionsRequest{})
+	if err != nil {
+		return err
+	}
+	for _, si := range l.Sessions {
+		at, title := "-", ""
+		if si.UpdatedAt != nil {
+			at = *si.UpdatedAt
+		}
+		if si.Title != nil {
+			title = *si.Title
+		}
+		fmt.Fprintf(w, "%s  %s  %s\n", si.SessionId, at, title)
+	}
+	return nil
+}
+
 func (m *model) Init() tea.Cmd { return tea.Batch(textarea.Blink, m.connect()) }
 
 func (m *model) connect() tea.Cmd {
@@ -102,9 +137,18 @@ func (m *model) connect() tea.Cmd {
 			return connectedMsg{err: fmt.Errorf("initialize: %w", err)}
 		}
 		if m.opts.resume != "" {
-			sid := acp.SessionId(m.opts.resume)
-			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: m.opts.cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, err: err}
+			sid := acp.SessionId(sessionID(m.opts.resume))
+			// The session keeps the directory it started in; ask which.
+			cwd := m.opts.cwd
+			if l, err := m.conn.ListSessions(ctx, acp.ListSessionsRequest{}); err == nil {
+				for _, si := range l.Sessions {
+					if si.SessionId == sid && si.Cwd != "" {
+						cwd = si.Cwd
+					}
+				}
+			}
+			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
+			return connectedMsg{sid: sid, cwd: cwd, err: err}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -169,6 +213,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.tr.add(entry{kind: kindError, text: "could not start a session: " + msg.err.Error()})
 		} else {
 			m.sid = msg.sid
+			m.sessionCwd = msg.cwd
+			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
+				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
+			}
 		}
 		m.refresh()
 		return m, nil
@@ -407,6 +455,9 @@ func (m *model) statusLine() string {
 		parts = append(parts, "working (esc stops)")
 	default:
 		parts = append(parts, "ready")
+	}
+	if m.sessionCwd != "" {
+		parts = append(parts, m.sessionCwd)
 	}
 	if u := m.tr.usage; u.known {
 		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), fmt.Sprintf("$%.2f", u.cost))

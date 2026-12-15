@@ -55,8 +55,15 @@ type rig struct {
 
 func newRig(t *testing.T, script ...fakellm.Step) *rig {
 	t.Helper()
+	return newRigWith(t, t.TempDir(), options{}, script...)
+}
+
+// newRigWith keeps its sessions in home and starts the program with o (its
+// cwd is a fresh directory unless o names one).
+func newRigWith(t *testing.T, home string, o options, script ...fakellm.Step) *rig {
+	t.Helper()
 	llm.Retries = 0
-	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("STUDIO_AGENT_HOME", home)
 	t.Setenv("TEST_KEY", "k")
 	f := fakellm.New(t, script...)
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, MaxParallel: 4,
@@ -70,10 +77,14 @@ func newRig(t *testing.T, script ...fakellm.Step) *rig {
 
 	cl := &client{send: func(tea.Msg) {}}
 	connection := acp.NewClientSideConnection(cl, toAgentW, fromAgentR)
-	r := &rig{t: t, scr: &screen{}, cwd: t.TempDir()}
+	r := &rig{t: t, scr: &screen{}, cwd: o.cwd}
+	if r.cwd == "" {
+		r.cwd = t.TempDir()
+	}
+	o.cwd = r.cwd
 	keysR, keysW := io.Pipe()
 	r.keys = keysW
-	r.m = newModel(connection, options{cwd: r.cwd})
+	r.m = newModel(connection, o)
 	r.p = tea.NewProgram(r.m, tea.WithInput(keysR), tea.WithOutput(r.scr))
 	cl.send = r.p.Send
 	r.result = make(chan error, 1)
@@ -177,4 +188,55 @@ func TestHelpShowsKeys(t *testing.T) {
 	r.waitFor("ready")
 	r.type_("/help\r")
 	r.waitFor("alt+enter new line")
+}
+
+// resumeRig makes a session in one program, then opens it in another that
+// shares its sessions, started with the id from resume(sid) and -C other.
+func resumeRig(t *testing.T, resume func(sid string) string, other bool) (*rig, *rig) {
+	home := t.TempDir()
+	first := newRigWith(t, home, options{}, fakellm.Step{Text: "first answer"})
+	first.waitFor("ready")
+	first.type_("remember this\r")
+	first.waitFor("first answer")
+	sid := string(first.m.sid)
+	o := options{resume: resume(sid)}
+	if other {
+		o.cwd, o.cwdSet = t.TempDir(), true
+	}
+	return first, newRigWith(t, home, o, fakellm.Step{Text: "unused"})
+}
+
+func TestResumeByIDShowsConversationAndItsDirectory(t *testing.T) {
+	first, second := resumeRig(t, func(sid string) string { return sid }, false)
+	second.waitFor("first answer")
+	second.waitFor(first.cwd)
+	if string(second.m.sid) != string(first.m.sid) {
+		t.Fatalf("sid %q, want %q", second.m.sid, first.m.sid)
+	}
+}
+
+func TestResumeByPathAndDifferingCNotes(t *testing.T) {
+	first, second := resumeRig(t, func(sid string) string { return "/some/where/sessions/" + sid + "/" }, true)
+	second.waitFor("first answer")
+	second.waitFor("is ignored")
+	second.waitFor(first.cwd)
+}
+
+func TestSessionID(t *testing.T) {
+	for in, want := range map[string]string{"abc": "abc", "/h/sessions/abc": "abc", "/h/sessions/abc/": "abc"} {
+		if got := sessionID(in); got != want {
+			t.Errorf("sessionID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestListPrintsSessionsNewestFirst(t *testing.T) {
+	first, _ := resumeRig(t, func(sid string) string { return sid }, false)
+	var buf bytes.Buffer
+	if err := listSessions(context.Background(), first.m.conn, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(buf.String(), string(first.m.sid)) || !strings.Contains(buf.String(), "remember this") {
+		t.Fatalf("list: %q", buf.String())
+	}
 }
