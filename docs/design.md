@@ -127,6 +127,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
 | which prompt mode a session runs | `mode` in `meta.json`: `task` (`run`, the default) or `interactive` (`_meta.mode` on `session/new`, or `"mode"` in the config file); only the core paragraph differs, in whether a tool-less reply ends the task or hands the turn back to the person |
 | which instruction files the prompt holds | `instructions` in `meta.json` and an `instructions` event: each path read and its size (`omitted` when the 40 kB cap left it out); see README, "What the agent is" |
+| which slash commands a client offers | one `available_commands_update` per skill after the `session/new` response (and with the first prompt) and before the `session/load` response; a prompt starting with `/<skill>` is expanded by the agent (`expandSkill`), the TUI only completes names |
 | which skills the session indexed | `skills` and `skill_dirs` in `meta.json`; the prompt lists the model-invocable ones; see README, "What the agent is" |
 | which model | `_meta.tier` on `session/new`: a tier name or `auto` |
 | a later round that should not carry the earlier conversation | `_meta.previousSession` on `session/new`: the new session starts empty, is told the earlier one is in `$STUDIO_AGENT_PREVIOUS`, and reads from it only what it needs |

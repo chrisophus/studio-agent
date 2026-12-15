@@ -409,6 +409,9 @@ func describe(u acp.SessionUpdate) string {
 		}
 		return "result " + string(u.ToolCallUpdate.ToolCallId) + " " + string(st) + ": " + strings.SplitN(out, "\n", 2)[0]
 	}
+	if u.AvailableCommandsUpdate != nil {
+		return fmt.Sprintf("commands: %d", len(u.AvailableCommandsUpdate.AvailableCommands))
+	}
 	return "other"
 }
 
@@ -454,6 +457,7 @@ func TestLoadReplaysResumeDoesNot(t *testing.T) {
 		"result call_1_0 completed: hi",
 		"result call_1_1 failed: [exit code: 3]",
 		"agent: Done.",
+		"commands: 0",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("replay:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
