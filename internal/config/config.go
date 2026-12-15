@@ -105,6 +105,9 @@ type Config struct {
 	Decision *Decision `json:"decision,omitempty"`
 	// Instructions are added to every session's system prompt.
 	Instructions string `json:"instructions,omitempty"`
+	// SkillDirs replaces the default skill directories (~/.claude/skills,
+	// <cwd>/.cursor/skills, <cwd>/.claude/skills); later ones win.
+	SkillDirs []string `json:"skill_dirs,omitempty"`
 	// DefaultTimeoutS is the bash timeout when the model gives none.
 	DefaultTimeoutS int `json:"default_timeout_s,omitempty"`
 	// MaxParallel is how many bash calls of one model reply run at once.

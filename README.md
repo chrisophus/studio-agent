@@ -71,6 +71,19 @@ see "Models".
   still comes after them. The files read and their sizes are in `meta.json`
   (`instructions`) and in an `instructions` event. Set
   `STUDIO_AGENT_NO_INSTRUCTIONS` (to anything) to turn this off.
+- **Skills.** When a session is created, the agent scans `~/.claude/skills`,
+  `<cwd>/.cursor/skills` and `<cwd>/.claude/skills` (later ones win on a name
+  clash; the config key `skill_dirs`, a list, replaces them) for folders with a
+  `SKILL.md` whose frontmatter has `name` and `description`. The system prompt
+  gets one line for each: name, description (cut to 200 bytes) and the path.
+  It tells the model to read the `SKILL.md` when a task matches and to say
+  which skill it follows. Skills with `disable-model-invocation: true` are left
+  out of the prompt. Folders without a named `SKILL.md` are skipped; past 100
+  skills the first 100 by name are kept and the prompt says so. The index is
+  fixed for the session, so trimming and compaction do not lose it; it is in
+  `meta.json` (`skills`), listed by `studio-agent about`, and `Session.Skills()`
+  returns it. With `--sandbox`, skill directories under home are bound
+  read-only.
 
 The core of the system prompt (about 200 words) comes in two modes, chosen by
 the driver:

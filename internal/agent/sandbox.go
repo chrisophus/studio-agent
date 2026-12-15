@@ -448,6 +448,12 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// another session's meta.json, or a new session, could name a directory
 	// that a later load binds writable.
 	ro = append(ro, evalOr(Home()))
+	// Skill directories under home, so the model can read the SKILL.md files.
+	for _, d := range s.Meta.SkillDirs {
+		if d = evalOr(d); home != "" && within(d, home) && !within(d, cwd) {
+			ro = append(ro, d)
+		}
+	}
 	if sessionRW {
 		rw = append(rw, evalOr(s.Dir))
 	} else {

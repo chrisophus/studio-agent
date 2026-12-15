@@ -124,6 +124,16 @@ func (s *Session) about() string {
 		}
 		fmt.Fprintf(&b, "- Instruction files in the system prompt: %s.\n", strings.Join(ps, ", "))
 	}
+	if sk := s.Skills(); len(sk) > 0 {
+		b.WriteString("\nSkills\n")
+		for _, k := range sk {
+			flag := ""
+			if k.Manual {
+				flag = " [manual only]"
+			}
+			fmt.Fprintf(&b, "- %s%s: %s (%s)\n", k.Name, flag, cutBytes(k.Description, maxSkillDescription), k.Path)
+		}
+	}
 	return b.String()
 }
 
