@@ -37,6 +37,8 @@ type server struct {
 	// prompted holds the sessions whose commands were (re)sent for their first
 	// prompt, or at load, in this process.
 	prompted map[acp.SessionId]bool
+	// prompts counts the running Prompt calls; Serve waits for them.
+	prompts sync.WaitGroup
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -55,6 +57,10 @@ func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer)
 	open := s.sessions
 	s.sessions = map[acp.SessionId]*agent.Session{}
 	s.mu.Unlock()
+	// A prompt still running was cancelled with the connection; let it
+	// finish writing before the sessions close.
+	s.cancelAll()
+	s.prompts.Wait()
 	for _, sess := range open {
 		sess.Close()
 	}
@@ -637,6 +643,8 @@ func usageUpdate(u agent.SessionUsage) acp.SessionUpdate {
 }
 
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
+	s.prompts.Add(1)
+	defer s.prompts.Done()
 	sess, err := s.get(p.SessionId)
 	if err != nil {
 		return acp.PromptResponse{}, err
@@ -853,4 +861,13 @@ func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.Co
 		return agent.ConfirmAllowSession
 	}
 	return agent.ConfirmReject
+}
+
+// cancelAll stops every running prompt.
+func (s *server) cancelAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, cancel := range s.cancels {
+		cancel()
+	}
 }
