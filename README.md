@@ -450,6 +450,9 @@ that turns it on with `_meta.confirm` says so in `session/new`'s
 `_meta.confirm`). With no decision model configured only the built-in list is
 used, and the agent says so in `session/new`'s `_meta.confirm`
 (`decisionModel: false`) and as a thought at the session's first prompt.
+`studio-agent job start` passes the same gate with the job's command, asking the
+running prompt's client; with no prompt running or no one to ask, a flagged job
+command is refused and nothing starts.
 
 ```json
 { "confirm": "destructive",

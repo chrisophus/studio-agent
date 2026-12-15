@@ -638,6 +638,21 @@ func (s *Session) runningJobsNote() string {
 func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 	switch req.Kind {
 	case "job_start":
+		// A job runs a command like any other, so it passes the same gate;
+		// with no prompt running or no one to ask, a flagged one is refused.
+		s.promptMu.Lock()
+		ev := Events{}
+		if s.promptEv != nil {
+			ev = *s.promptEv
+		}
+		s.promptMu.Unlock()
+		dir := req.Cwd
+		if dir == "" {
+			dir = s.Meta.Cwd
+		}
+		if refused := s.gateAs(ctx, llm.ToolCall{ID: fmt.Sprintf("job-%d", s.jobAsks.Add(1)), Command: req.Text}, ev, true, dir); refused != "" {
+			return HelperResult{Error: refused}
+		}
 		j, err := s.startJob(req.Name, req.Text, req.Watch, req.Cwd)
 		if err != nil {
 			return HelperResult{Error: err.Error()}

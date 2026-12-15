@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
@@ -333,4 +334,54 @@ func TestUnflaggedCommandRunsAtOnce(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cwd, "build")); err == nil {
 		t.Error("rm -rf build did not run")
 	}
+}
+
+// Two job starts answered while a prompt runs each put their own permission
+// request to the client, under ids that are not tool calls it has seen.
+func TestConfirmForJobStartsHasDistinctIDs(t *testing.T) {
+	cwd := t.TempDir()
+	sockFile := filepath.Join(t.TempDir(), "sock")
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`echo "$STUDIO_AGENT_SOCKET" > ` + sockFile + `.tmp && mv ` + sockFile + `.tmp ` + sockFile + `; sleep 5`}},
+		fakellm.Step{Text: "done"})
+	conn, a, _ := confirmSetup(t, f, nil, choose(optReject))
+	sess := newSession(t, conn, cwd, nil)
+	done := make(chan struct{})
+	go func() { defer close(done); prompt(t, conn, sess.SessionId, "go") }()
+
+	var socket string
+	for i := 0; i < 200 && socket == ""; i++ {
+		if b, err := os.ReadFile(sockFile); err == nil {
+			socket = strings.TrimSpace(string(b))
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if socket == "" {
+		t.Fatal("the command never reported its socket")
+	}
+	target := filepath.Join(t.TempDir(), "x")
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := agent.CallHelper(context.Background(), socket, agent.HelperRequest{Kind: "job_start", Text: "rm -rf " + target})
+			if err != nil || !strings.Contains(res.Error, "not run") {
+				t.Errorf("job start: %+v %v", res, err)
+			}
+		}()
+	}
+	wg.Wait()
+	a.pmu.Lock()
+	reqs := append([]acp.RequestPermissionRequest(nil), a.requests...)
+	a.pmu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests, want 2", len(reqs))
+	}
+	if reqs[0].ToolCall.ToolCallId == "" || reqs[0].ToolCall.ToolCallId == reqs[1].ToolCall.ToolCallId ||
+		len(reqs[0].Options) != 3 || reqs[0].SessionId != sess.SessionId {
+		t.Errorf("requests = %+v / %+v", reqs[0], reqs[1])
+	}
+	<-done
 }

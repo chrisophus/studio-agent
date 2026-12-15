@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
@@ -319,6 +320,83 @@ func TestRunSaysJobsEndWithTheTurn(t *testing.T) {
 	}
 	if note := strings.Join(f.Messages(1), "\n"); !strings.Contains(note, "This agent process ends with your turn") || strings.Contains(note, "some drivers") {
 		t.Errorf("the note:\n%s", note)
+	}
+}
+
+func confirmJobSession(t *testing.T, answer *ConfirmAnswer, asked *int) *Session {
+	t.Helper()
+	cfg := guidedConfig(t, fakellm.New(t), nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if answer != nil {
+		s.promptEv = &Events{Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer {
+			*asked++
+			return *answer
+		}}
+	}
+	return s
+}
+
+func TestJobStartIsGated(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "x")
+	mk := func() {
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	there := func() bool { _, err := os.Stat(target); return err == nil }
+	// An absolute path outside the working directory is flagged by the list.
+	flagged := "rm -rf " + target + "; exec sleep 60"
+	start := func(s *Session, cmd string) HelperResult {
+		return s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: cmd})
+	}
+	count := func(s *Session) int { return len(s.jobSet().jobs) }
+
+	allow, reject := ConfirmAllowOnce, ConfirmReject
+	asked := 0
+	mk()
+	s := confirmJobSession(t, &reject, &asked)
+	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || asked != 1 || count(s) != 0 || !there() {
+		t.Errorf("reject: %+v asked=%d jobs=%d there=%v", res, asked, count(s), there())
+	}
+	asked = 0
+	s = confirmJobSession(t, nil, &asked)
+	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || count(s) != 0 || !there() {
+		t.Errorf("unasked: %+v jobs=%d there=%v", res, count(s), there())
+	}
+	s = confirmJobSession(t, &allow, &asked)
+	if res := start(s, flagged); res.Error != "" || asked != 1 || count(s) != 1 {
+		t.Errorf("allow: %+v asked=%d jobs=%d", res, asked, count(s))
+	}
+	for i := 0; i < 100 && there(); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if there() {
+		t.Error("the allowed job did not run")
+	}
+	asked = 0
+	asked = 0
+	s = confirmJobSession(t, &reject, &asked)
+	if res := start(s, "exec sleep 60"); res.Error != "" || asked != 0 || count(s) != 1 {
+		t.Errorf("unflagged: %+v asked=%d jobs=%d", res, asked, count(s))
+	}
+}
+
+// The gate judges and reports a job in the directory it will run in.
+func TestJobStartGateUsesTheJobsCwd(t *testing.T) {
+	var got ConfirmRequest
+	s := confirmJobSession(t, nil, new(int))
+	reject := ConfirmReject
+	s.promptEv = &Events{Confirm: func(_ context.Context, r ConfirmRequest) ConfirmAnswer { got = r; return reject }}
+	other := t.TempDir()
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "rm -rf /tmp/x", Cwd: other})
+	if got.Cwd != other {
+		t.Errorf("confirm cwd = %q, want %q", got.Cwd, other)
 	}
 }
 
