@@ -320,3 +320,63 @@ func TestRunSaysJobsEndWithTheTurn(t *testing.T) {
 		t.Errorf("the note:\n%s", note)
 	}
 }
+
+// A background process that keeps the output pipe open does not hold back
+// the job's exit, and its later output still reaches the log.
+func TestJobExitIsNotHeldByABackgroundProcess(t *testing.T) {
+	s := jobSession(t, nil)
+	start := time.Now()
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "(sleep 1; echo late) & echo hi"})
+	if res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	w := s.runJob(context.Background(), HelperRequest{Kind: "job_wait", ID: 1, TimeoutS: 10})
+	if !strings.Contains(w.Stdout, "exited with code 0") {
+		t.Fatalf("wait: %+v", w)
+	}
+	if d := time.Since(start); d > 800*time.Millisecond {
+		t.Errorf("exit reported after %s", d)
+	}
+	<-s.findJob(1).done
+	if l := s.runJob(context.Background(), HelperRequest{Kind: "job_list"}); !strings.Contains(l.Stdout, "background process still running") {
+		t.Errorf("list: %q", l.Stdout)
+	}
+	j := s.findJob(1)
+	select {
+	case <-j.drained:
+	case <-time.After(10 * time.Second):
+		t.Fatal("pipe never closed")
+	}
+	b, _ := os.ReadFile(j.log)
+	if !strings.Contains(string(b), "hi") || !strings.Contains(string(b), "late") {
+		t.Errorf("log: %q", b)
+	}
+}
+
+func TestConcurrentJobStartsStayWithinTheLimit(t *testing.T) {
+	s := jobSession(t, nil)
+	errs := make(chan string, 9)
+	for i := 0; i < 9; i++ {
+		go func() {
+			errs <- s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exec sleep 60"}).Error
+		}()
+	}
+	failed := 0
+	for i := 0; i < 9; i++ {
+		if <-errs != "" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("%d starts refused, want 1", failed)
+	}
+	n := 0
+	for _, j := range s.jobSet().jobs {
+		if j.running() {
+			n++
+		}
+	}
+	if n > maxJobs {
+		t.Errorf("%d running", n)
+	}
+}
