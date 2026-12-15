@@ -1,0 +1,431 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// conn is the part of the ACP connection the program uses.
+type conn interface {
+	Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error)
+	NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error)
+	LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error)
+	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
+	Cancel(context.Context, acp.CancelNotification) error
+}
+
+// options are what the command line chose.
+type options struct {
+	cwd    string
+	resume string // the id of a session to continue
+	tier   string
+}
+
+type (
+	connectedMsg struct {
+		sid acp.SessionId
+		err error
+	}
+	turnDoneMsg struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	// agentGoneMsg says the agent process ended.
+	agentGoneMsg struct{}
+)
+
+var (
+	dim      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	italic   = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true)
+	userSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	toolSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	failSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	statusSt = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	boxSty   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
+)
+
+// toolTail is how many lines of a call's output show unless the user asks to
+// see all of it (ctrl+o).
+const toolTail = 8
+
+type model struct {
+	conn conn
+	opts options
+	sid  acp.SessionId
+
+	tr         transcript
+	vp         viewport.Model
+	input      textarea.Model
+	width      int
+	height     int
+	ready      bool
+	connecting bool
+	busy       bool
+	cancelling bool
+	expanded   bool
+	// perm is the question the agent is waiting on, if any.
+	perm *permMsg
+	// quit is set once the user asked to leave while a turn ran.
+	quitting bool
+}
+
+func newModel(c conn, o options) *model {
+	ta := textarea.New()
+	ta.Placeholder = "Message (enter sends, alt+enter adds a line)"
+	ta.Prompt = "│ "
+	ta.ShowLineNumbers = false
+	ta.SetHeight(3)
+	ta.Focus()
+	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
+	return &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true}
+}
+
+func (m *model) Init() tea.Cmd { return tea.Batch(textarea.Blink, m.connect()) }
+
+func (m *model) connect() tea.Cmd {
+	return func() tea.Msg {
+		ctx := context.Background()
+		if _, err := m.conn.Initialize(ctx, acp.InitializeRequest{
+			ProtocolVersion: acp.ProtocolVersionNumber,
+			ClientInfo:      &acp.Implementation{Name: "studio-agent-tui", Version: "dev"},
+		}); err != nil {
+			return connectedMsg{err: fmt.Errorf("initialize: %w", err)}
+		}
+		if m.opts.resume != "" {
+			sid := acp.SessionId(m.opts.resume)
+			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: m.opts.cwd, McpServers: []acp.McpServer{}})
+			return connectedMsg{sid: sid, err: err}
+		}
+		meta := acp.Meta{}
+		if m.opts.tier != "" {
+			meta["tier"], _ = json.Marshal(m.opts.tier)
+		}
+		// Someone is typing: the agent may ask before a destructive command,
+		// and the model is told a person is there.
+		meta["confirm"], _ = json.Marshal("destructive")
+		meta["mode"], _ = json.Marshal("interactive")
+		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
+		return connectedMsg{sid: resp.SessionId, err: err}
+	}
+}
+
+func (m *model) promptCmd(text string, steer bool) tea.Cmd {
+	return func() tea.Msg {
+		req := acp.PromptRequest{SessionId: m.sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
+		if steer {
+			req.Meta = acp.Meta{"steer": json.RawMessage("true")}
+		}
+		resp, err := m.conn.Prompt(context.Background(), req)
+		if steer {
+			return nil // the running turn took it; that turn's end is what matters
+		}
+		return turnDoneMsg{resp, err}
+	}
+}
+
+func (m *model) layout() {
+	if m.width == 0 {
+		return
+	}
+	m.input.SetWidth(m.width)
+	inputH := m.input.Height() + 1
+	if m.perm != nil {
+		inputH = m.permHeight()
+	}
+	m.vp.Width = m.width
+	m.vp.Height = max(m.height-inputH-1, 3)
+	m.refresh()
+}
+
+// refresh redraws the conversation, staying at the bottom if it was there.
+func (m *model) refresh() {
+	atBottom := m.vp.AtBottom()
+	m.vp.SetContent(m.render())
+	if atBottom {
+		m.vp.GotoBottom()
+	}
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height, m.ready = msg.Width, msg.Height, true
+		m.layout()
+		return m, nil
+
+	case connectedMsg:
+		m.connecting = false
+		if msg.err != nil {
+			m.tr.add(entry{kind: kindError, text: "could not start a session: " + msg.err.Error()})
+		} else {
+			m.sid = msg.sid
+		}
+		m.refresh()
+		return m, nil
+
+	case updateMsg:
+		m.tr.apply(msg.u)
+		m.refresh()
+		return m, nil
+
+	case permMsg:
+		m.perm = &msg
+		m.layout()
+		return m, nil
+
+	case turnDoneMsg:
+		m.busy, m.cancelling, m.perm = false, false, nil
+		m.tr.settle()
+		switch {
+		case msg.err != nil:
+			m.tr.add(entry{kind: kindError, text: msg.err.Error()})
+		case msg.resp.StopReason == acp.StopReasonCancelled:
+			m.tr.add(entry{kind: kindNote, text: "stopped"})
+		case msg.resp.StopReason == acp.StopReasonMaxTokens:
+			m.tr.add(entry{kind: kindNote, text: "the reply was cut off (output or context limit)"})
+		case msg.resp.StopReason == acp.StopReasonRefusal:
+			m.tr.add(entry{kind: kindNote, text: "the model refused"})
+		}
+		m.layout()
+		if m.quitting {
+			return m, tea.Quit
+		}
+		return m, nil
+
+	case agentGoneMsg:
+		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
+		m.busy, m.perm = false, nil
+		m.tr.settle()
+		m.layout()
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.key(msg)
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
+func (m *model) cancel() {
+	if !m.busy || m.cancelling {
+		return
+	}
+	m.cancelling = true
+	sid := m.sid
+	go func() { _ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: sid}) }()
+}
+
+func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.perm != nil {
+		return m.permKey(k)
+	}
+	switch k.String() {
+	case "ctrl+c":
+		if m.busy && !m.cancelling {
+			m.cancel()
+			return m, nil
+		}
+		return m, tea.Quit
+	case "ctrl+d":
+		if m.input.Value() == "" {
+			return m, tea.Quit
+		}
+	case "esc":
+		m.cancel()
+		return m, nil
+	case "ctrl+o":
+		m.expanded = !m.expanded
+		m.refresh()
+		return m, nil
+	case "pgup", "pgdown", "ctrl+u", "ctrl+b", "ctrl+f":
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(k)
+		return m, cmd
+	case "enter":
+		return m.submit()
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(k)
+	return m, cmd
+}
+
+func (m *model) submit() (tea.Model, tea.Cmd) {
+	text := strings.TrimSpace(m.input.Value())
+	if text == "" || m.connecting || m.sid == "" {
+		return m, nil
+	}
+	switch text {
+	case "/quit", "/exit":
+		return m, tea.Quit
+	case "/help":
+		m.input.Reset()
+		m.tr.add(entry{kind: kindNote, text: "enter sends · alt+enter new line · esc stops the turn · ctrl+o all/last lines of command output · pgup/pgdn scroll · /quit or ctrl+c leaves\nA message sent while the agent works steers it."})
+		m.refresh()
+		return m, nil
+	}
+	m.input.Reset()
+	steer := m.busy
+	label := text
+	if steer {
+		label += "  (steer)"
+	}
+	m.tr.add(entry{kind: kindUser, text: label})
+	m.busy = true
+	m.vp.GotoBottom()
+	m.refresh()
+	return m, m.promptCmd(text, steer)
+}
+
+// permKey answers the agent's question: the number of an option, or the
+// first letter of one of its kinds.
+func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	opts := m.perm.req.Options
+	choose := func(i int) (tea.Model, tea.Cmd) {
+		m.perm.reply <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(opts[i].OptionId)}
+		m.tr.add(entry{kind: kindNote, text: "answered: " + opts[i].Name})
+		m.perm = nil
+		m.layout()
+		return m, nil
+	}
+	s := k.String()
+	if len(s) == 1 && s[0] >= '1' && int(s[0]-'1') < len(opts) {
+		return choose(int(s[0] - '1'))
+	}
+	want := map[string]acp.PermissionOptionKind{
+		"y": acp.PermissionOptionKindAllowOnce, "a": acp.PermissionOptionKindAllowAlways,
+		"n": acp.PermissionOptionKindRejectOnce, "esc": acp.PermissionOptionKindRejectOnce,
+	}[s]
+	if want != "" {
+		for i, o := range opts {
+			if o.Kind == want {
+				return choose(i)
+			}
+		}
+	}
+	if s == "ctrl+c" {
+		m.cancel()
+	}
+	return m, nil
+}
+
+func (m *model) permHeight() int {
+	if m.perm == nil {
+		return 0
+	}
+	return strings.Count(m.permView(), "\n") + 1
+}
+
+func (m *model) permView() string {
+	var b strings.Builder
+	title, _ := m.perm.req.ToolCall.Title.Value()
+	b.WriteString(toolSty.Render(title) + "\n")
+	if content, ok := m.perm.req.ToolCall.Content.Value(); ok {
+		b.WriteString(clipLines(toolText(content), 10) + "\n")
+	}
+	for i, o := range m.perm.req.Options {
+		b.WriteString(fmt.Sprintf("%d) %s   ", i+1, o.Name))
+	}
+	w := max(m.width-4, 20)
+	return boxSty.Width(w).Render(strings.TrimRight(b.String(), " "))
+}
+
+func clipLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) <= n {
+		return strings.Join(lines, "\n")
+	}
+	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines", len(lines)-n)
+}
+
+// render draws the whole conversation.
+func (m *model) render() string {
+	w := max(m.width, 20)
+	wrap := lipgloss.NewStyle().Width(w)
+	var parts []string
+	for _, e := range m.tr.entries {
+		switch e.kind {
+		case kindUser:
+			parts = append(parts, wrap.Render(userSty.Render("you ")+e.text))
+		case kindAgent:
+			parts = append(parts, wrap.Render(strings.TrimRight(e.text, "\n")))
+		case kindThought:
+			parts = append(parts, wrap.Render(italic.Render(strings.TrimRight(e.text, "\n"))))
+		case kindNote:
+			parts = append(parts, wrap.Render(dim.Render(e.text)))
+		case kindError:
+			parts = append(parts, wrap.Render(failSty.Render("error: "+e.text)))
+		case kindTool:
+			parts = append(parts, m.renderTool(e, wrap))
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (m *model) renderTool(e entry, wrap lipgloss.Style) string {
+	mark, sty := "●", toolSty
+	switch e.status {
+	case acp.ToolCallStatusCompleted:
+		sty = okSty
+	case acp.ToolCallStatusFailed:
+		sty = failSty
+	}
+	s := sty.Render(mark) + " " + toolSty.Render("$ "+e.title)
+	if out := strings.TrimRight(e.text, "\n"); out != "" {
+		lines := strings.Split(out, "\n")
+		if !m.expanded && len(lines) > toolTail {
+			s += "\n" + dim.Render(fmt.Sprintf("  … %d earlier lines (ctrl+o shows all)", len(lines)-toolTail))
+			lines = lines[len(lines)-toolTail:]
+		}
+		for _, l := range lines {
+			s += "\n" + dim.Render("  "+l)
+		}
+	}
+	return wrap.Render(s)
+}
+
+func (m *model) statusLine() string {
+	var parts []string
+	switch {
+	case m.connecting:
+		parts = append(parts, "starting…")
+	case m.cancelling:
+		parts = append(parts, "stopping…")
+	case m.perm != nil:
+		parts = append(parts, "waiting for you")
+	case m.busy:
+		parts = append(parts, "working (esc stops)")
+	default:
+		parts = append(parts, "ready")
+	}
+	if u := m.tr.usage; u.known {
+		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), fmt.Sprintf("$%.2f", u.cost))
+	}
+	return statusSt.Render(strings.Join(parts, " · "))
+}
+
+func (m *model) View() string {
+	if !m.ready {
+		return "starting…"
+	}
+	bottom := m.input.View()
+	if m.perm != nil {
+		bottom = m.permView()
+	}
+	return m.vp.View() + "\n" + m.statusLine() + "\n" + bottom
+}
+
+// agentDied says the conversation ended because the agent process did.
+func (m *model) agentDied() bool {
+	n := len(m.tr.entries)
+	return n > 0 && m.tr.entries[n-1].kind == kindError
+}

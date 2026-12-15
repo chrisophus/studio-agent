@@ -1,7 +1,9 @@
 # studio-agent
 
 A coding agent built to be driven by another program (Sandbox Studio), not by a
-person at a terminal. It has no TUI.
+person at a terminal. The agent itself has no TUI; `studio-agent-tui` (see
+"A terminal client") is a separate program that drives it like any other
+driver.
 
 The design follows "Freehand: The Bitter Lesson Comes to Agent Harnesses"
 ([arXiv 2612.02442](https://arxiv.org/abs/2612.02442)): give a frontier model a
@@ -996,6 +998,45 @@ Outside the home directory that is everything the user can read, such as key
 files like `/etc/sandbox-studio/env` or `/etc/redline/env`. Name them with
 `--sandbox-hide` (`--sandbox-hide /etc/sandbox-studio/env --sandbox-hide
 /etc/redline/env`); nothing is hidden unless you do.
+
+## A terminal client
+
+`studio-agent-tui` is a terminal client for people. It is a separate program
+(`cmd/studio-agent-tui`, Bubble Tea) that starts `studio-agent acp` and talks to
+it over the Agent Client Protocol, as Sandbox Studio does; the agent knows
+nothing of it. It finds `studio-agent` beside itself, else on `PATH` (`-agent`
+names one).
+
+```sh
+go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
+studio-agent-tui [-C dir] [-tier tier] [-resume id] [-agent path] [-- acp flags]
+```
+
+Flags after `--` go to `studio-agent acp`, so `studio-agent-tui -- --sandbox`
+boxes the commands. On leaving it prints the session id; `-resume <id>`
+continues that session and shows its conversation again.
+
+It shows the reply as it streams, reasoning dimmed, each command with its
+output as it comes (the last 8 lines; `ctrl+o` for all), and a status line with
+the context size and the cost. It starts sessions with `confirm: destructive`
+and `mode: interactive`, so a command that looks destructive is put to you in a
+box: `y` allows it once, `a` allows that command for the session, `n` or `esc`
+rejects it (or press the option's number).
+
+| key | does |
+| --- | --- |
+| `enter` | send; while the agent works, the message steers it |
+| `alt+enter` | a new line |
+| `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
+| `ctrl+o` | all or the last lines of command output |
+| `pgup` / `pgdn` | scroll |
+| `/help`, `/quit` | |
+
+It is not installed by `install.sh`. Each release has it in its own archive,
+`studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or
+`go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its
+tests (`cmd/studio-agent-tui`) run the real agent in process behind the real
+program, against the scripted model.
 
 ## Building
 

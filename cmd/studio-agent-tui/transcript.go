@@ -1,0 +1,143 @@
+package main
+
+import (
+	"strings"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// kind says what an entry of the conversation is.
+type kind int
+
+const (
+	kindUser kind = iota
+	kindAgent
+	kindThought
+	kindTool
+	kindNote
+	kindError
+)
+
+// entry is one block of the conversation as the user sees it.
+type entry struct {
+	kind kind
+	text string // the message, the note, or a tool call's output so far
+	// Tool calls only.
+	id     string
+	title  string
+	status acp.ToolCallStatus
+}
+
+// usage is what the status line shows of the session.
+type usage struct {
+	used, size int64
+	cost       float64
+	turns      int
+	known      bool
+}
+
+// transcript is the conversation as updates from the agent build it. It has
+// no idea how it is drawn.
+type transcript struct {
+	entries []entry
+	usage   usage
+}
+
+func (t *transcript) add(e entry) { t.entries = append(t.entries, e) }
+
+// stream appends a chunk to the last entry when that is of the same kind, so
+// that a message arrives as one block, and starts a new entry otherwise.
+func (t *transcript) stream(k kind, text string) {
+	if text == "" {
+		return
+	}
+	if n := len(t.entries); n > 0 && t.entries[n-1].kind == k {
+		t.entries[n-1].text += text
+		return
+	}
+	t.add(entry{kind: k, text: text})
+}
+
+func blockText(b acp.ContentBlock) string {
+	switch {
+	case b.Text != nil:
+		return b.Text.Text
+	case b.Image != nil:
+		return "[image]"
+	case b.ResourceLink != nil:
+		return "[" + b.ResourceLink.Name + "](" + b.ResourceLink.Uri + ")"
+	}
+	return ""
+}
+
+// toolText is the text of a tool call's content: its text blocks, and a line
+// for each diff.
+func toolText(content []acp.ToolCallContent) string {
+	var parts []string
+	for _, c := range content {
+		switch {
+		case c.Content != nil:
+			parts = append(parts, blockText(c.Content.Content))
+		case c.Diff != nil:
+			parts = append(parts, "changed "+c.Diff.Path)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (t *transcript) tool(id string) *entry {
+	for i := len(t.entries) - 1; i >= 0; i-- {
+		if t.entries[i].kind == kindTool && t.entries[i].id == id {
+			return &t.entries[i]
+		}
+	}
+	return nil
+}
+
+// apply takes one update from the agent into the conversation.
+func (t *transcript) apply(u acp.SessionUpdate) {
+	switch {
+	case u.UserMessageChunk != nil:
+		t.stream(kindUser, blockText(u.UserMessageChunk.Content))
+	case u.AgentMessageChunk != nil:
+		t.stream(kindAgent, blockText(u.AgentMessageChunk.Content))
+	case u.AgentThoughtChunk != nil:
+		t.stream(kindThought, blockText(u.AgentThoughtChunk.Content))
+	case u.ToolCall != nil:
+		c := u.ToolCall
+		t.add(entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, status: c.Status, text: toolText(c.Content)})
+	case u.ToolCallUpdate != nil:
+		c := u.ToolCallUpdate
+		e := t.tool(string(c.ToolCallId))
+		if e == nil {
+			return
+		}
+		if s, ok := c.Status.Value(); ok {
+			e.status = s
+		}
+		if s, ok := c.Title.Value(); ok {
+			e.title = s
+		}
+		// An update's content replaces the content before it.
+		if content, ok := c.Content.Value(); ok {
+			e.text = toolText(content)
+		}
+	case u.UsageUpdate != nil:
+		c := u.UsageUpdate
+		t.usage.used, t.usage.size, t.usage.known = c.Used, c.Size, true
+		if c.Cost != nil {
+			t.usage.cost = c.Cost.Amount
+		}
+	}
+}
+
+// settle ends what a stopped turn left running, so that no call shows as
+// working when nothing is.
+func (t *transcript) settle() {
+	for i := range t.entries {
+		e := &t.entries[i]
+		if e.kind == kindTool && (e.status == acp.ToolCallStatusInProgress || e.status == acp.ToolCallStatusPending) {
+			e.status = acp.ToolCallStatusFailed
+		}
+	}
+}

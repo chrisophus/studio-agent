@@ -1,0 +1,73 @@
+package main
+
+import (
+	"context"
+
+	tea "github.com/charmbracelet/bubbletea"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// The messages the agent's side of the conversation sends to the program.
+type (
+	updateMsg struct{ u acp.SessionUpdate }
+	// permMsg asks the user; the answer goes back on reply.
+	permMsg struct {
+		req   acp.RequestPermissionRequest
+		reply chan acp.RequestPermissionResponse
+	}
+)
+
+// client is what the agent may ask of this side: show updates, ask the user
+// before a destructive command. Everything else (files, terminals) is
+// declined; the capabilities sent at initialize say so.
+type client struct{ send func(tea.Msg) }
+
+var _ acp.Client = (*client)(nil)
+
+func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	c.send(updateMsg{n.Update})
+	return nil
+}
+
+func (c *client) RequestPermission(ctx context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	reply := make(chan acp.RequestPermissionResponse, 1)
+	c.send(permMsg{r, reply})
+	select {
+	case resp := <-reply:
+		return resp, nil
+	case <-ctx.Done():
+		return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
+	}
+}
+
+func unsupported(method string) error {
+	return acp.NewRequestError(-32601, method+" is not supported by this client", nil)
+}
+
+func (c *client) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	return acp.ReadTextFileResponse{}, unsupported("fs/read_text_file")
+}
+func (c *client) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	return acp.WriteTextFileResponse{}, unsupported("fs/write_text_file")
+}
+func (c *client) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	return acp.CreateTerminalResponse{}, unsupported("terminal/create")
+}
+func (c *client) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	return acp.KillTerminalResponse{}, unsupported("terminal/kill")
+}
+func (c *client) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	return acp.TerminalOutputResponse{}, unsupported("terminal/output")
+}
+func (c *client) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	return acp.ReleaseTerminalResponse{}, unsupported("terminal/release")
+}
+func (c *client) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	return acp.WaitForTerminalExitResponse{}, unsupported("terminal/wait_for_exit")
+}
+func (c *client) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, unsupported("elicitation/create")
+}
+func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
+	return nil
+}
