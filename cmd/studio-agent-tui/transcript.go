@@ -15,6 +15,7 @@ const (
 	kindThought
 	kindTool
 	kindNote
+	kindHelp // the key list shown by /help
 	kindError
 )
 

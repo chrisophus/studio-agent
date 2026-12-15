@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -18,6 +20,7 @@ type conn interface {
 	Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error)
 	NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error)
 	LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error)
+	ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
 }
@@ -26,12 +29,14 @@ type conn interface {
 type options struct {
 	cwd    string
 	resume string // the id of a session to continue
+	cwdSet bool   // -C was given
 	tier   string
 }
 
 type (
 	connectedMsg struct {
 		sid acp.SessionId
+		cwd string // a resumed session's own directory
 		err error
 	}
 	turnDoneMsg struct {
@@ -43,8 +48,8 @@ type (
 )
 
 var (
-	dim      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	italic   = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true)
+	dim      = lipgloss.NewStyle().Faint(true)
+	italic   = lipgloss.NewStyle().Faint(true).Italic(true)
 	userSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
 	userBg   = lipgloss.AdaptiveColor{Light: "254", Dark: "236"}
 	userText = lipgloss.NewStyle().Background(userBg)
@@ -61,9 +66,10 @@ var (
 const toolTail = 8
 
 type model struct {
-	conn conn
-	opts options
-	sid  acp.SessionId
+	conn       conn
+	opts       options
+	sid        acp.SessionId
+	sessionCwd string // a resumed session's directory
 
 	tr         transcript
 	vp         viewport.Model
@@ -72,6 +78,7 @@ type model struct {
 	height     int
 	ready      bool
 	connecting bool
+	connErr    string
 	busy       bool
 	cancelling bool
 	expanded   bool
@@ -92,6 +99,35 @@ func newModel(c conn, o options) *model {
 	return &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true}
 }
 
+// sessionID takes a session's id or the path of its directory, as `studio-agent
+// run` prints it, and returns the id (the directory's name).
+func sessionID(s string) string {
+	s = strings.TrimRight(s, `/\`)
+	if i := strings.LastIndexAny(s, `/\`); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+// listSessions prints each session: id, last change, title; newest first.
+func listSessions(ctx context.Context, c conn, w io.Writer) error {
+	l, err := c.ListSessions(ctx, acp.ListSessionsRequest{})
+	if err != nil {
+		return err
+	}
+	for _, si := range l.Sessions {
+		at, title := "-", ""
+		if si.UpdatedAt != nil {
+			at = *si.UpdatedAt
+		}
+		if si.Title != nil {
+			title = *si.Title
+		}
+		fmt.Fprintf(w, "%s  %s  %s\n", si.SessionId, at, title)
+	}
+	return nil
+}
+
 func (m *model) Init() tea.Cmd { return tea.Batch(textarea.Blink, m.connect()) }
 
 func (m *model) connect() tea.Cmd {
@@ -104,9 +140,18 @@ func (m *model) connect() tea.Cmd {
 			return connectedMsg{err: fmt.Errorf("initialize: %w", err)}
 		}
 		if m.opts.resume != "" {
-			sid := acp.SessionId(m.opts.resume)
-			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: m.opts.cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, err: err}
+			sid := acp.SessionId(sessionID(m.opts.resume))
+			// The session keeps the directory it started in; ask which.
+			cwd := m.opts.cwd
+			if l, err := m.conn.ListSessions(ctx, acp.ListSessionsRequest{}); err == nil {
+				for _, si := range l.Sessions {
+					if si.SessionId == sid && si.Cwd != "" {
+						cwd = si.Cwd
+					}
+				}
+			}
+			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
+			return connectedMsg{sid: sid, cwd: cwd, err: err}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -149,6 +194,13 @@ func (m *model) layout() {
 	m.refresh()
 }
 
+// note adds a note and scrolls to the bottom so it is seen.
+func (m *model) note(text string) {
+	m.tr.add(entry{kind: kindNote, text: text})
+	m.refresh()
+	m.vp.GotoBottom()
+}
+
 // refresh redraws the conversation, staying at the bottom if it was there.
 func (m *model) refresh() {
 	atBottom := m.vp.AtBottom()
@@ -168,9 +220,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectedMsg:
 		m.connecting = false
 		if msg.err != nil {
+			m.connErr = msg.err.Error()
 			m.tr.add(entry{kind: kindError, text: "could not start a session: " + msg.err.Error()})
 		} else {
 			m.sid = msg.sid
+			m.sessionCwd = msg.cwd
+			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
+				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
+			}
 		}
 		m.refresh()
 		return m, nil
@@ -264,7 +321,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) submit() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.input.Value())
-	if text == "" || m.connecting || m.sid == "" {
+	if text == "" {
 		return m, nil
 	}
 	switch text {
@@ -272,8 +329,17 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "/help":
 		m.input.Reset()
-		m.tr.add(entry{kind: kindNote, text: "enter sends · alt+enter new line · esc stops the turn · ctrl+o all/last lines of command output · pgup/pgdn scroll · /quit or ctrl+c leaves\nA message sent while the agent works steers it."})
+		m.tr.add(entry{kind: kindHelp})
 		m.refresh()
+		m.vp.GotoBottom()
+		return m, nil
+	}
+	if m.connecting {
+		m.note("still connecting; your message is kept, press enter again in a moment")
+		return m, nil
+	}
+	if m.sid == "" {
+		m.note("no session: " + m.connErr + " (your message was not sent)")
 		return m, nil
 	}
 	m.input.Reset()
@@ -365,6 +431,8 @@ func (m *model) render() string {
 			parts = append(parts, wrap.Render(italic.Render(strings.TrimRight(e.text, "\n"))))
 		case kindNote:
 			parts = append(parts, wrap.Render(dim.Render(e.text)))
+		case kindHelp:
+			parts = append(parts, helpView(w))
 		case kindError:
 			parts = append(parts, wrap.Render(failSty.Render("error: "+e.text)))
 		case kindTool:
@@ -388,6 +456,31 @@ func renderUser(text string, w int) string {
 		lines[i] = userText.Render(l)
 	}
 	return strings.Join(lines, "\n")
+}
+
+var helpKeys = [][2]string{
+	{"enter", "send the message"},
+	{"alt+enter", "new line"},
+	{"esc", "stop the turn"},
+	{"ctrl+o", "all / last lines of command output"},
+	{"pgup/pgdn", "scroll"},
+	{"/help", "show this list"},
+	{"/quit or ctrl+c", "leave"},
+}
+
+// helpView draws the key list in a box, in the normal text colour.
+func helpView(w int) string {
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Render("Keys") + "\n")
+	kw := 0
+	for _, k := range helpKeys {
+		kw = max(kw, lipgloss.Width(k[0]))
+	}
+	for _, k := range helpKeys {
+		b.WriteString(lipgloss.NewStyle().Bold(true).Width(kw+2).Render(k[0]) + k[1] + "\n")
+	}
+	b.WriteString("A message sent while the agent works steers it.")
+	return boxSty.Width(max(w-4, 20)).Render(b.String())
 }
 
 func (m *model) renderTool(e entry, wrap lipgloss.Style) string {
@@ -417,6 +510,8 @@ func (m *model) statusLine() string {
 	switch {
 	case m.connecting:
 		parts = append(parts, "starting…")
+	case m.sid == "":
+		parts = append(parts, "no session")
 	case m.cancelling:
 		parts = append(parts, "stopping…")
 	case m.perm != nil:
@@ -425,6 +520,9 @@ func (m *model) statusLine() string {
 		parts = append(parts, "working (esc stops)")
 	default:
 		parts = append(parts, "ready")
+	}
+	if m.sessionCwd != "" {
+		parts = append(parts, m.sessionCwd)
 	}
 	if u := m.tr.usage; u.known {
 		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), fmt.Sprintf("$%.2f", u.cost))
