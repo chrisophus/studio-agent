@@ -179,7 +179,7 @@ func (s *Session) ConfirmNote() string {
 	case model:
 		return "[confirm] Commands that look destructive will be put to you before they run."
 	}
-	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands of destructive commands will be put to you before it runs. It covers rm -r, git history rewrites and forced pushes, find -delete, rsync --delete, shred, truncate, docker prune, dd, mkfs, kubectl delete, terraform destroy, DROP statements sent to a database client and > over files outside the working directory, and it is not complete."
+	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands will be put to you before it runs. It covers rm -r, git history rewrites and forced pushes, find -delete, rsync --delete, shred, truncate, docker prune, dd, mkfs, kubectl delete, terraform destroy, DROP statements sent to a database client and > over files outside the working directory, and it is not complete."
 }
 
 // safeDirs are build and cache directories: removing one loses nothing that
@@ -245,6 +245,31 @@ func callWords(c syntax.Command) []string {
 	return skipDecoration(words)
 }
 
+// shellReadsStdin says a shell's arguments leave it reading its script from
+// standard input: no script file and no -c.
+func shellReadsStdin(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-o" || a == "-O" || a == "+o" || a == "+O" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "+") && len(a) > 1 {
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return a == "-"
+		}
+		if a == "--" {
+			return i+1 >= len(args)
+		}
+		if !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c") {
+			return false
+		}
+	}
+	return true
+}
+
 func isDBClient(c syntax.Command) bool {
 	w := callWords(c)
 	return len(w) > 0 && dbClients[path.Base(w[0])]
@@ -254,6 +279,10 @@ func isDBClient(c syntax.Command) bool {
 // outside the working directory, and SQL fed to a database client.
 func flagStmt(st *syntax.Stmt, cwd string) string {
 	client := st.Cmd != nil && isDBClient(st.Cmd)
+	script := ""
+	if w := callWords(st.Cmd); len(w) > 0 && shells[path.Base(w[0])] && shellReadsStdin(w[1:]) {
+		script = "stdin"
+	}
 	for _, r := range st.Redirs {
 		switch r.Op {
 		case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll:
@@ -261,10 +290,20 @@ func flagStmt(st *syntax.Stmt, cwd string) string {
 				return "it overwrites " + wordText(r.Word) + ", a file outside the working directory"
 			}
 		case syntax.Hdoc, syntax.DashHdoc:
+			if script != "" && r.Hdoc != nil {
+				if reason := flagBuiltin(wordText(r.Hdoc), cwd); reason != "" {
+					return reason
+				}
+			}
 			if client && r.Hdoc != nil && dropSQL.MatchString(wordText(r.Hdoc)) {
 				return "it drops a database object"
 			}
 		case syntax.WordHdoc:
+			if script != "" && r.Word != nil {
+				if reason := flagBuiltin(wordText(r.Word), cwd); reason != "" {
+					return reason
+				}
+			}
 			if client && r.Word != nil && dropSQL.MatchString(wordText(r.Word)) {
 				return "it drops a database object"
 			}
@@ -297,20 +336,41 @@ func overwritesOutside(target, cwd string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
+// unescape removes the backslashes the shell would: any before an unquoted
+// character, and those before $ ` " \ inside double quotes.
+func unescape(v string, quoted bool) string {
+	if !strings.Contains(v, "\\") {
+		return v
+	}
+	var sb strings.Builder
+	for i := 0; i < len(v); i++ {
+		if v[i] == '\\' && i+1 < len(v) {
+			if !quoted || strings.IndexByte("$`\"\\\n", v[i+1]) >= 0 {
+				i++
+				if v[i] == '\n' {
+					continue
+				}
+			}
+		}
+		sb.WriteByte(v[i])
+	}
+	return sb.String()
+}
+
 // wordText is a word with its quotes removed. Expansions stay visible as
 // "$name" or "$(...)" so that no rule takes them for a known path.
 func wordText(w *syntax.Word) string {
 	var sb strings.Builder
-	var parts func([]syntax.WordPart)
-	parts = func(ps []syntax.WordPart) {
+	var parts func([]syntax.WordPart, bool)
+	parts = func(ps []syntax.WordPart, quoted bool) {
 		for _, p := range ps {
 			switch p := p.(type) {
 			case *syntax.Lit:
-				sb.WriteString(p.Value)
+				sb.WriteString(unescape(p.Value, quoted))
 			case *syntax.SglQuoted:
 				sb.WriteString(p.Value)
 			case *syntax.DblQuoted:
-				parts(p.Parts)
+				parts(p.Parts, true)
 			case *syntax.ParamExp:
 				sb.WriteString("$")
 				if p.Param != nil {
@@ -323,7 +383,7 @@ func wordText(w *syntax.Word) string {
 			}
 		}
 	}
-	parts(w.Parts)
+	parts(w.Parts, false)
 	return sb.String()
 }
 

@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -137,6 +139,16 @@ func TestFlagBuiltin(t *testing.T) {
 		{`sudo -u pg psql -c "drop table x"`, true},
 		{`sqlite3 db "DROP TABLE t"`, true},
 		{"echo `unterminated", true},
+		{`r\m -rf x`, true},
+		{`\rm -rf x`, true},
+		{`rm -rf \~/x`, true},
+		{`rm -rf "\$HOME/build"`, true},
+		{"bash <<EOF\nrm -rf x\nEOF", true},
+		{"sh <<'EOF'\nrm -rf x\nEOF", true},
+		{"sudo bash <<EOF\nrm -rf x\nEOF", true},
+		{"bash <<< 'rm -rf x'", true},
+		{"bash <<EOF\nls\nEOF", false},
+		{"cat > notes.txt <<EOF\nrm -rf x\nEOF", false},
 		{"echo hi > new.txt", false},
 		{"echo hi >> /etc/hosts", false},
 		{"echo hi > /nonexistent/zzz", false},
@@ -213,5 +225,23 @@ func TestUnaskedSessionRefusesFlaggedCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Errorf("the flagged command ran: %v", err)
+	}
+}
+
+func TestConfirmNote(t *testing.T) {
+	s := &Session{cfg: &config.Config{Confirm: config.ConfirmDestructive}}
+	note := s.ConfirmNote()
+	for _, want := range []string{"rm -r", "git history", "rsync --delete", "docker prune", "DROP", "not complete"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note does not name %q: %s", want, note)
+		}
+	}
+	words := strings.Fields(strings.ToLower(note))
+	for n := 1; n <= 4; n++ {
+		for i := 0; i+2*n <= len(words); i++ {
+			if slices.Equal(words[i:i+n], words[i+n:i+2*n]) {
+				t.Errorf("note repeats %q: %s", strings.Join(words[i:i+n], " "), note)
+			}
+		}
 	}
 }
