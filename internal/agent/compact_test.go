@@ -173,6 +173,18 @@ func TestCompactionKeepsLastTurnsAndPairs(t *testing.T) {
 	if got := len(again.Messages()); got != 14 {
 		t.Errorf("saved transcript has %d messages, want 14", got)
 	}
+	// The title is the first prompt's text, kept in meta.json: the compacted
+	// transcript no longer holds it, and listing does not open the transcript.
+	if again.Meta.Title != "run the steps" {
+		t.Errorf("Meta.Title = %q", again.Meta.Title)
+	}
+	if err := os.Remove(filepath.Join(s.Dir, "transcript.json")); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := Peek(s.Dir)
+	if err != nil || sum.Title != "run the steps" {
+		t.Errorf("Peek = %+v, %v", sum, err)
+	}
 }
 
 func TestCompactionFallbackShortensOldResults(t *testing.T) {

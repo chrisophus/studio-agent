@@ -109,6 +109,8 @@ type Meta struct {
 	// Previous is the directory of the earlier session this one continues
 	// (Options.Previous), "" for a session that continues none.
 	Previous string `json:"previous,omitempty"`
+	// Title names the session in a list; when empty, the first user message does.
+	Title string `json:"title,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -459,6 +461,82 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 	}
 	s.written = raw
 	return s, nil
+}
+
+// maxTitle is the most bytes of the first prompt kept as Meta.Title.
+const maxTitle = 500
+
+// Summary is what a session list shows of a session on disk.
+type Summary struct {
+	Meta    Meta
+	Title   string
+	Updated time.Time
+}
+
+// Peek reads only meta.json of the session in dir, and the first user
+// message of the transcript when the meta holds no title. It builds no
+// client and checks neither the tier's key nor the sandbox.
+func Peek(dir string) (Summary, error) {
+	var sum Summary
+	f, err := os.Open(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return sum, err
+	}
+	defer f.Close()
+	if err := json.NewDecoder(f).Decode(&sum.Meta); err != nil {
+		return sum, fmt.Errorf("meta.json: %w", err)
+	}
+	if fi, err := f.Stat(); err == nil {
+		sum.Updated = fi.ModTime()
+	}
+	sum.Title = sum.Meta.Title
+	if sum.Title == "" {
+		sum.Title = firstUserText(filepath.Join(dir, "transcript.json"))
+	}
+	return sum, nil
+}
+
+// firstUserText streams the transcript up to its first user message.
+func firstUserText(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return ""
+	}
+	for dec.More() {
+		var m struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if dec.Decode(&m) != nil {
+			return ""
+		}
+		if m.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(m.Content, &text) != nil {
+			var blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(m.Content, &blocks)
+			for _, b := range blocks {
+				if b.Type == "text" && b.Text != "" {
+					text = b.Text
+					break
+				}
+			}
+		}
+		if text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 func (s *Session) transcriptPath() string { return filepath.Join(s.Dir, "transcript.json") }
@@ -923,6 +1001,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.event("prompt", end)
 	}()
 	s.clk = clock{start: started, deadline: ev.Deadline}
+	if t := strings.TrimSpace(text); s.Meta.Title == "" && t != "" {
+		// Kept in meta.json, so a list needs no transcript and the title
+		// outlives a compaction.
+		s.Meta.Title = CutBytes(t, maxTitle)
+	}
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
 

@@ -235,7 +235,7 @@ func (s *Session) addNoticeWith(j *job, what, judged string) {
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > n {
-		s = s[:n-3] + "..."
+		s = CutBytes(s, n-3) + "..."
 	}
 	return s
 }

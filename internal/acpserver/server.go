@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -271,9 +272,6 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
-	if len(p.McpServers) > 0 {
-		sess.SetMCPServers(mcpServers(p.McpServers))
-	}
 	// The conversation must not change while it is read.
 	s.mu.Lock()
 	if s.busy[p.SessionId] {
@@ -287,6 +285,9 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 		delete(s.busy, p.SessionId)
 		s.mu.Unlock()
 	}()
+	if len(p.McpServers) > 0 {
+		sess.SetMCPServers(mcpServers(p.McpServers))
+	}
 	for _, u := range replay(sess.History()) {
 		if err := s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
 			return acp.LoadSessionResponse{}, err
@@ -384,20 +385,75 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	return acp.UnstableForkSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": fork.Dir})}, nil
 }
 
+// ListSessions reads each session's meta.json only (see agent.Peek), so a
+// session whose tier has no key or whose cwd fails the sandbox check is
+// listed too; LoadSession says why it cannot be opened. Newest change first.
 func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	resp := acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}
-	entries, _ := os.ReadDir(filepath.Join(agent.Home(), "sessions"))
+	root := filepath.Join(agent.Home(), "sessions")
+	entries, _ := os.ReadDir(root)
+	type item struct {
+		info acp.SessionInfo
+		at   time.Time
+	}
+	var items []item
 	for _, e := range entries {
-		sess, err := agent.Load(s.cfg, filepath.Join(agent.Home(), "sessions", e.Name()))
-		if err != nil || (p.Cwd != nil && *p.Cwd != sess.Meta.Cwd) {
+		sum, err := agent.Peek(filepath.Join(root, e.Name()))
+		if err != nil || (p.Cwd != nil && *p.Cwd != sum.Meta.Cwd) {
 			continue
 		}
-		resp.Sessions = append(resp.Sessions, acp.SessionInfo{SessionId: acp.SessionId(sess.Meta.ID), Cwd: sess.Meta.Cwd})
+		info := acp.SessionInfo{SessionId: acp.SessionId(sum.Meta.ID), Cwd: sum.Meta.Cwd}
+		if sum.Title != "" {
+			t := title(sum.Title)
+			info.Title = &t
+		}
+		if !sum.Updated.IsZero() {
+			u := sum.Updated.UTC().Format(time.RFC3339)
+			info.UpdatedAt = &u
+		}
+		items = append(items, item{info, sum.Updated})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].at.After(items[j].at) })
+	for _, it := range items {
+		resp.Sessions = append(resp.Sessions, it.info)
 	}
 	return resp, nil
 }
 
-func (s *server) CloseSession(_ context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+// idle cancels the session's running prompt, waits for it to end, and
+// returns with the session marked busy so nothing starts on it; the caller
+// calls the returned release when done.
+func (s *server) idle(ctx context.Context, id acp.SessionId) (func(), error) {
+	for {
+		s.mu.Lock()
+		if !s.busy[id] {
+			s.busy[id] = true
+			s.mu.Unlock()
+			return func() {
+				s.mu.Lock()
+				delete(s.busy, id)
+				s.mu.Unlock()
+			}, nil
+		}
+		cancel := s.cancels[id]
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	release, err := s.idle(ctx, p.SessionId)
+	if err != nil {
+		return acp.CloseSessionResponse{}, err
+	}
+	defer release()
 	s.mu.Lock()
 	sess := s.sessions[p.SessionId]
 	delete(s.sessions, p.SessionId)
@@ -408,11 +464,16 @@ func (s *server) CloseSession(_ context.Context, p acp.CloseSessionRequest) (acp
 	return acp.CloseSessionResponse{}, nil
 }
 
-func (s *server) DeleteSession(_ context.Context, p acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+func (s *server) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
 	dir, err := sessionDir(p.SessionId)
 	if err != nil {
 		return acp.DeleteSessionResponse{}, err
 	}
+	release, err := s.idle(ctx, p.SessionId)
+	if err != nil {
+		return acp.DeleteSessionResponse{}, err
+	}
+	defer release()
 	s.mu.Lock()
 	sess := s.sessions[p.SessionId]
 	delete(s.sessions, p.SessionId)
@@ -490,7 +551,7 @@ func promptParts(blocks []acp.ContentBlock) (string, []llm.Image) {
 func title(command string) string {
 	line, _, more := strings.Cut(strings.TrimSpace(command), "\n")
 	if len(line) > 120 {
-		line, more = line[:120], true
+		line, more = agent.CutBytes(line, 120), true
 	}
 	if more {
 		line += " …"

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chrisophus/studio-agent/internal/acpserver"
 	"github.com/chrisophus/studio-agent/internal/agent"
@@ -326,7 +327,11 @@ func printer(asJSON, quiet bool) agent.Events {
 		},
 		ToolEnd: func(_, out string, _ int, _ time.Duration) {
 			if len(out) > 1500 {
-				out = out[:700] + "\n…\n" + out[len(out)-700:]
+				tail := out[len(out)-700:]
+				for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+					tail = tail[1:]
+				}
+				out = agent.CutBytes(out, 700) + "\n…\n" + tail
 			}
 			show(os.Stderr, "%s\n", out)
 		},

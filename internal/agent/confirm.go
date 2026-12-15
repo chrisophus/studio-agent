@@ -147,7 +147,7 @@ func (s *Session) confirmEvent(fields map[string]any) {
 
 func clip(command string) string {
 	if len(command) > maxEventCommand {
-		return strings.ToValidUTF8(command[:maxEventCommand], "")
+		return CutBytes(command, maxEventCommand)
 	}
 	return command
 }

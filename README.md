@@ -316,6 +316,12 @@ studio-agent acp --sandbox                    # run the model's commands inside 
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+`session/load` of a session working on a prompt is refused and changes nothing;
+`session/close` and `session/delete` on one cancel the prompt, wait for it to
+end, then close or delete. `session/list` reads only each session's `meta.json`
+(and the first user message for the title), so sessions whose tier has no key or
+whose directory fails the sandbox check are listed too (`session/load` says why
+they cannot be opened); it is sorted newest first and carries `title` and `updatedAt`.
 When the session's directory is in a git repository, the final update of a call
 also carries a `diff` content block (path, old text, new text) for each file the
 command changed, tracked or new and not ignored: the tree is compared before and

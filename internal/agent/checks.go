@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/decide"
@@ -180,6 +181,17 @@ func gitState(dir string) string {
 	status, _ := run("status", "--short")
 	stat, _ := run("diff", "--stat")
 	return GitEvidence(status, stat)
+}
+
+// CutBytes cuts s at n bytes without splitting a UTF-8 character.
+func CutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // cut shortens s to about n bytes, keeping both ends.
