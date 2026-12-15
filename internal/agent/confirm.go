@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/decide"
 	"github.com/chrisophus/studio-agent/internal/llm"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // The confirmation gate: with confirm "destructive" and a driver that can
@@ -176,7 +179,7 @@ func (s *Session) ConfirmNote() string {
 	case model:
 		return "[confirm] Commands that look destructive will be put to you before they run."
 	}
-	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands (rm -r, git push --force, ...) will be put to you before it runs."
+	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands of destructive commands will be put to you before it runs. It covers rm -r, git history rewrites and forced pushes, find -delete, rsync --delete, shred, truncate, docker prune, dd, mkfs, kubectl delete, terraform destroy, DROP statements sent to a database client and > over files outside the working directory, and it is not complete."
 }
 
 // safeDirs are build and cache directories: removing one loses nothing that
@@ -189,25 +192,139 @@ var safeDirs = map[string]bool{
 
 var dropSQL = regexp.MustCompile(`(?i)\bdrop\s+(table|database|schema|index|view|user|role|column|extension)\b`)
 
+// dbClients run SQL given to them; dropSQL applies to their input only.
+var dbClients = map[string]bool{
+	"psql": true, "mysql": true, "mariadb": true, "sqlite3": true, "duckdb": true, "clickhouse-client": true,
+}
+
 // flagBuiltin names the rule of the built-in list that a command breaks, or
-// "" when it breaks none.
+// "" when it breaks none. The command is parsed as shell; every call in it,
+// including those in substitutions, subshells and loop bodies, is checked.
 func flagBuiltin(command, cwd string) string {
-	if dropSQL.MatchString(command) {
-		return "it drops a database object"
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return "the command could not be parsed: " + err.Error()
 	}
-	for _, words := range splitCommands(command) {
-		if r := flagWords(words, cwd); r != "" {
-			return r
+	var reason string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if reason != "" {
+			return false
+		}
+		switch n := n.(type) {
+		case *syntax.CallExpr:
+			words := make([]string, len(n.Args))
+			for i, w := range n.Args {
+				words[i] = wordText(w)
+			}
+			reason = flagWords(words, cwd)
+		case *syntax.Stmt:
+			reason = flagStmt(n, cwd)
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				if n.Y.Cmd != nil && isDBClient(n.Y.Cmd) && dropSQL.MatchString(command[n.X.Pos().Offset():n.X.End().Offset()]) {
+					reason = "it drops a database object"
+				}
+			}
+		}
+		return reason == ""
+	})
+	return reason
+}
+
+// callWords are the words of a command after its decorators, or nil when it
+// is not a plain call.
+func callWords(c syntax.Command) []string {
+	call, ok := c.(*syntax.CallExpr)
+	if !ok {
+		return nil
+	}
+	words := make([]string, len(call.Args))
+	for i, w := range call.Args {
+		words[i] = wordText(w)
+	}
+	return skipDecoration(words)
+}
+
+func isDBClient(c syntax.Command) bool {
+	w := callWords(c)
+	return len(w) > 0 && dbClients[path.Base(w[0])]
+}
+
+// flagStmt checks a statement's redirects: a ">" onto an existing file
+// outside the working directory, and SQL fed to a database client.
+func flagStmt(st *syntax.Stmt, cwd string) string {
+	client := st.Cmd != nil && isDBClient(st.Cmd)
+	for _, r := range st.Redirs {
+		switch r.Op {
+		case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll:
+			if r.Word != nil && overwritesOutside(wordText(r.Word), cwd) {
+				return "it overwrites " + wordText(r.Word) + ", a file outside the working directory"
+			}
+		case syntax.Hdoc, syntax.DashHdoc:
+			if client && r.Hdoc != nil && dropSQL.MatchString(wordText(r.Hdoc)) {
+				return "it drops a database object"
+			}
+		case syntax.WordHdoc:
+			if client && r.Word != nil && dropSQL.MatchString(wordText(r.Word)) {
+				return "it drops a database object"
+			}
 		}
 	}
 	return ""
 }
 
-// shellKeywords begin a sub-command without being the command: the body of a
-// loop or branch starts with one after the split at ";" or a newline.
-var shellKeywords = map[string]bool{
-	"do": true, "then": true, "else": true, "elif": true, "if": true,
-	"while": true, "until": true, "{": true, "(": true, "!": true,
+// overwritesOutside says target is an existing file that is not under cwd.
+func overwritesOutside(target, cwd string) bool {
+	if target == "" || strings.ContainsAny(target, "$`") || strings.HasPrefix(target, "/dev/") {
+		return false
+	}
+	p := target
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return true
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	p = filepath.Clean(p)
+	if rel, err := filepath.Rel(filepath.Clean(cwd), p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// wordText is a word with its quotes removed. Expansions stay visible as
+// "$name" or "$(...)" so that no rule takes them for a known path.
+func wordText(w *syntax.Word) string {
+	var sb strings.Builder
+	var parts func([]syntax.WordPart)
+	parts = func(ps []syntax.WordPart) {
+		for _, p := range ps {
+			switch p := p.(type) {
+			case *syntax.Lit:
+				sb.WriteString(p.Value)
+			case *syntax.SglQuoted:
+				sb.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				parts(p.Parts)
+			case *syntax.ParamExp:
+				sb.WriteString("$")
+				if p.Param != nil {
+					sb.WriteString(p.Param.Value)
+				}
+			case *syntax.CmdSubst:
+				sb.WriteString("$(...)")
+			default:
+				sb.WriteString("$?")
+			}
+		}
+	}
+	parts(w.Parts)
+	return sb.String()
 }
 
 func flagWords(w []string, cwd string) string {
@@ -237,6 +354,25 @@ func flagWords(w []string, cwd string) string {
 		}
 	case name == "mkfs" || strings.HasPrefix(name, "mkfs."):
 		return "mkfs formats a device"
+	case dbClients[name]:
+		if dropSQL.MatchString(strings.Join(args, " ")) {
+			return "it drops a database object"
+		}
+	case name == "shred":
+		return "shred destroys file contents"
+	case name == "truncate":
+		return "truncate cuts files"
+	case name == "rsync":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--delete") {
+				return "rsync " + a + " removes files at the destination"
+			}
+		}
+	case name == "docker":
+		_, ops := options(args)
+		if len(ops) >= 2 && ((ops[0] == "system" && ops[1] == "prune") || (ops[0] == "volume" && (ops[1] == "rm" || ops[1] == "prune"))) {
+			return "docker " + ops[0] + " " + ops[1] + " removes data"
+		}
 	case name == "kubectl" && contains(args, "delete"):
 		return "kubectl delete removes cluster objects"
 	case name == "terraform" && contains(args, "destroy"):
@@ -254,10 +390,16 @@ var decorators = map[string]map[string]bool{
 	"exec":    {"-a": true},
 	"command": nil,
 	"nohup":   nil,
+	"timeout": {"-k": true, "-s": true, "--kill-after": true, "--signal": true},
+	"nice":    {"-n": true, "--adjustment": true},
+	"ionice":  {"-c": true, "-n": true, "-p": true, "-P": true, "-u": true},
+	"setsid":  nil,
+	"watch":   {"-n": true, "--interval": true},
+	"stdbuf":  {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
 }
 
 // skipDecoration drops what only decorates the command: sudo, env and the
-// like with their flags, shell keywords, and NAME=value assignments.
+// like with their flags, and NAME=value assignments.
 func skipDecoration(w []string) []string {
 	for len(w) > 0 {
 		name := w[0]
@@ -278,9 +420,12 @@ func skipDecoration(w []string) []string {
 					w = w[1:]
 				}
 			}
+			if name == "timeout" && len(w) > 0 {
+				w = w[1:] // the duration
+			}
 			continue
 		}
-		if shellKeywords[name] || (strings.Contains(name, "=") && !strings.HasPrefix(name, "-")) {
+		if strings.Contains(name, "=") && !strings.HasPrefix(name, "-") {
 			w = w[1:]
 			continue
 		}
@@ -403,14 +548,14 @@ func flagRm(args []string) string {
 	return ""
 }
 
-// safeTarget says a path is inside a build or cache directory.
+// safeTarget says a path is a relative one without ".." that lies inside a
+// build or cache directory.
 func safeTarget(t string) bool {
-	if strings.ContainsAny(t, "$`") {
+	if strings.ContainsAny(t, "$`") || strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~") {
 		return false
 	}
-	parts := strings.Split(path.Clean(t), "/")
 	ok := false
-	for _, p := range parts {
+	for _, p := range strings.Split(t, "/") {
 		if p == ".." {
 			return false
 		}
@@ -439,6 +584,9 @@ func flagGit(args []string, cwd string) string {
 			if f == "--delete" || f == "-d" {
 				return "git push " + f + " removes a remote branch"
 			}
+			if f == "--mirror" {
+				return "git push --mirror overwrites the remote's refs"
+			}
 			if f == "--force" || strings.HasPrefix(f, "--force-with-lease") ||
 				(!strings.HasPrefix(f, "--") && strings.Contains(f[1:], "f")) {
 				return "git push " + f + " can rewrite pushed history"
@@ -452,6 +600,8 @@ func flagGit(args []string, cwd string) string {
 				return "git push " + a + " removes a remote branch"
 			}
 		}
+	case "filter-branch":
+		return "git filter-branch rewrites history"
 	case "reset":
 		if contains(flags, "--hard") && unpushedWork(cwd) {
 			return "git reset --hard would drop work that is not pushed"
@@ -502,58 +652,4 @@ func unpushedWork(cwd string) bool {
 	}
 	out, err := run("rev-list", "--count", "@{upstream}..HEAD")
 	return err != nil || out != "0"
-}
-
-// splitCommands cuts a command line at ; & | and newlines outside quotes and
-// splits each part into words, with the quotes removed.
-func splitCommands(line string) [][]string {
-	var cmds [][]string
-	var words []string
-	var cur strings.Builder
-	inWord := false
-	var quote rune
-	endWord := func() {
-		if inWord {
-			words = append(words, cur.String())
-			cur.Reset()
-			inWord = false
-		}
-	}
-	endCmd := func() {
-		endWord()
-		if len(words) > 0 {
-			cmds = append(cmds, words)
-			words = nil
-		}
-	}
-	rs := []rune(line)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else if r == '\\' && quote == '"' && i+1 < len(rs) {
-				i++
-				cur.WriteRune(rs[i])
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote, inWord = r, true
-		case r == '\\' && i+1 < len(rs):
-			i++
-			cur.WriteRune(rs[i])
-			inWord = true
-		case r == ' ' || r == '\t':
-			endWord()
-		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')' || r == '{' || r == '}':
-			endCmd()
-		default:
-			cur.WriteRune(r)
-			inWord = true
-		}
-	}
-	endCmd()
-	return cmds
 }
