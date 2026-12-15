@@ -67,6 +67,11 @@ func TestFlagBuiltin(t *testing.T) {
 		{"env -i ls", false},
 		// Nested shells.
 		{"bash -c 'rm -rf y'", true},
+		{"bash -o pipefail -c 'rm -rf y'", true},
+		{"sh +e -c 'rm -rf y'", true},
+		{"bash -O extglob -c 'rm -rf y'", true},
+		{"env -S 'rm -rf /x'", true},
+		{"bash -o pipefail -c 'ls'", false},
 		{`sh -c "git push --force"`, true},
 		{"bash -lc 'cd x && rm -rf y'", true},
 		{`eval "rm -rf y"`, true},

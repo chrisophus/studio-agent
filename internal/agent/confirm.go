@@ -249,7 +249,7 @@ func flagWords(w []string, cwd string) string {
 // own are listed, so the value is not taken for the command.
 var decorators = map[string]map[string]bool{
 	"sudo":    {"-u": true, "-g": true, "-h": true, "-p": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true, "-r": true, "-t": true},
-	"env":     {"-u": true, "-C": true, "-S": true},
+	"env":     {"-u": true, "-C": true},
 	"time":    {"-f": true, "-o": true},
 	"exec":    {"-a": true},
 	"command": nil,
@@ -267,6 +267,11 @@ func skipDecoration(w []string) []string {
 				f := w[0]
 				w = w[1:]
 				if f == "--" {
+					break
+				}
+				if name == "env" && (f == "-S" || f == "--split-string") && len(w) > 0 {
+					// the value is itself a command line
+					w = append(strings.Fields(w[0]), w[1:]...)
 					break
 				}
 				if decorators[name][f] && len(w) > 0 {
@@ -289,7 +294,15 @@ var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true
 // flagShellScript checks the script of "bash -c script" (also -lc and the
 // like).
 func flagShellScript(args []string, cwd string) string {
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-o" || a == "-O" || a == "+o" || a == "+O" {
+			i++ // the option's value, as in "bash -o pipefail -c ..."
+			continue
+		}
+		if strings.HasPrefix(a, "+") && len(a) > 1 {
+			continue
+		}
 		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
 			return ""
 		}
