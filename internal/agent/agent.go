@@ -376,6 +376,9 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 	return s, nil
 }
 
+// maxTitle is the most bytes of the first prompt kept as Meta.Title.
+const maxTitle = 500
+
 // Summary is what a session list shows of a session on disk.
 type Summary struct {
 	Meta    Meta
@@ -911,6 +914,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.event("prompt", end)
 	}()
 	s.clk = clock{start: started, deadline: ev.Deadline}
+	if t := strings.TrimSpace(text); s.Meta.Title == "" && t != "" {
+		// Kept in meta.json, so a list needs no transcript and the title
+		// outlives a compaction.
+		s.Meta.Title = CutBytes(t, maxTitle)
+	}
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }
 

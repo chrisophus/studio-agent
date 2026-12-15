@@ -183,7 +183,6 @@ func gitState(dir string) string {
 	return GitEvidence(status, stat)
 }
 
-// cut shortens s to about n bytes, keeping both ends.
 // CutBytes cuts s at n bytes without splitting a UTF-8 character.
 func CutBytes(s string, n int) string {
 	if len(s) <= n {
@@ -195,6 +194,7 @@ func CutBytes(s string, n int) string {
 	return s[:n]
 }
 
+// cut shortens s to about n bytes, keeping both ends.
 func cut(s string, n int) string {
 	if len(s) <= n {
 		return s
