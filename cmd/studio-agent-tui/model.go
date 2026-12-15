@@ -259,6 +259,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tr.apply(msg.u)
+		if m.connecting {
+			// A resumed session replays its history before it is ready.
+			// It is drawn once, when connected, not after every update.
+			return m, nil
+		}
 		m.refresh()
 		return m, nil
 
