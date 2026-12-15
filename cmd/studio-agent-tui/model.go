@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +99,8 @@ type model struct {
 	perm *permMsg
 	// quitJobs is the running jobs quitting would stop, while the user is asked.
 	quitJobs []string
+	// running is the background jobs now running, shown under the input box.
+	running []string
 	// quit is set once the user asked to leave while a turn ran.
 	quitting bool
 	// commands are the agent's slash commands, from available_commands_update.
@@ -146,7 +149,53 @@ func listSessions(ctx context.Context, c conn, w io.Writer) error {
 	return nil
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(textarea.Blink, m.connect()) }
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(textarea.Blink, m.connect(), jobsTick())
+}
+
+// jobsPoll is how often the running jobs are asked for, so the line under the
+// input box notices a job that ended while the user was not typing.
+var jobsPoll = 2 * time.Second
+
+type (
+	jobsTickMsg    struct{}
+	runningJobsMsg struct{ jobs []string }
+)
+
+func jobsTick() tea.Cmd {
+	return tea.Tick(jobsPoll, func(time.Time) tea.Msg { return jobsTickMsg{} })
+}
+
+// fetchJobs asks the agent which jobs are running. A failure leaves the line
+// as it was.
+func (m *model) fetchJobs() tea.Cmd {
+	sid := m.sid
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		raw, err := m.conn.CallExtension(ctx, "_studio-agent/jobs", map[string]any{"sessionId": sid})
+		var r struct {
+			Jobs []string `json:"jobs"`
+		}
+		if err != nil || json.Unmarshal(raw, &r) != nil {
+			return nil
+		}
+		return runningJobsMsg{r.Jobs}
+	}
+}
+
+// jobsLine is the one line under the input box naming the running jobs, or
+// "" when there are none.
+func (m *model) jobsLine() string {
+	if len(m.running) == 0 || m.perm != nil || m.quitJobs != nil {
+		return ""
+	}
+	label := "jobs: "
+	if len(m.running) == 1 {
+		label = "job: "
+	}
+	return dim.MaxWidth(max(m.width, 1)).Render(label + strings.Join(m.running, " · "))
+}
 
 func (m *model) connect() tea.Cmd {
 	return func() tea.Msg {
@@ -204,6 +253,9 @@ func (m *model) layout() {
 	}
 	m.input.SetWidth(m.width - 2)
 	inputH := m.input.Height() + 3 + m.completionHeight() // box borders + status bar + list
+	if m.jobsLine() != "" {
+		inputH++
+	}
 	if m.perm != nil {
 		inputH = m.permHeight()
 	} else if m.quitJobs != nil {
@@ -265,6 +317,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case permMsg:
 		m.perm = &msg
 		m.layout()
+		return m, nil
+
+	case jobsTickMsg:
+		if m.sid == "" || m.conn == nil {
+			return m, jobsTick()
+		}
+		return m, tea.Batch(m.fetchJobs(), jobsTick())
+
+	case runningJobsMsg:
+		if !slices.Equal(m.running, msg.jobs) {
+			m.running = msg.jobs
+			m.layout()
+		}
 		return m, nil
 
 	case jobsMsg:
@@ -802,6 +867,9 @@ func (m *model) View() string {
 		bottom = m.permView()
 	} else if m.quitJobs != nil {
 		bottom = m.quitView()
+	}
+	if line := m.jobsLine(); line != "" {
+		bottom += "\n" + line
 	}
 	return m.vp.View() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom
 }
