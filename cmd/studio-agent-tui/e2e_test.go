@@ -95,6 +95,7 @@ func newRigWith(t *testing.T, home string, o options, script ...fakellm.Step) *r
 		r.p.Kill()
 		keysW.Close()
 		toAgentW.Close()
+		fromAgentR.Close()
 		cancel()
 		<-served
 	})
