@@ -84,6 +84,10 @@ type model struct {
 	perm *permMsg
 	// quit is set once the user asked to leave while a turn ran.
 	quitting bool
+	// commands are the agent's slash commands, from available_commands_update.
+	commands []acp.AvailableCommand
+	// pick is the chosen entry of the completion list, or -1.
+	pick int
 }
 
 func newModel(c conn, o options) *model {
@@ -94,7 +98,7 @@ func newModel(c conn, o options) *model {
 	ta.SetHeight(3)
 	ta.Focus()
 	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
-	return &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true}
+	return &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true, pick: -1}
 }
 
 // sessionID takes a session's id or the path of its directory, as `studio-agent
@@ -183,7 +187,7 @@ func (m *model) layout() {
 		return
 	}
 	m.input.SetWidth(m.width - 2)
-	inputH := m.input.Height() + 3 // box borders + status bar
+	inputH := m.input.Height() + 3 + len(m.completions()) // box borders + status bar + list
 	if m.perm != nil {
 		inputH = m.permHeight()
 	}
@@ -231,6 +235,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case updateMsg:
+		if c := msg.u.AvailableCommandsUpdate; c != nil {
+			m.commands = c.AvailableCommands
+			m.layout()
+			return m, nil
+		}
 		m.tr.apply(msg.u)
 		m.refresh()
 		return m, nil
@@ -310,11 +319,108 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.vp, cmd = m.vp.Update(k)
 		return m, cmd
 	case "enter":
+		if cs := m.completions(); m.pick >= 0 && m.pick < len(cs) {
+			m.input.SetValue("/" + cs[m.pick].Name + " ")
+			m.pick = -1
+			m.layout()
+			return m, nil
+		}
 		return m.submit()
+	case "tab", "up", "down":
+		if cs := m.completions(); len(cs) > 0 {
+			m.choose(k.String(), cs)
+			return m, nil
+		}
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
+	m.pick = -1
+	m.layout()
 	return m, cmd
+}
+
+// builtins are the TUI's own slash commands.
+var builtins = []acp.AvailableCommand{
+	{Name: "help", Description: "show the keys and commands"},
+	{Name: "quit", Description: "leave"},
+	{Name: "exit", Description: "leave"},
+}
+
+// allCommands is the TUI's commands and the agent's, the TUI's first.
+func (m *model) allCommands() []acp.AvailableCommand {
+	return append(append([]acp.AvailableCommand(nil), builtins...), m.commands...)
+}
+
+// completions are the commands that match what is typed, when the input
+// starts with "/" and has no space yet.
+func (m *model) completions() []acp.AvailableCommand {
+	v := m.input.Value()
+	if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, " \t\n") {
+		return nil
+	}
+	var out []acp.AvailableCommand
+	for _, c := range m.allCommands() {
+		if strings.HasPrefix(c.Name, v[1:]) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// choose handles tab, up and down in the completion list.
+func (m *model) choose(key string, cs []acp.AvailableCommand) {
+	switch key {
+	case "up":
+		m.pick = (m.pick - 1 + len(cs)) % len(cs)
+		if m.pick < 0 {
+			m.pick = len(cs) - 1
+		}
+	case "down":
+		m.pick = (m.pick + 1) % len(cs)
+	case "tab":
+		if m.pick >= 0 && m.pick < len(cs) {
+			m.input.SetValue("/" + cs[m.pick].Name)
+		} else {
+			prefix := cs[0].Name
+			for _, c := range cs[1:] {
+				for !strings.HasPrefix(c.Name, prefix) {
+					prefix = prefix[:len(prefix)-1]
+				}
+			}
+			m.input.SetValue("/" + prefix)
+		}
+		m.pick = -1
+	}
+	m.layout()
+}
+
+// completionView is the list of matching commands, one per line.
+func (m *model) completionView() string {
+	cs := m.completions()
+	if len(cs) == 0 {
+		return ""
+	}
+	w := 0
+	for _, c := range cs {
+		w = max(w, len(c.Name))
+	}
+	lines := make([]string, len(cs))
+	for i, c := range cs {
+		line := "/" + c.Name + strings.Repeat(" ", w-len(c.Name)+2) + firstLine(c.Description)
+		line = lipgloss.NewStyle().MaxWidth(max(m.width, 20)).Render(line)
+		if i == m.pick {
+			line = statusSt.Render(line)
+		} else {
+			line = dim.Render(line)
+		}
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func firstLine(s string) string {
+	l, _, _ := strings.Cut(s, "\n")
+	return l
 }
 
 func (m *model) submit() (tea.Model, tea.Cmd) {
@@ -430,7 +536,7 @@ func (m *model) render() string {
 		case kindNote:
 			parts = append(parts, wrap.Render(dim.Render(e.text)))
 		case kindHelp:
-			parts = append(parts, helpView(w))
+			parts = append(parts, m.helpView(w))
 		case kindError:
 			parts = append(parts, wrap.Render(failSty.Render("error: "+e.text)))
 		case kindTool:
@@ -451,7 +557,7 @@ var helpKeys = [][2]string{
 }
 
 // helpView draws the key list in a box, in the normal text colour.
-func helpView(w int) string {
+func (m *model) helpView(w int) string {
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render("Keys") + "\n")
 	kw := 0
@@ -461,7 +567,16 @@ func helpView(w int) string {
 	for _, k := range helpKeys {
 		b.WriteString(lipgloss.NewStyle().Bold(true).Width(kw+2).Render(k[0]) + k[1] + "\n")
 	}
-	b.WriteString("A message sent while the agent works steers it.")
+	b.WriteString("\n" + lipgloss.NewStyle().Bold(true).Render("Commands") + "\n")
+	cw := 0
+	cmds := m.allCommands()
+	for _, c := range cmds {
+		cw = max(cw, len(c.Name)+1)
+	}
+	for _, c := range cmds {
+		b.WriteString(lipgloss.NewStyle().Bold(true).Width(cw+2).Render("/"+c.Name) + firstLine(c.Description) + "\n")
+	}
+	b.WriteString("\nA message sent while the agent works steers it.")
 	return boxSty.Width(max(w-4, 20)).Render(b.String())
 }
 
@@ -520,7 +635,7 @@ func (m *model) View() string {
 	if m.perm != nil {
 		bottom = m.permView()
 	}
-	return m.vp.View() + "\n" + m.statusLine() + "\n" + bottom
+	return m.vp.View() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom
 }
 
 // agentDied says the conversation ended because the agent process did.

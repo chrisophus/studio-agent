@@ -246,7 +246,7 @@ func TestDimUsesFaintNotColour8(t *testing.T) {
 }
 
 func TestHelpIsABoxWithEveryKeyOnItsOwnLine(t *testing.T) {
-	out := helpView(100)
+	out := newModel(nil, options{}).helpView(100)
 	if strings.Contains(out, "\x1b[2m") || strings.Contains(out, "90m") || strings.Contains(out, "38;5;8") {
 		t.Fatalf("help is faint or colour 8: %q", out)
 	}
@@ -315,5 +315,56 @@ func TestListPrintsSessionsNewestFirst(t *testing.T) {
 	}
 	if !strings.HasPrefix(buf.String(), string(first.m.sid)) || !strings.Contains(buf.String(), "remember this") {
 		t.Fatalf("list: %q", buf.String())
+	}
+}
+
+func TestSlashCompletion(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready = 100, 30, true
+	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+		AvailableCommands: []acp.AvailableCommand{
+			{Name: "mct-pr-ready", Description: "Get a PR ready"},
+			{Name: "mct-plan", Description: "Plan it"},
+			{Name: "alpha", Description: "Alpha"},
+		}}}})
+	key := func(s string) { m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
+
+	key("/")
+	if n := len(m.completions()); n != 6 {
+		t.Fatalf("/ matches %d, want 6", n)
+	}
+	if v := m.View(); !strings.Contains(v, "/help") || !strings.Contains(v, "Get a PR ready") {
+		t.Errorf("list not shown:\n%s", v)
+	}
+	key("m")
+	special(tea.KeyTab) // longest common prefix
+	if got := m.input.Value(); got != "/mct-p" {
+		t.Errorf("tab gave %q, want /mct-p", got)
+	}
+	key("r")
+	special(tea.KeyTab)
+	if got := m.input.Value(); got != "/mct-pr-ready" {
+		t.Errorf("tab gave %q", got)
+	}
+	m.input.SetValue("/")
+	m.pick = -1
+	special(tea.KeyDown)
+	special(tea.KeyDown)
+	special(tea.KeyUp)
+	special(tea.KeyEnter) // down, down, up chose /help
+	if got := m.input.Value(); got != "/help " || m.busy {
+		t.Errorf("enter on a chosen entry gave %q (busy %v)", got, m.busy)
+	}
+	if len(m.completions()) != 0 {
+		t.Error("list shown after a space")
+	}
+	m.input.SetValue("/nosuch")
+	if len(m.completions()) != 0 {
+		t.Error("no match should show no list")
+	}
+	m.tr.add(entry{kind: kindHelp})
+	if out := m.render(); !strings.Contains(out, "/alpha") || !strings.Contains(out, "/quit") {
+		t.Errorf("help lacks commands:\n%s", out)
 	}
 }
