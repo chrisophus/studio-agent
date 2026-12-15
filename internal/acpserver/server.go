@@ -34,13 +34,16 @@ type server struct {
 	// cancels stop the running prompt of a session (see promptContext).
 	cancels map[acp.SessionId]context.CancelFunc
 	diffs   diffs
+	// prompted holds the sessions whose commands were (re)sent for their first
+	// prompt, or at load, in this process.
+	prompted map[acp.SessionId]bool
 	// prompts counts the running Prompt calls; Serve waits for them.
 	prompts sync.WaitGroup
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}}
+	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -137,7 +140,7 @@ func systemText(sp *acp.SystemPrompt) (string, error) {
 	return strings.Join(parts, "\n\n"), nil
 }
 
-func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	if !filepath.IsAbs(p.Cwd) {
 		return acp.NewSessionResponse{}, invalid("cwd must be an absolute path")
 	}
@@ -181,7 +184,50 @@ func (s *server) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.New
 	if on, model := sess.Confirming(); on {
 		resp["confirm"] = map[string]any{"mode": config.ConfirmDestructive, "decisionModel": model}
 	}
+	// The commands go out once the handler has returned, so the client hears
+	// of the session after it has its id. The first prompt sends them again.
+	returned := make(chan struct{})
+	defer close(returned)
+	go func() {
+		<-returned
+		s.sendCommands(context.Background(), id, sess)
+	}()
 	return acp.NewSessionResponse{SessionId: id, Meta: meta(resp)}, nil
+}
+
+// sendCommands tells the client which slash commands the session has: one per
+// skill, manual-only ones included.
+func (s *server) sendCommands(ctx context.Context, id acp.SessionId, sess *agent.Session) {
+	cmds := []acp.AvailableCommand{}
+	for _, sk := range sess.Skills() {
+		cmds = append(cmds, acp.AvailableCommand{Name: sk.Name, Description: sk.Description,
+			Input: &acp.AvailableCommandInput{Unstructured: &acp.UnstructuredCommandInput{Hint: "what to do with it"}}})
+	}
+	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id,
+		Update: acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+			SessionUpdate: "available_commands_update", AvailableCommands: cmds}}})
+}
+
+// expandSkill turns a prompt that starts with /<skill> into an instruction to
+// read that skill's SKILL.md; any other text is returned as typed.
+func expandSkill(text string, skills []agent.Skill) string {
+	if !strings.HasPrefix(text, "/") {
+		return text
+	}
+	name, rest := text[1:], ""
+	if i := strings.IndexAny(name, " \t\n"); i >= 0 {
+		name, rest = name[:i], name[i:]
+	}
+	for _, sk := range skills {
+		if sk.Name == name {
+			out := fmt.Sprintf("Follow the skill %s: read %s first.", sk.Name, sk.Path)
+			if rest = strings.TrimSpace(rest); rest != "" {
+				out += " " + rest
+			}
+			return out
+		}
+	}
+	return text
 }
 
 // mcpServers turns the servers a client sent into the agent's own shape. A
@@ -299,6 +345,10 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 			return acp.LoadSessionResponse{}, err
 		}
 	}
+	s.sendCommands(ctx, p.SessionId, sess)
+	s.mu.Lock()
+	s.prompted[p.SessionId] = true
+	s.mu.Unlock()
 	return acp.LoadSessionResponse{}, nil
 }
 
@@ -650,11 +700,19 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		defer sending.Unlock()
 		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
 	}
+	s.mu.Lock()
+	first := !s.prompted[p.SessionId]
+	s.prompted[p.SessionId] = true
+	s.mu.Unlock()
+	if first {
+		s.sendCommands(context.WithoutCancel(ctx), p.SessionId, sess)
+	}
 	deadline, err := promptDeadline(p.Meta, time.Now())
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
 	text, images := promptParts(p.Prompt)
+	text = expandSkill(text, sess.Skills())
 	// What each running command found in the tree before it started.
 	var snapMu sync.Mutex
 	snaps := map[string]*snapshot{}

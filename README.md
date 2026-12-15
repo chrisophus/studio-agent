@@ -1079,7 +1079,8 @@ rejects it (or press the option's number).
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
-| `/help`, `/quit` | show this list in a box; leave. Both work even while connecting or with no session |
+| `/help`, `/quit` | show this list and the slash commands in a box; leave. Both work even while connecting or with no session |
+| `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
 
 A message typed while the session is still starting, or after it failed to start, stays in the input box and a note says why it was not sent.
 

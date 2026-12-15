@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -247,7 +248,7 @@ func TestDimUsesFaintNotColour8(t *testing.T) {
 }
 
 func TestHelpIsABoxWithEveryKeyOnItsOwnLine(t *testing.T) {
-	out := helpView(100)
+	out := newModel(nil, options{}).helpView(100)
 	if strings.Contains(out, "\x1b[2m") || strings.Contains(out, "90m") || strings.Contains(out, "38;5;8") {
 		t.Fatalf("help is faint or colour 8: %q", out)
 	}
@@ -316,5 +317,103 @@ func TestListPrintsSessionsNewestFirst(t *testing.T) {
 	}
 	if !strings.HasPrefix(buf.String(), string(first.m.sid)) || !strings.Contains(buf.String(), "remember this") {
 		t.Fatalf("list: %q", buf.String())
+	}
+}
+
+func TestSlashCompletion(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready = 100, 30, true
+	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+		AvailableCommands: []acp.AvailableCommand{
+			{Name: "mct-pr-ready", Description: "Get a PR ready"},
+			{Name: "mct-plan", Description: "Plan it"},
+			{Name: "alpha", Description: "Alpha"},
+		}}}})
+	key := func(s string) { m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
+
+	key("/")
+	if n := len(m.completions()); n != 6 {
+		t.Fatalf("/ matches %d, want 6", n)
+	}
+	if v := m.View(); !strings.Contains(v, "/help") || !strings.Contains(v, "Get a PR ready") {
+		t.Errorf("list not shown:\n%s", v)
+	}
+	key("m")
+	special(tea.KeyTab) // longest common prefix
+	if got := m.input.Value(); got != "/mct-p" {
+		t.Errorf("tab gave %q, want /mct-p", got)
+	}
+	key("r")
+	special(tea.KeyTab)
+	if got := m.input.Value(); got != "/mct-pr-ready" {
+		t.Errorf("tab gave %q", got)
+	}
+	m.input.SetValue("/")
+	m.pick = -1
+	special(tea.KeyDown)
+	special(tea.KeyDown)
+	special(tea.KeyUp)
+	special(tea.KeyEnter) // down, down, up chose /help
+	if got := m.input.Value(); got != "/help " || m.busy {
+		t.Errorf("enter on a chosen entry gave %q (busy %v)", got, m.busy)
+	}
+	if len(m.completions()) != 0 {
+		t.Error("list shown after a space")
+	}
+	m.input.SetValue("/nosuch")
+	if len(m.completions()) != 0 {
+		t.Error("no match should show no list")
+	}
+	m.tr.add(entry{kind: kindHelp})
+	if out := m.render(); !strings.Contains(out, "/alpha") || !strings.Contains(out, "/quit") {
+		t.Errorf("help lacks commands:\n%s", out)
+	}
+}
+
+func manyCommands(m *model, n int) {
+	var cs []acp.AvailableCommand
+	for i := 0; i < n; i++ {
+		cs = append(cs, acp.AvailableCommand{Name: fmt.Sprintf("skill-%02d", i), Description: "a skill"})
+	}
+	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: cs}}})
+}
+
+func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	manyCommands(m, 40)
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	v := m.View()
+	if h := lipgloss.Height(v); h > 24 {
+		t.Errorf("view is %d lines on a 24-line screen", h)
+	}
+	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 35 more") {
+		t.Errorf("input box or more-line missing:\n%s", v)
+	}
+	for i := 0; i < 12; i++ {
+		m.key(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	v = m.View()
+	if h := lipgloss.Height(v); h > 24 {
+		t.Errorf("view is %d lines after choosing", h)
+	}
+	if !strings.Contains(v, "/skill-08") || strings.Contains(v, "/help") || !strings.Contains(v, "› ") {
+		t.Errorf("window does not follow the choice:\n%s", v)
+	}
+}
+
+func TestUpFromNothingChosenPicksTheLast(t *testing.T) {
+	m := newModel(nil, options{})
+	manyCommands(m, 5)
+	m.input.SetValue("/skill")
+	m.key(tea.KeyMsg{Type: tea.KeyUp})
+	if m.pick != 4 {
+		t.Errorf("up from nothing chose %d, want 4", m.pick)
+	}
+	m.pick = -1
+	m.key(tea.KeyMsg{Type: tea.KeyDown})
+	if m.pick != 0 {
+		t.Errorf("down from nothing chose %d, want 0", m.pick)
 	}
 }
