@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -20,6 +21,7 @@ type conn interface {
 	LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
+	CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error)
 }
 
 // options are what the command line chose.
@@ -33,6 +35,11 @@ type (
 	connectedMsg struct {
 		sid acp.SessionId
 		err error
+	}
+	// backgroundMsg is the answer to ctrl-b: how many commands moved.
+	backgroundMsg struct {
+		count int
+		err   error
 	}
 	turnDoneMsg struct {
 		resp acp.PromptResponse
@@ -183,6 +190,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case backgroundMsg:
+		switch {
+		case msg.err != nil:
+			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + msg.err.Error()})
+		case msg.count == 0:
+			m.tr.add(entry{kind: kindNote, text: "no command is running in the foreground"})
+		default:
+			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("moved %d running command(s) to the background", msg.count)})
+		}
+		m.refresh()
+		return m, nil
+
 	case turnDoneMsg:
 		m.busy, m.cancelling, m.perm = false, false, nil
 		m.tr.settle()
@@ -248,7 +267,16 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.expanded = !m.expanded
 		m.refresh()
 		return m, nil
-	case "pgup", "pgdown", "ctrl+u", "ctrl+b", "ctrl+f":
+	case "ctrl+b":
+		// While the agent works, ctrl-b moves its foreground commands to the
+		// background, as in Claude Code; idle, it pages up like pgup.
+		if m.busy && m.sid != "" {
+			return m, m.backgroundCmd()
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(k)
+		return m, cmd
+	case "pgup", "pgdown", "ctrl+u", "ctrl+f":
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(k)
 		return m, cmd
@@ -258,6 +286,23 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	return m, cmd
+}
+
+// backgroundCmd asks the agent to move the foreground commands to jobs.
+func (m *model) backgroundCmd() tea.Cmd {
+	sid := m.sid
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		raw, err := m.conn.CallExtension(ctx, "_studio-agent/background", map[string]any{"sessionId": sid})
+		var r struct {
+			Count int `json:"count"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		return backgroundMsg{r.Count, err}
+	}
 }
 
 func (m *model) submit() (tea.Model, tea.Cmd) {
@@ -270,7 +315,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "/help":
 		m.input.Reset()
-		m.tr.add(entry{kind: kindNote, text: "enter sends · alt+enter new line · esc stops the turn · ctrl+o all/last lines of command output · pgup/pgdn scroll · /quit or ctrl+c leaves\nA message sent while the agent works steers it."})
+		m.tr.add(entry{kind: kindNote, text: "enter sends · alt+enter new line · esc stops the turn · ctrl+b moves running commands to the background · ctrl+o all/last lines of command output · pgup/pgdn scroll · /quit or ctrl+c leaves\nA message sent while the agent works steers it."})
 		m.refresh()
 		return m, nil
 	}
@@ -404,7 +449,7 @@ func (m *model) statusLine() string {
 	case m.perm != nil:
 		parts = append(parts, "waiting for you")
 	case m.busy:
-		parts = append(parts, "working (esc stops)")
+		parts = append(parts, "working (esc stops · ctrl+b backgrounds commands)")
 	default:
 		parts = append(parts, "ready")
 	}

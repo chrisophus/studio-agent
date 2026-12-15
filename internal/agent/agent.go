@@ -172,6 +172,9 @@ type Session struct {
 	// what their watchers have to say.
 	jobsOnce sync.Once
 	jobs     *jobSet
+	// fg is the commands running in the foreground, which ctrl-b can move to jobs.
+	fgMu sync.Mutex
+	fg   map[*fgCmd]struct{}
 	// warned is set from the call that crossed the context warning level until
 	// the context drops below it again; warning is the sentence the next
 	// status line carries.
@@ -887,7 +890,10 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 						progress = func(out string) { ev.ToolOutput(call.ID, out) }
 					}
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, prefix, s.timeout(call), env, log, progress)
+					fg := newFgCmd()
+					s.addFg(fg)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, prefix, s.timeout(call), env, log, progress, fg, s.adoptJob)
+					s.delFg(fg)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}
@@ -913,6 +919,32 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 		}
 	}
 	return outputs, exits
+}
+
+func (s *Session) addFg(f *fgCmd) {
+	s.fgMu.Lock()
+	defer s.fgMu.Unlock()
+	if s.fg == nil {
+		s.fg = map[*fgCmd]struct{}{}
+	}
+	s.fg[f] = struct{}{}
+}
+
+func (s *Session) delFg(f *fgCmd) {
+	s.fgMu.Lock()
+	defer s.fgMu.Unlock()
+	delete(s.fg, f)
+}
+
+// BackgroundCommands asks every command running in the foreground to become
+// a job (the user's ctrl-b). It returns how many it asked.
+func (s *Session) BackgroundCommands() int {
+	s.fgMu.Lock()
+	defer s.fgMu.Unlock()
+	for f := range s.fg {
+		f.background()
+	}
+	return len(s.fg)
 }
 
 // timeout is the call's timeout in seconds, or the config's default.

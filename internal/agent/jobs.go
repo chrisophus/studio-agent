@@ -355,38 +355,100 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 		close(j.drained)
 	}()
 	s.mcpEvent("job", map[string]any{"id": id, "started": true, "watch": j.watch != "", "decision": s.cfg.Decision != nil})
-	go func() {
-		err := cmd.Wait()
-		// Output bash wrote before it exited is in the pipe: let it reach the
-		// watcher before the exit is judged, but do not wait for a
-		// background process that keeps the pipe open.
-		select {
-		case <-j.drained:
-		case <-time.After(100 * time.Millisecond):
-		}
-		code := 0
-		if err != nil {
-			code = -1
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				code = ee.ExitCode()
-			}
-		}
-		j.mu.Lock()
-		j.exit = code
-		stopped := j.stopped
-		j.mu.Unlock()
-		if !stopped {
-			// What the watcher had not judged yet (a failure halfway through
-			// a test run) comes before the exit, which shows only the end.
-			s.judgeJob(j)
-			// Before done is closed, so whoever sees it ended finds the notice.
-			s.addNotice(j, fmt.Sprintf("exited with code %d after %s", code, time.Since(j.started).Round(time.Second)))
-		}
-		close(j.done)
-	}()
+	go s.reapJob(j, cmd.Wait)
 	go s.watchJob(j, jobQuiet, jobMaxWait, jobMinGap)
 	return j, nil
+}
+
+// reapJob waits for the job's process with wait, then reports its exit.
+func (s *Session) reapJob(j *job, wait func() error) {
+	err := wait()
+	// Output bash wrote before it exited is in the pipe: let it reach the
+	// watcher before the exit is judged, but do not wait for a
+	// background process that keeps the pipe open.
+	select {
+	case <-j.drained:
+	case <-time.After(100 * time.Millisecond):
+	}
+	code := 0
+	if err != nil {
+		code = -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+	}
+	j.mu.Lock()
+	j.exit = code
+	stopped := j.stopped
+	j.mu.Unlock()
+	if !stopped {
+		// What the watcher had not judged yet (a failure halfway through
+		// a test run) comes before the exit, which shows only the end.
+		s.judgeJob(j)
+		// Before done is closed, so whoever sees it ended finds the notice.
+		s.addNotice(j, fmt.Sprintf("exited with code %d after %s", code, time.Since(j.started).Round(time.Second)))
+	}
+	close(j.done)
+}
+
+// adoptJob turns a command that runs in the foreground (and is writing to
+// logPath) into a job, when the user moves it to the background. waitc
+// delivers the result of cmd.Wait.
+func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath string) (int, error) {
+	js := s.jobSet()
+	js.mu.Lock()
+	running := js.starting
+	for _, j := range js.jobs {
+		if j.running() || j.draining() {
+			running++
+		}
+	}
+	if running >= maxJobs {
+		js.mu.Unlock()
+		return 0, fmt.Errorf("%d jobs are running already", running)
+	}
+	js.next++
+	id := js.next
+	j := &job{id: id, command: command, log: logPath, cmd: cmd,
+		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+	js.jobs = append(js.jobs, j)
+	js.mu.Unlock()
+	exited := make(chan struct{})
+	go tailInto(j, logPath, exited)
+	s.mcpEvent("job", map[string]any{"id": id, "started": true, "backgrounded": true})
+	go s.reapJob(j, func() error { err := <-waitc; close(exited); return err })
+	go s.watchJob(j, jobQuiet, jobMaxWait, jobMinGap)
+	return id, nil
+}
+
+// tailInto feeds what a command writes to path to the job's watcher, until
+// exited is closed and the file is read to its end; then it closes j.drained.
+func tailInto(j *job, path string, exited <-chan struct{}) {
+	defer close(j.drained)
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	buf := make([]byte, 32<<10)
+	for {
+		if n, _ := f.Read(buf); n > 0 {
+			_, _ = j.Write(buf[:n])
+			continue
+		}
+		select {
+		case <-exited:
+			for {
+				n, _ := f.Read(buf)
+				if n == 0 {
+					return
+				}
+				_, _ = j.Write(buf[:n])
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // teeWriter writes a job's output to its log and to its watcher.
@@ -534,7 +596,9 @@ func stopJob(j *job) {
 		case <-time.After(2 * time.Second):
 			// A process that left the group (setsid) still holds the pipe:
 			// stop reading it rather than wait for it.
-			j.rd.Close()
+			if j.rd != nil {
+				j.rd.Close()
+			}
 			<-j.drained
 		}
 	}

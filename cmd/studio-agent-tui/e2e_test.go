@@ -178,3 +178,14 @@ func TestHelpShowsKeys(t *testing.T) {
 	r.type_("/help\r")
 	r.waitFor("alt+enter new line")
 }
+
+func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"})
+	r.waitFor("ready")
+	r.type_("run it\r")
+	r.waitFor("started")
+	r.type_("\x02") // ctrl+b
+	r.waitFor("moved 1 running command")
+	r.waitFor("carrying on") // the turn went on without waiting for the command
+	r.waitFor("ready")
+}

@@ -492,6 +492,32 @@ func (s *server) SetSessionConfigOption(context.Context, acp.SetSessionConfigOpt
 	return acp.SetSessionConfigOptionResponse{}, invalid("this agent has no config options")
 }
 
+// BackgroundMethod is the extension method a client sends (ctrl-b in the
+// terminal client) to move the session's foreground commands to background
+// jobs. Its params are {"sessionId": ...}; the reply is {"count": n}, the
+// number of commands asked.
+const BackgroundMethod = "_studio-agent/background"
+
+// HandleExtensionMethod serves the agent's own extension methods.
+func (s *server) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method != BackgroundMethod {
+		return nil, acp.NewMethodNotFound(method)
+	}
+	var p struct {
+		SessionId acp.SessionId `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, invalid("bad params: %v", err)
+	}
+	s.mu.Lock()
+	sess := s.sessions[p.SessionId]
+	s.mu.Unlock()
+	if sess == nil {
+		return nil, invalid("no open session %s", p.SessionId)
+	}
+	return map[string]int{"count": sess.BackgroundCommands()}, nil
+}
+
 // Cancel stops the session's running prompt; the loop stops when it sees the
 // context end.
 func (s *server) Cancel(_ context.Context, n acp.CancelNotification) error {
