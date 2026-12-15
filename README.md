@@ -1034,12 +1034,23 @@ names one).
 
 ```sh
 go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
-studio-agent-tui [-C dir] [-tier tier] [-resume id] [-agent path] [-- acp flags]
+studio-agent-tui [-C dir] [-tier tier] [-resume id|dir] [-agent path] [-- acp flags]
+studio-agent-tui -list
 ```
 
 Flags after `--` go to `studio-agent acp`, so `studio-agent-tui -- --sandbox`
 boxes the commands. On leaving it prints the session id; `-resume <id>`
-continues that session and shows its conversation again.
+continues that session and shows its conversation again. It works for a
+session started by any driver (`studio-agent run`, `studio-agent` interactive,
+Sandbox Studio), not only the TUI's own. `-resume` takes the id (the name of
+the session's directory) or that directory's path, as `run` prints it.
+The session keeps the directory it started in: the status bar shows it, and a
+`-C` that differs is ignored with a note.
+
+To find an id: the `session:` line `run` and the TUI print at exit;
+`studio-agent-tui -list`, which prints each session's id, last change and
+title, newest first, and exits; or `$STUDIO_AGENT_SESSION` inside a command the
+agent runs (the path of its session directory; its last part is the id).
 
 It shows the reply as it streams, reasoning dimmed, each command with its
 output as it comes (the last 8 lines; `ctrl+o` for all), and a status line with
