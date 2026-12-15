@@ -469,6 +469,15 @@ func (s *Session) judgeJob(j *job) {
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, evidence, qs)
 	charge(s.Dir, "job_watch", s.cfg.Decision.Model, llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, err, map[string]any{"job": j.id})
 	if err != nil {
+		// Put the output back in front of what came since, so the next
+		// judgment covers it.
+		j.mu.Lock()
+		back := append([]byte(out), j.pending...)
+		if len(back) > jobEvidence*4 {
+			back = append([]byte(nil), back[len(back)-jobEvidence*4:]...)
+		}
+		j.pending = back
+		j.mu.Unlock()
 		s.mcpEvent("job", map[string]any{"id": j.id, "watch_error": err.Error()})
 		return
 	}

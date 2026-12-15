@@ -29,30 +29,31 @@ func retryable(status int) bool {
 // post sends body and hands the response to read. It retries rate limits,
 // server errors and network errors, including ones that happen while read is
 // consuming the stream.
-func post(ctx context.Context, m Model, url string, body any, ev Events, read func(*http.Response, Events) error) error {
+func post(ctx context.Context, m Model, url string, body any, ev Events, read func(*http.Response, Events, *Usage) error) (lost Usage, _ error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return lost, err
 	}
 	if len(m.Extra) > 0 {
 		var merged map[string]json.RawMessage
 		if err := json.Unmarshal(payload, &merged); err != nil {
-			return err
+			return lost, err
 		}
 		for k, v := range m.Extra {
 			merged[k] = v
 		}
 		if payload, err = json.Marshal(merged); err != nil {
-			return err
+			return lost, err
 		}
 	}
 	key, err := m.Key()
 	if err != nil {
-		return err
+		return lost, err
 	}
 	wait := RetryBase
 	for try := 0; ; try++ {
 		g := newGate(ev)
+		var attempt Usage
 		err := func() error {
 			req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
 			if err != nil {
@@ -93,7 +94,7 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 			if ev.FirstByte != nil {
 				resp.Body = &firstByteReader{ReadCloser: resp.Body, first: ev.FirstByte}
 			}
-			return read(resp, g.events(Events{}))
+			return read(resp, g.events(Events{}), &attempt)
 		}()
 		shown := 0
 		if err == nil {
@@ -103,13 +104,17 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 		}
 		var re *retryError
 		if err == nil || !errors.As(err, &re) || ctx.Err() != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if err == nil {
+				return lost, nil // a complete reply stands even if the context ended since
 			}
-			return err
+			if ctx.Err() != nil {
+				return lost, ctx.Err()
+			}
+			return lost, err
 		}
+		lost.Add(attempt)
 		if try >= Retries {
-			return re.err
+			return lost, re.err
 		}
 		if shown > 0 && ev.Discard != nil {
 			ev.Discard(shown)
@@ -126,7 +131,7 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return lost, ctx.Err()
 		case <-time.After(d):
 		}
 	}
