@@ -51,6 +51,8 @@ var (
 	dim      = lipgloss.NewStyle().Faint(true)
 	italic   = lipgloss.NewStyle().Faint(true).Italic(true)
 	userSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	userBg   = lipgloss.AdaptiveColor{Light: "254", Dark: "236"}
+	userText = lipgloss.NewStyle().Background(userBg)
 	toolSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	failSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
@@ -422,7 +424,7 @@ func (m *model) render() string {
 	for _, e := range m.tr.entries {
 		switch e.kind {
 		case kindUser:
-			parts = append(parts, wrap.Render(userSty.Render("you ")+e.text))
+			parts = append(parts, renderUser(e.text, w))
 		case kindAgent:
 			parts = append(parts, wrap.Render(strings.TrimRight(e.text, "\n")))
 		case kindThought:
@@ -438,6 +440,22 @@ func (m *model) render() string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// renderUser draws a user entry as a full-width block with a gray background
+// on every line; the "you" label keeps its colour and bold.
+func renderUser(text string, w int) string {
+	const label = "you "
+	lines := strings.Split(lipgloss.NewStyle().Width(w).Render(label+text), "\n")
+	for i, l := range lines {
+		if i == 0 {
+			l = strings.TrimPrefix(l, label)
+			lines[i] = userSty.Background(userBg).Render(label) + userText.Render(l)
+			continue
+		}
+		lines[i] = userText.Render(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 var helpKeys = [][2]string{
