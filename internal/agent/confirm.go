@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -221,7 +222,7 @@ func flagBuiltin(command, cwd string) string {
 			reason = flagStmt(n, cwd)
 		case *syntax.BinaryCmd:
 			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
-				if n.Y.Cmd != nil && isDBClient(n.Y.Cmd) && dropSQL.MatchString(command[n.X.Pos().Offset():n.X.End().Offset()]) {
+				if n.Y.Cmd != nil && isDBClient(n.Y.Cmd) && dropSQL.MatchString(sourceOf(n.X)) {
 					reason = "it drops a database object"
 				}
 			}
@@ -270,9 +271,46 @@ func shellReadsStdin(args []string) bool {
 	return true
 }
 
+// sourceOf prints a node back to text, here-document bodies included.
+func sourceOf(n syntax.Node) string {
+	var sb strings.Builder
+	if err := syntax.NewPrinter().Print(&sb, n); err != nil {
+		return ""
+	}
+	return sb.String()
+}
+
+// clientWrappers run a command given in their arguments, on another host or
+// in a container.
+var clientWrappers = map[string]bool{"docker": true, "podman": true, "kubectl": true, "ssh": true, "nsenter": true, "chroot": true}
+
+// runsClient says the words start a database client, directly, through
+// xargs, or inside a wrapper such as docker exec or ssh.
+func runsClient(w []string) bool {
+	w = skipDecoration(w)
+	if len(w) == 0 {
+		return false
+	}
+	name := path.Base(w[0])
+	switch {
+	case dbClients[name]:
+		return true
+	case name == "xargs":
+		return runsClient(afterXargs(w[1:]))
+	case clientWrappers[name]:
+		for _, a := range w[1:] {
+			for _, f := range strings.Fields(a) {
+				if dbClients[path.Base(f)] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func isDBClient(c syntax.Command) bool {
-	w := callWords(c)
-	return len(w) > 0 && dbClients[path.Base(w[0])]
+	return runsClient(callWords(c))
 }
 
 // flagStmt checks a statement's redirects: a ">" onto an existing file
@@ -336,6 +374,49 @@ func overwritesOutside(target, cwd string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
+// ansiC decodes the escapes of a $'...' word that matter here: octal, \x and
+// \u values and the one-letter ones.
+func ansiC(v string) string {
+	var sb strings.Builder
+	for i := 0; i < len(v); i++ {
+		if v[i] != '\\' || i+1 >= len(v) {
+			sb.WriteByte(v[i])
+			continue
+		}
+		i++
+		switch c := v[i]; {
+		case c == 'n':
+			sb.WriteByte('\n')
+		case c == 't':
+			sb.WriteByte('\t')
+		case c == 'x' || c == 'u' || c == 'U':
+			max := map[byte]int{'x': 2, 'u': 4, 'U': 8}[c]
+			j := i + 1
+			for j < len(v) && j-i-1 < max && strings.IndexByte("0123456789abcdefABCDEF", v[j]) >= 0 {
+				j++
+			}
+			n, _ := strconv.ParseUint(v[i+1:j], 16, 32)
+			if c == 'x' {
+				sb.WriteByte(byte(n))
+			} else {
+				sb.WriteRune(rune(n))
+			}
+			i = j - 1
+		case c >= '0' && c <= '7':
+			j := i
+			for j < len(v) && j-i < 3 && v[j] >= '0' && v[j] <= '7' {
+				j++
+			}
+			n, _ := strconv.ParseUint(v[i:j], 8, 32)
+			sb.WriteByte(byte(n))
+			i = j - 1
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	return sb.String()
+}
+
 // unescape removes the backslashes the shell would: any before an unquoted
 // character, and those before $ ` " \ inside double quotes.
 func unescape(v string, quoted bool) string {
@@ -368,7 +449,11 @@ func wordText(w *syntax.Word) string {
 			case *syntax.Lit:
 				sb.WriteString(unescape(p.Value, quoted))
 			case *syntax.SglQuoted:
-				sb.WriteString(p.Value)
+				if p.Dollar {
+					sb.WriteString(ansiC(p.Value))
+				} else {
+					sb.WriteString(p.Value)
+				}
 			case *syntax.DblQuoted:
 				parts(p.Parts, true)
 			case *syntax.ParamExp:
@@ -414,7 +499,7 @@ func flagWords(w []string, cwd string) string {
 		}
 	case name == "mkfs" || strings.HasPrefix(name, "mkfs."):
 		return "mkfs formats a device"
-	case dbClients[name]:
+	case runsClient(w):
 		if dropSQL.MatchString(strings.Join(args, " ")) {
 			return "it drops a database object"
 		}
