@@ -84,6 +84,7 @@ func newRig(t *testing.T, script ...fakellm.Step) *rig {
 		r.p.Kill()
 		keysW.Close()
 		toAgentW.Close()
+		fromAgentR.Close()
 		cancel()
 		<-served
 	})
