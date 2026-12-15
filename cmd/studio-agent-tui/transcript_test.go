@@ -1,7 +1,11 @@
 package main
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -54,5 +58,24 @@ func TestUsageUpdate(t *testing.T) {
 	tr.apply(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{Used: 10, Size: 100, Cost: &acp.Cost{Amount: 0.5, Currency: "USD"}}})
 	if u := tr.usage; !u.known || u.used != 10 || u.size != 100 || u.cost != 0.5 {
 		t.Fatalf("usage = %+v", u)
+	}
+}
+
+func TestUserLineHasBackgroundAndFullWidth(t *testing.T) {
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(prev)
+	out := renderUser("hello\nsecond line that wraps around", 20)
+	lines := strings.Split(out, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("lines = %q", lines)
+	}
+	for _, l := range lines {
+		if !strings.Contains(l, "\x1b[") || !strings.Contains(l, ";48;5;") && !strings.Contains(l, "48;5;") {
+			t.Errorf("no background in %q", l)
+		}
+		if w := lipgloss.Width(l); w != 20 {
+			t.Errorf("width %d, want 20: %q", w, l)
+		}
 	}
 }
