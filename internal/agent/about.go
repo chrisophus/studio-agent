@@ -131,7 +131,7 @@ func (s *Session) about() string {
 			if k.Manual {
 				flag = " [manual only]"
 			}
-			fmt.Fprintf(&b, "- %s%s: %s (%s)\n", k.Name, flag, cutBytes(k.Description, maxSkillDescription), k.Path)
+			fmt.Fprintf(&b, "- %s%s: %s (%s)\n", k.Name, flag, CutBytes(k.Description, maxSkillDescription), k.Path)
 		}
 	}
 	return b.String()

@@ -99,3 +99,31 @@ func TestSandboxBindsSkillDirsReadOnly(t *testing.T) {
 		t.Fatal("skill dir writable")
 	}
 }
+
+func TestSkillFolderLinkIsIndexedAndBoundInSandbox(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	target := filepath.Join(home, "elsewhere", "linked")
+	skill(t, filepath.Dir(target), "linked", "name: linked\ndescription: L")
+	dir := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	sk, _, _ := scanSkills([]string{dir})
+	if len(sk) != 1 || sk[0].Name != "linked" {
+		t.Fatalf("not indexed: %+v", sk)
+	}
+	s := sandboxSession(t, t.TempDir())
+	if out, exit := runIn(t, s, "cat "+sk[0].Path); exit != 0 || !strings.Contains(out, "linked") {
+		t.Fatalf("link unreadable: %d %q", exit, out)
+	}
+	real := filepath.Join(target, "SKILL.md")
+	if out, exit := runIn(t, s, "cat "+real); exit != 0 || !strings.Contains(out, "linked") {
+		t.Fatalf("target unreadable: %d %q", exit, out)
+	}
+	if _, exit := runIn(t, s, "echo x > "+real); exit == 0 {
+		t.Fatal("target writable")
+	}
+}

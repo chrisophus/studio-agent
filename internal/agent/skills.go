@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 )
@@ -137,17 +136,6 @@ func frontmatter(text string) map[string]string {
 
 func skillLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// cutBytes cuts s to at most n bytes at a character boundary.
-func cutBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
 // skillsPrompt is the system prompt section for the index: one line for each
 // skill the model may use.
 func skillsPrompt(skills []Skill, total int) string {
@@ -156,7 +144,7 @@ func skillsPrompt(skills []Skill, total int) string {
 		if sk.Manual {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- %s: %s (%s)", sk.Name, cutBytes(sk.Description, maxSkillDescription), sk.Path))
+		lines = append(lines, fmt.Sprintf("- %s: %s (%s)", sk.Name, CutBytes(sk.Description, maxSkillDescription), sk.Path))
 	}
 	if len(lines) == 0 {
 		return ""

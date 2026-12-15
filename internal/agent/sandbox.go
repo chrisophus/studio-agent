@@ -454,6 +454,12 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 			ro = append(ro, d)
 		}
 	}
+	// A skill folder that is a link: its target too, when it is under home.
+	for _, sk := range s.Meta.Skills {
+		if d := evalOr(filepath.Dir(sk.Path)); home != "" && within(d, home) && !within(d, cwd) {
+			ro = append(ro, d)
+		}
+	}
 	if sessionRW {
 		rw = append(rw, evalOr(s.Dir))
 	} else {
