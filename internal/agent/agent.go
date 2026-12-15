@@ -339,7 +339,49 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 			}
 		}
 	}
+	// The transcript names files in the original's out/ and edits/. Copy
+	// them and point the transcript at the copies, so the fork outlives the
+	// original. This rewrites earlier messages once (one cache miss).
+	for _, sub := range []string{"out", "edits"} {
+		if err := copyTree(filepath.Join(dir, sub), filepath.Join(s.Dir, sub)); err != nil {
+			return nil, err
+		}
+	}
+	from, to := jsonEscaped(dir), jsonEscaped(s.Dir)
+	s.messages = make([]json.RawMessage, len(src.messages))
+	for i, m := range src.messages {
+		s.messages[i] = bytes.ReplaceAll(m, []byte(from), []byte(to))
+	}
 	return s, s.save()
+}
+
+func jsonEscaped(path string) string {
+	b, _ := json.Marshal(path)
+	return string(b[1 : len(b)-1])
+}
+
+// copyTree copies the files under src to dst; a missing src is not an error.
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			if p == src && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, rel), data, 0o600)
+	})
 }
 
 // Load reopens a session from its directory.
