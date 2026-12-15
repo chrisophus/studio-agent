@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -366,5 +367,52 @@ func TestSlashCompletion(t *testing.T) {
 	m.tr.add(entry{kind: kindHelp})
 	if out := m.render(); !strings.Contains(out, "/alpha") || !strings.Contains(out, "/quit") {
 		t.Errorf("help lacks commands:\n%s", out)
+	}
+}
+
+func manyCommands(m *model, n int) {
+	var cs []acp.AvailableCommand
+	for i := 0; i < n; i++ {
+		cs = append(cs, acp.AvailableCommand{Name: fmt.Sprintf("skill-%02d", i), Description: "a skill"})
+	}
+	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: cs}}})
+}
+
+func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	manyCommands(m, 40)
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	v := m.View()
+	if h := lipgloss.Height(v); h > 24 {
+		t.Errorf("view is %d lines on a 24-line screen", h)
+	}
+	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 35 more") {
+		t.Errorf("input box or more-line missing:\n%s", v)
+	}
+	for i := 0; i < 12; i++ {
+		m.key(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	v = m.View()
+	if h := lipgloss.Height(v); h > 24 {
+		t.Errorf("view is %d lines after choosing", h)
+	}
+	if !strings.Contains(v, "/skill-08") || strings.Contains(v, "/help") || !strings.Contains(v, "› ") {
+		t.Errorf("window does not follow the choice:\n%s", v)
+	}
+}
+
+func TestUpFromNothingChosenPicksTheLast(t *testing.T) {
+	m := newModel(nil, options{})
+	manyCommands(m, 5)
+	m.input.SetValue("/skill")
+	m.key(tea.KeyMsg{Type: tea.KeyUp})
+	if m.pick != 4 {
+		t.Errorf("up from nothing chose %d, want 4", m.pick)
+	}
+	m.pick = -1
+	m.key(tea.KeyMsg{Type: tea.KeyDown})
+	if m.pick != 0 {
+		t.Errorf("down from nothing chose %d, want 0", m.pick)
 	}
 }

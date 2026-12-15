@@ -34,11 +34,14 @@ type server struct {
 	// cancels stop the running prompt of a session (see promptContext).
 	cancels map[acp.SessionId]context.CancelFunc
 	diffs   diffs
+	// prompted holds the sessions whose commands were (re)sent for their first
+	// prompt, or at load, in this process.
+	prompted map[acp.SessionId]bool
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}}
+	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -175,7 +178,14 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	if on, model := sess.Confirming(); on {
 		resp["confirm"] = map[string]any{"mode": config.ConfirmDestructive, "decisionModel": model}
 	}
-	s.sendCommands(ctx, id, sess)
+	// The commands go out once the handler has returned, so the client hears
+	// of the session after it has its id. The first prompt sends them again.
+	returned := make(chan struct{})
+	defer close(returned)
+	go func() {
+		<-returned
+		s.sendCommands(context.Background(), id, sess)
+	}()
 	return acp.NewSessionResponse{SessionId: id, Meta: meta(resp)}, nil
 }
 
@@ -330,6 +340,9 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 		}
 	}
 	s.sendCommands(ctx, p.SessionId, sess)
+	s.mu.Lock()
+	s.prompted[p.SessionId] = true
+	s.mu.Unlock()
 	return acp.LoadSessionResponse{}, nil
 }
 
@@ -678,6 +691,13 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		sending.Lock()
 		defer sending.Unlock()
 		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
+	}
+	s.mu.Lock()
+	first := !s.prompted[p.SessionId]
+	s.prompted[p.SessionId] = true
+	s.mu.Unlock()
+	if first {
+		s.sendCommands(context.WithoutCancel(ctx), p.SessionId, sess)
 	}
 	deadline, err := promptDeadline(p.Meta, time.Now())
 	if err != nil {

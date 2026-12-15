@@ -187,7 +187,7 @@ func (m *model) layout() {
 		return
 	}
 	m.input.SetWidth(m.width - 2)
-	inputH := m.input.Height() + 3 + len(m.completions()) // box borders + status bar + list
+	inputH := m.input.Height() + 3 + m.completionHeight() // box borders + status bar + list
 	if m.perm != nil {
 		inputH = m.permHeight()
 	}
@@ -371,9 +371,10 @@ func (m *model) completions() []acp.AvailableCommand {
 func (m *model) choose(key string, cs []acp.AvailableCommand) {
 	switch key {
 	case "up":
-		m.pick = (m.pick - 1 + len(cs)) % len(cs)
-		if m.pick < 0 {
+		if m.pick <= 0 {
 			m.pick = len(cs) - 1
+		} else {
+			m.pick--
 		}
 	case "down":
 		m.pick = (m.pick + 1) % len(cs)
@@ -394,26 +395,59 @@ func (m *model) choose(key string, cs []acp.AvailableCommand) {
 	m.layout()
 }
 
+// maxCompletions is how many entries of the completion list show at once.
+const maxCompletions = 8
+
+// completionWindow is the entries that show: at most maxCompletions, a window
+// that follows the chosen entry, and how many are hidden.
+func (m *model) completionWindow() (shown []acp.AvailableCommand, hidden int) {
+	cs := m.completions()
+	if len(cs) <= maxCompletions {
+		return cs, 0
+	}
+	start := 0
+	if m.pick >= maxCompletions {
+		start = m.pick - maxCompletions + 1
+	}
+	return cs[start : start+maxCompletions], len(cs) - maxCompletions
+}
+
+// completionHeight is the lines the completion list takes.
+func (m *model) completionHeight() int {
+	shown, hidden := m.completionWindow()
+	if hidden > 0 {
+		return len(shown) + 1
+	}
+	return len(shown)
+}
+
 // completionView is the list of matching commands, one per line.
 func (m *model) completionView() string {
-	cs := m.completions()
-	if len(cs) == 0 {
+	shown, hidden := m.completionWindow()
+	if len(shown) == 0 {
 		return ""
 	}
 	w := 0
-	for _, c := range cs {
+	for _, c := range m.completions() {
 		w = max(w, len(c.Name))
 	}
-	lines := make([]string, len(cs))
-	for i, c := range cs {
+	first := 0
+	if m.pick >= maxCompletions {
+		first = m.pick - maxCompletions + 1
+	}
+	var lines []string
+	for i, c := range shown {
 		line := "/" + c.Name + strings.Repeat(" ", w-len(c.Name)+2) + firstLine(c.Description)
 		line = lipgloss.NewStyle().MaxWidth(max(m.width, 20)).Render(line)
-		if i == m.pick {
+		if first+i == m.pick {
 			line = statusSt.Render(line)
 		} else {
 			line = dim.Render(line)
 		}
-		lines[i] = line
+		lines = append(lines, line)
+	}
+	if hidden > 0 {
+		lines = append(lines, dim.Render(fmt.Sprintf("… %d more", hidden)))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
