@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -49,7 +50,8 @@ func main() {
 
 func run() error {
 	dir := flag.String("C", ".", "the directory to work in")
-	resume := flag.String("resume", "", "the id of a session to continue (the name of its directory)")
+	resume := flag.String("resume", "", "the id of a session to continue, or the path of its directory")
+	list := flag.Bool("list", false, "print the sessions (id, last change, title), newest first, and exit")
 	tier := flag.String("tier", "", "the tier that runs the loop (default: the config's)")
 	bin := flag.String("agent", "", "the studio-agent binary (default: the one beside this program, else on PATH)")
 	flag.Usage = func() {
@@ -57,6 +59,8 @@ func run() error {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	cwdSet := false
+	flag.Visit(func(f *flag.Flag) { cwdSet = cwdSet || f.Name == "C" })
 	cwd, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
@@ -82,7 +86,20 @@ func run() error {
 	}
 	cl := &client{send: func(tea.Msg) {}}
 	connection := acp.NewClientSideConnection(cl, in, out)
-	m := newModel(connection, options{cwd: cwd, resume: *resume, tier: *tier})
+	if *list {
+		ctx := context.Background()
+		_, err := connection.Initialize(ctx, acp.InitializeRequest{
+			ProtocolVersion: acp.ProtocolVersionNumber,
+			ClientInfo:      &acp.Implementation{Name: "studio-agent-tui", Version: "dev"},
+		})
+		if err == nil {
+			err = listSessions(ctx, connection, os.Stdout)
+		}
+		in.Close()
+		_ = cmd.Wait()
+		return err
+	}
+	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier})
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	cl.send = p.Send
 	go func() {

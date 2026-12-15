@@ -107,6 +107,10 @@ type Meta struct {
 	Mode string `json:"mode,omitempty"`
 	// Instructions are the instruction files read into the system prompt.
 	Instructions []InstructionFile `json:"instructions,omitempty"`
+	// Skills is the skill index found when the session was created, and
+	// SkillDirs the skill directories that existed then.
+	Skills    []Skill  `json:"skills,omitempty"`
+	SkillDirs []string `json:"skill_dirs,omitempty"`
 	// Previous is the directory of the earlier session this one continues
 	// (Options.Previous), "" for a session that continues none.
 	Previous string `json:"previous,omitempty"`
@@ -306,6 +310,14 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode, Previous: o.Previous}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
+	var skillTotal int
+	s.Meta.Skills, skillTotal, s.Meta.SkillDirs = scanSkills(skillDirs(cfg, cwd))
+	if sp := skillsPrompt(s.Meta.Skills, skillTotal); sp != "" {
+		if setup.Project != "" {
+			setup.Project += "\n\n"
+		}
+		setup.Project += sp
+	}
 	if o.Tier == config.Auto {
 		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
 	} else if err := s.setTier(o.Tier, setup); err != nil {

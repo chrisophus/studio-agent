@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/acpserver"
@@ -55,8 +56,15 @@ type rig struct {
 
 func newRig(t *testing.T, script ...fakellm.Step) *rig {
 	t.Helper()
+	return newRigWith(t, t.TempDir(), options{}, script...)
+}
+
+// newRigWith keeps its sessions in home and starts the program with o (its
+// cwd is a fresh directory unless o names one).
+func newRigWith(t *testing.T, home string, o options, script ...fakellm.Step) *rig {
+	t.Helper()
 	llm.Retries = 0
-	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("STUDIO_AGENT_HOME", home)
 	t.Setenv("TEST_KEY", "k")
 	f := fakellm.New(t, script...)
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, MaxParallel: 4,
@@ -70,10 +78,14 @@ func newRig(t *testing.T, script ...fakellm.Step) *rig {
 
 	cl := &client{send: func(tea.Msg) {}}
 	connection := acp.NewClientSideConnection(cl, toAgentW, fromAgentR)
-	r := &rig{t: t, scr: &screen{}, cwd: t.TempDir()}
+	r := &rig{t: t, scr: &screen{}, cwd: o.cwd}
+	if r.cwd == "" {
+		r.cwd = t.TempDir()
+	}
+	o.cwd = r.cwd
 	keysR, keysW := io.Pipe()
 	r.keys = keysW
-	r.m = newModel(connection, options{cwd: r.cwd})
+	r.m = newModel(connection, o)
 	r.p = tea.NewProgram(r.m, tea.WithInput(keysR), tea.WithOutput(r.scr))
 	cl.send = r.p.Send
 	r.result = make(chan error, 1)
@@ -83,6 +95,7 @@ func newRig(t *testing.T, script ...fakellm.Step) *rig {
 		r.p.Kill()
 		keysW.Close()
 		toAgentW.Close()
+		fromAgentR.Close()
 		cancel()
 		<-served
 	})
@@ -176,7 +189,134 @@ func TestHelpShowsKeys(t *testing.T) {
 	r := newRig(t)
 	r.waitFor("ready")
 	r.type_("/help\r")
-	r.waitFor("alt+enter new line")
+	r.waitFor("alt+enter")
+}
+
+func submitText(m *model, text string) {
+	m.input.SetValue(text)
+	m.submit()
+}
+
+func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(connectedMsg{sid: "s"})
+	for i := 0; i < 100; i++ {
+		m.tr.add(entry{kind: kindNote, text: "filler"})
+	}
+	m.refresh()
+	m.vp.GotoTop()
+	submitText(m, "/help")
+	if !m.vp.AtBottom() || !strings.Contains(m.vp.View(), "alt+enter") {
+		t.Fatalf("help not visible:\n%s", m.vp.View())
+	}
+}
+
+func TestNoSessionAndConnectingKeepInputAndSayWhy(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	submitText(m, "hello")
+	if m.input.Value() != "hello" || !strings.Contains(m.vp.View(), "still connecting") {
+		t.Fatalf("connecting: input %q\n%s", m.input.Value(), m.vp.View())
+	}
+	submitText(m, "/help")
+	if !strings.Contains(m.vp.View(), "alt+enter") {
+		t.Fatal("/help does not work while connecting")
+	}
+	m.Update(connectedMsg{err: io.EOF})
+	submitText(m, "hello")
+	if m.input.Value() != "hello" || !strings.Contains(m.vp.View(), "no session: EOF") {
+		t.Fatalf("no session: input %q\n%s", m.input.Value(), m.vp.View())
+	}
+	if !strings.Contains(m.statusLine(), "no session") || strings.Contains(m.statusLine(), "ready") {
+		t.Fatalf("status: %q", m.statusLine())
+	}
+	submitText(m, "/help")
+	if !strings.Contains(m.vp.View(), "alt+enter") {
+		t.Fatal("/help does not work without a session")
+	}
+	if _, cmd := func() (tea.Model, tea.Cmd) { m.input.SetValue("/quit"); return m.submit() }(); cmd == nil {
+		t.Fatal("/quit does nothing without a session")
+	}
+}
+
+func TestDimUsesFaintNotColour8(t *testing.T) {
+	if dim.GetForeground() != (lipgloss.NoColor{}) || !dim.GetFaint() || !italic.GetFaint() {
+		t.Fatal("dim and italic should be faint with no colour")
+	}
+}
+
+func TestHelpIsABoxWithEveryKeyOnItsOwnLine(t *testing.T) {
+	out := helpView(100)
+	if strings.Contains(out, "\x1b[2m") || strings.Contains(out, "90m") || strings.Contains(out, "38;5;8") {
+		t.Fatalf("help is faint or colour 8: %q", out)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) < 8 {
+		t.Fatalf("help is %d lines:\n%s", len(lines), out)
+	}
+	for _, k := range []string{"Keys", "enter", "alt+enter", "esc", "ctrl+o", "pgup/pgdn", "/help", "/quit or ctrl+c", "steers"} {
+		n := 0
+		for _, l := range lines {
+			if strings.Contains(l, k) {
+				n++
+			}
+		}
+		if n == 0 {
+			t.Errorf("help does not name %q", k)
+		}
+	}
+}
+
+// resumeRig makes a session in one program, then opens it in another that
+// shares its sessions, started with the id from resume(sid) and -C other.
+func resumeRig(t *testing.T, resume func(sid string) string, other bool) (*rig, *rig) {
+	home := t.TempDir()
+	first := newRigWith(t, home, options{}, fakellm.Step{Text: "first answer"})
+	first.waitFor("ready")
+	first.type_("remember this\r")
+	first.waitFor("first answer")
+	sid := string(first.m.sid)
+	o := options{resume: resume(sid)}
+	if other {
+		o.cwd, o.cwdSet = t.TempDir(), true
+	}
+	return first, newRigWith(t, home, o, fakellm.Step{Text: "unused"})
+}
+
+func TestResumeByIDShowsConversationAndItsDirectory(t *testing.T) {
+	first, second := resumeRig(t, func(sid string) string { return sid }, false)
+	second.waitFor("first answer")
+	second.waitFor(first.cwd)
+	if string(second.m.sid) != string(first.m.sid) {
+		t.Fatalf("sid %q, want %q", second.m.sid, first.m.sid)
+	}
+}
+
+func TestResumeByPathAndDifferingCNotes(t *testing.T) {
+	first, second := resumeRig(t, func(sid string) string { return "/some/where/sessions/" + sid + "/" }, true)
+	second.waitFor("first answer")
+	second.waitFor("is ignored")
+	second.waitFor(first.cwd)
+}
+
+func TestSessionID(t *testing.T) {
+	for in, want := range map[string]string{"abc": "abc", "/h/sessions/abc": "abc", "/h/sessions/abc/": "abc"} {
+		if got := sessionID(in); got != want {
+			t.Errorf("sessionID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestListPrintsSessionsNewestFirst(t *testing.T) {
+	first, _ := resumeRig(t, func(sid string) string { return sid }, false)
+	var buf bytes.Buffer
+	if err := listSessions(context.Background(), first.m.conn, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(buf.String(), string(first.m.sid)) || !strings.Contains(buf.String(), "remember this") {
+		t.Fatalf("list: %q", buf.String())
+	}
 }
 
 func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {

@@ -71,6 +71,19 @@ see "Models".
   still comes after them. The files read and their sizes are in `meta.json`
   (`instructions`) and in an `instructions` event. Set
   `STUDIO_AGENT_NO_INSTRUCTIONS` (to anything) to turn this off.
+- **Skills.** When a session is created, the agent scans `~/.claude/skills`,
+  `<cwd>/.cursor/skills` and `<cwd>/.claude/skills` (later ones win on a name
+  clash; the config key `skill_dirs`, a list, replaces them) for folders with a
+  `SKILL.md` whose frontmatter has `name` and `description`. The system prompt
+  gets one line for each: name, description (cut to 200 bytes) and the path.
+  It tells the model to read the `SKILL.md` when a task matches and to say
+  which skill it follows. Skills with `disable-model-invocation: true` are left
+  out of the prompt. Folders without a named `SKILL.md` are skipped; past 100
+  skills the first 100 by name are kept and the prompt says so. The index is
+  fixed for the session, so trimming and compaction do not lose it; it is in
+  `meta.json` (`skills`), listed by `studio-agent about`, and `Session.Skills()`
+  returns it. With `--sandbox`, skill directories under home are bound
+  read-only.
 
 The core of the system prompt (about 200 words) comes in two modes, chosen by
 the driver:
@@ -1034,12 +1047,23 @@ names one).
 
 ```sh
 go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
-studio-agent-tui [-C dir] [-tier tier] [-resume id] [-agent path] [-- acp flags]
+studio-agent-tui [-C dir] [-tier tier] [-resume id|dir] [-agent path] [-- acp flags]
+studio-agent-tui -list
 ```
 
 Flags after `--` go to `studio-agent acp`, so `studio-agent-tui -- --sandbox`
 boxes the commands. On leaving it prints the session id; `-resume <id>`
-continues that session and shows its conversation again.
+continues that session and shows its conversation again. It works for a
+session started by any driver (`studio-agent run`, `studio-agent` interactive,
+Sandbox Studio), not only the TUI's own. `-resume` takes the id (the name of
+the session's directory) or that directory's path, as `run` prints it.
+The session keeps the directory it started in: the status bar shows it, and a
+`-C` that differs is ignored with a note.
+
+To find an id: the `session:` line `run` and the TUI print at exit;
+`studio-agent-tui -list`, which prints each session's id, last change and
+title, newest first, and exits; or `$STUDIO_AGENT_SESSION` inside a command the
+agent runs (the path of its session directory; its last part is the id).
 
 It shows the reply as it streams, reasoning dimmed, each command with its
 output as it comes (the last 8 lines; `ctrl+o` for all), and a status line with
@@ -1056,7 +1080,9 @@ rejects it (or press the option's number).
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
-| `/help`, `/quit` | |
+| `/help`, `/quit` | show this list in a box; leave. Both work even while connecting or with no session |
+
+A message typed while the session is still starting, or after it failed to start, stays in the input box and a note says why it was not sent.
 
 `ctrl+b` sends the agent the ACP extension request `_studio-agent/background`
 (`{"sessionId": ...}`, answered with `{"count": n}`). Each command the session

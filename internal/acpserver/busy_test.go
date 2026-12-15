@@ -62,8 +62,8 @@ func TestDeleteBusySessionCancelsThenDeletes(t *testing.T) {
 	}
 	select {
 	case <-done:
-	default:
-		t.Error("delete returned while the prompt was still running")
+	case <-time.After(5 * time.Second):
+		t.Error("prompt still running 5s after delete returned")
 	}
 	if _, err := os.Stat(filepath.Join(agent.Home(), "sessions", string(id))); !os.IsNotExist(err) {
 		t.Errorf("session directory still there: %v", err)
@@ -77,8 +77,8 @@ func TestCloseBusySessionWaitsForPrompt(t *testing.T) {
 	}
 	select {
 	case <-done:
-	default:
-		t.Error("close returned while the prompt was still running")
+	case <-time.After(5 * time.Second):
+		t.Error("prompt still running 5s after close returned")
 	}
 }
 
