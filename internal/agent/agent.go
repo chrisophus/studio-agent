@@ -150,6 +150,10 @@ type Session struct {
 	// refuseUnasked makes a flagged command count as declined when the driver
 	// cannot be asked (a sub-agent has no one to ask).
 	refuseUnasked bool
+	// promptEv is the running prompt's Events, nil when none runs; a job
+	// started from the helper socket is gated through it.
+	promptMu sync.Mutex
+	promptEv *Events
 	// mcpServers are the session's MCP servers (the config's and the
 	// client's); mcp holds their connections once a prompt has started them.
 	mcpServers []config.MCPServer
@@ -817,7 +821,13 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	var modelTime, commandTime time.Duration
 	flagged := []string{}
 	s.event("prompt", map[string]any{"phase": "start", "commit": version.Get().Commit})
+	s.promptMu.Lock()
+	s.promptEv = &ev
+	s.promptMu.Unlock()
 	defer func() {
+		s.promptMu.Lock()
+		s.promptEv = nil
+		s.promptMu.Unlock()
 		res.Usage = s.Meta.Usage.Minus(usageBefore)
 		res.Cost = s.Cost() - costBefore
 		res.ModelSeconds, res.CommandSeconds = modelTime.Seconds(), commandTime.Seconds()

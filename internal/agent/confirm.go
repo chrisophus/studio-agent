@@ -76,7 +76,13 @@ func (s *Session) confirmThreshold() float64 {
 // result text to give the model in its place. The driver is asked only for a
 // command that was flagged and not allowed for the session already.
 func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) string {
-	if !s.confirmOn() || (ev.Confirm == nil && !s.refuseUnasked) {
+	return s.gateAs(ctx, call, ev, s.refuseUnasked)
+}
+
+// gateAs is gate with refuseUnasked given: when true, a flagged command with
+// no Confirm to ask counts as declined.
+func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool) string {
+	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
 		return ""
 	}
 	s.confirmMu.Lock()

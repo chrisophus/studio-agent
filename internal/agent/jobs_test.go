@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
@@ -318,5 +319,52 @@ func TestRunSaysJobsEndWithTheTurn(t *testing.T) {
 	}
 	if note := strings.Join(f.Messages(1), "\n"); !strings.Contains(note, "This agent process ends with your turn") || strings.Contains(note, "some drivers") {
 		t.Errorf("the note:\n%s", note)
+	}
+}
+
+func confirmJobSession(t *testing.T, answer *ConfirmAnswer, asked *int) *Session {
+	t.Helper()
+	cfg := guidedConfig(t, fakellm.New(t), nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if answer != nil {
+		s.promptEv = &Events{Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer {
+			*asked++
+			return *answer
+		}}
+	}
+	return s
+}
+
+func TestJobStartIsGated(t *testing.T) {
+	const flagged = "rm -rf $HOME/x; exec sleep 60"
+	start := func(s *Session, cmd string) HelperResult {
+		return s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: cmd})
+	}
+	count := func(s *Session) int { return len(s.jobSet().jobs) }
+
+	allow, reject := ConfirmAllowOnce, ConfirmReject
+	asked := 0
+	s := confirmJobSession(t, &allow, &asked)
+	if res := start(s, flagged); res.Error != "" || asked != 1 || count(s) != 1 {
+		t.Errorf("allow: %+v asked=%d jobs=%d", res, asked, count(s))
+	}
+	asked = 0
+	s = confirmJobSession(t, &reject, &asked)
+	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || asked != 1 || count(s) != 0 {
+		t.Errorf("reject: %+v asked=%d jobs=%d", res, asked, count(s))
+	}
+	s = confirmJobSession(t, nil, &asked)
+	if res := start(s, flagged); !strings.Contains(res.Error, "not run") || count(s) != 0 {
+		t.Errorf("unasked: %+v jobs=%d", res, count(s))
+	}
+	asked = 0
+	s = confirmJobSession(t, &reject, &asked)
+	if res := start(s, "exec sleep 60"); res.Error != "" || asked != 0 || count(s) != 1 {
+		t.Errorf("unflagged: %+v asked=%d jobs=%d", res, asked, count(s))
 	}
 }
