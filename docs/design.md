@@ -216,6 +216,13 @@ the main model would have to be called often on long text that needs reading:
 a job's output as it streams. The main model hears only the result: ready,
 failed, waiting for input, what it asked to watch for, or exited.
 
+A job's output goes to a pipe the agent makes itself and reads until EOF, not
+through `cmd.Wait`'s copying (which would wait for every process holding the
+pipe) and not with `WaitDelay` (which closes the pipe, so a background server
+gets SIGPIPE on its next write). So the exit is told when bash exits, and the
+log goes on growing while a background process lives. The job limit is checked
+and a slot reserved in one lock section.
+
 A job lives in the agent process, and drivers differ on how long that is:
 `studio-agent run` and Sandbox Studio start it for one turn, an editor keeps
 it between prompts. The agent cannot tell which driver it has, so it does not

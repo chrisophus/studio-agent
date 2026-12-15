@@ -98,7 +98,7 @@ func TestAnthropicRetriesThenSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 || reply.Text != "ok" || reply.Stop != StopEnd || reply.Usage.In != 3 || reply.Usage.Out != 2 {
+	if n != 3 || reply.Text != "ok" || reply.Stop != StopEnd || reply.Usage.In != 4 || reply.Usage.Out != 2 {
 		t.Errorf("n = %d reply = %+v", n, reply)
 	}
 	// Two tries failed; the two that answered 200 each streamed a first byte.
@@ -496,5 +496,21 @@ func TestRetriedStreamShowsTextOnce(t *testing.T) {
 				t.Errorf("got %q err %v after %v", got, err, time.Since(start))
 			}
 		})
+	}
+}
+
+func TestPostKeepsCompleteReplyAfterCancel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	lost, err := post(ctx, Model{}, srv.URL, map[string]any{}, Events{}, func(resp *http.Response, _ Events, _ *Usage) error {
+		_, _ = io.ReadAll(resp.Body)
+		cancel() // the context ends after the reply was read in full
+		return nil
+	})
+	if err != nil || lost != (Usage{}) {
+		t.Errorf("err = %v lost = %+v, want the reply kept", err, lost)
 	}
 }

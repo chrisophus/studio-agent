@@ -417,6 +417,9 @@ func (d *Decision) resolve() error {
 			return fmt.Errorf("decision: url_env %s is not set and there is no url", d.URLEnv)
 		}
 	}
+	if d.URL == "" {
+		return fmt.Errorf("decision: url is empty")
+	}
 	_, _, err := d.Endpoint()
 	return err
 }

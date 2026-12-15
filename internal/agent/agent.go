@@ -346,7 +346,94 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 			}
 		}
 	}
+	// The transcript names files in the original's out/ and edits/. Copy
+	// them and point the transcript at the copies, so the fork outlives the
+	// original. This rewrites earlier messages once (one cache miss).
+	for _, sub := range []string{"out", "edits", "jobs"} {
+		if err := copyTree(filepath.Join(dir, sub), filepath.Join(s.Dir, sub)); err != nil {
+			return nil, err
+		}
+	}
+	from, to := jsonEscaped(dir), jsonEscaped(s.Dir)
+	s.messages = make([]json.RawMessage, len(src.messages))
+	for i, m := range src.messages {
+		s.messages[i] = rewritePaths(m, from, to)
+	}
 	return s, s.save()
+}
+
+// rewritePaths replaces from with to in a message, except in the model's
+// reasoning (thinking, redacted thinking, OpenAI reasoning items), which is
+// signed or encrypted and must reach the API byte for byte.
+func rewritePaths(m json.RawMessage, from, to string) json.RawMessage {
+	sub := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte(from), []byte(to)) }
+	isReasoning := func(typ json.RawMessage) bool {
+		switch string(typ) {
+		case `"thinking"`, `"redacted_thinking"`, `"reasoning"`:
+			return true
+		}
+		return false
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(m, &msg) != nil || isReasoning(msg["type"]) {
+		return m
+	}
+	for k, v := range msg {
+		switch {
+		case strings.HasPrefix(k, "reasoning"):
+		case k == "content":
+			var blocks []json.RawMessage
+			if json.Unmarshal(v, &blocks) != nil {
+				msg[k] = sub(v)
+				continue
+			}
+			for i, b := range blocks {
+				var bt struct {
+					Type json.RawMessage `json:"type"`
+				}
+				if json.Unmarshal(b, &bt) != nil || !isReasoning(bt.Type) {
+					blocks[i] = sub(b)
+				}
+			}
+			msg[k], _ = json.Marshal(blocks)
+		default:
+			msg[k] = sub(v)
+		}
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return m
+	}
+	return out
+}
+
+func jsonEscaped(path string) string {
+	b, _ := json.Marshal(path)
+	return string(b[1 : len(b)-1])
+}
+
+// copyTree copies the files under src to dst; a missing src is not an error.
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			if p == src && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, rel), data, 0o600)
+	})
 }
 
 // Load reopens a session from its directory.

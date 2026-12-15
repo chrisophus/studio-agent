@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -397,4 +398,91 @@ func TestJobStartGateUsesTheJobsCwd(t *testing.T) {
 	if got.Cwd != other {
 		t.Errorf("confirm cwd = %q, want %q", got.Cwd, other)
 	}
+}
+
+// A background process that keeps the output pipe open does not hold back
+// the job's exit, and its later output still reaches the log.
+func TestJobExitIsNotHeldByABackgroundProcess(t *testing.T) {
+	s := jobSession(t, nil)
+	start := time.Now()
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "(sleep 5; echo late) & echo hi"})
+	if res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	w := s.runJob(context.Background(), HelperRequest{Kind: "job_wait", ID: 1, TimeoutS: 10})
+	if !strings.Contains(w.Stdout, "exited with code 0") {
+		t.Fatalf("wait: %+v", w)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("exit reported after %s", d)
+	}
+	<-s.findJob(1).done
+	if l := s.runJob(context.Background(), HelperRequest{Kind: "job_list"}); !strings.Contains(l.Stdout, "background process still running") {
+		t.Errorf("list: %q", l.Stdout)
+	}
+	j := s.findJob(1)
+	select {
+	case <-j.drained:
+	case <-time.After(10 * time.Second):
+		t.Fatal("pipe never closed")
+	}
+	b, _ := os.ReadFile(j.log)
+	if !strings.Contains(string(b), "hi") || !strings.Contains(string(b), "late") {
+		t.Errorf("log: %q", b)
+	}
+}
+
+func TestConcurrentJobStartsStayWithinTheLimit(t *testing.T) {
+	s := jobSession(t, nil)
+	errs := make(chan string, 9)
+	for i := 0; i < 9; i++ {
+		go func() {
+			errs <- s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exec sleep 60"}).Error
+		}()
+	}
+	failed := 0
+	for i := 0; i < 9; i++ {
+		if <-errs != "" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("%d starts refused, want 1", failed)
+	}
+	n := 0
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	for _, j := range js.jobs {
+		if j.running() {
+			n++
+		}
+	}
+	if n > maxJobs {
+		t.Errorf("%d running", n)
+	}
+}
+
+// A process that left the job's group holds the pipe and survives the kill:
+// stopping the job still returns.
+func TestJobStopDoesNotWaitForAProcessOutsideTheGroup(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("no setsid")
+	}
+	s := jobSession(t, nil)
+	if res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "setsid sleep 30 & echo hi"}); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	start := time.Now()
+	done := make(chan struct{})
+	go func() { s.runJob(context.Background(), HelperRequest{Kind: "job_stop", ID: 1}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("job stop hangs")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("stop took %s", d)
+	}
+	s.closeJobs()
 }
