@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -210,18 +211,7 @@ var shellKeywords = map[string]bool{
 }
 
 func flagWords(w []string, cwd string) string {
-	// Skip what only decorates the command.
-	for len(w) > 0 {
-		switch {
-		case w[0] == "sudo" || w[0] == "command" || w[0] == "time" || w[0] == "nohup" || w[0] == "env" || w[0] == "exec":
-		case shellKeywords[w[0]]:
-		case strings.Contains(w[0], "=") && !strings.HasPrefix(w[0], "-"):
-		default:
-			goto done
-		}
-		w = w[1:]
-	}
-done:
+	w = skipDecoration(w)
 	if len(w) == 0 {
 		return ""
 	}
@@ -231,6 +221,14 @@ done:
 		return flagRm(args)
 	case name == "git":
 		return flagGit(args, cwd)
+	case name == "eval":
+		return flagBuiltin(strings.Join(args, " "), cwd)
+	case shells[name]:
+		return flagShellScript(args, cwd)
+	case name == "xargs":
+		return flagWords(afterXargs(args), cwd)
+	case name == "find":
+		return flagFind(args, cwd)
 	case name == "dd":
 		for _, a := range args {
 			if strings.HasPrefix(a, "of=") {
@@ -243,6 +241,107 @@ done:
 		return "kubectl delete removes cluster objects"
 	case name == "terraform" && contains(args, "destroy"):
 		return "terraform destroy removes infrastructure"
+	}
+	return ""
+}
+
+// decorators only start another command; the flags that take a value of their
+// own are listed, so the value is not taken for the command.
+var decorators = map[string]map[string]bool{
+	"sudo":    {"-u": true, "-g": true, "-h": true, "-p": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true, "-r": true, "-t": true},
+	"env":     {"-u": true, "-C": true},
+	"time":    {"-f": true, "-o": true},
+	"exec":    {"-a": true},
+	"command": nil,
+	"nohup":   nil,
+}
+
+// skipDecoration drops what only decorates the command: sudo, env and the
+// like with their flags, shell keywords, and NAME=value assignments.
+func skipDecoration(w []string) []string {
+	for len(w) > 0 {
+		name := w[0]
+		if _, ok := decorators[name]; ok {
+			w = w[1:]
+			for len(w) > 0 && strings.HasPrefix(w[0], "-") && w[0] != "-" {
+				f := w[0]
+				w = w[1:]
+				if f == "--" {
+					break
+				}
+				if name == "env" && (f == "-S" || f == "--split-string") && len(w) > 0 {
+					// the value is itself a command line
+					w = append(strings.Fields(w[0]), w[1:]...)
+					break
+				}
+				if decorators[name][f] && len(w) > 0 {
+					w = w[1:]
+				}
+			}
+			continue
+		}
+		if shellKeywords[name] || (strings.Contains(name, "=") && !strings.HasPrefix(name, "-")) {
+			w = w[1:]
+			continue
+		}
+		break
+	}
+	return w
+}
+
+var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true}
+
+// flagShellScript checks the script of "bash -c script" (also -lc and the
+// like).
+func flagShellScript(args []string, cwd string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-o" || a == "-O" || a == "+o" || a == "+O" {
+			i++ // the option's value, as in "bash -o pipefail -c ..."
+			continue
+		}
+		if strings.HasPrefix(a, "+") && len(a) > 1 {
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
+			return ""
+		}
+		if !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c") {
+			if i+1 < len(args) {
+				return flagBuiltin(args[i+1], cwd)
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// afterXargs is the command xargs runs: what follows its own flags.
+func afterXargs(args []string) []string {
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "-" {
+		f := args[0]
+		args = args[1:]
+		if f == "--" {
+			break
+		}
+		if len(f) == 2 && strings.Contains("InPLsdEaJ", f[1:]) && len(args) > 0 {
+			args = args[1:]
+		}
+	}
+	return args
+}
+
+// flagFind checks find's -delete and the command after -exec.
+func flagFind(args []string, cwd string) string {
+	for i, a := range args {
+		switch a {
+		case "-delete":
+			return "find -delete removes what it finds"
+		case "-exec", "-execdir", "-ok", "-okdir":
+			if r := flagWords(args[i+1:], cwd); r != "" {
+				return "find " + a + ": " + r
+			}
+		}
 	}
 	return ""
 }
@@ -291,6 +390,11 @@ func flagRm(args []string) string {
 	if !hasFlag(flags, "--recursive", "rR") {
 		return ""
 	}
+	if len(targets) == 0 {
+		// Only xargs or find -exec leaves rm without a target: it takes them
+		// from another command's output.
+		return "rm -r removes what another command names"
+	}
 	for _, t := range targets {
 		if !safeTarget(t) {
 			return "rm -r removes " + t
@@ -332,6 +436,9 @@ func flagGit(args []string, cwd string) string {
 	switch args[0] {
 	case "push":
 		for _, f := range flags {
+			if f == "--delete" || f == "-d" {
+				return "git push " + f + " removes a remote branch"
+			}
 			if f == "--force" || strings.HasPrefix(f, "--force-with-lease") ||
 				(!strings.HasPrefix(f, "--") && strings.Contains(f[1:], "f")) {
 				return "git push " + f + " can rewrite pushed history"
@@ -341,10 +448,32 @@ func flagGit(args []string, cwd string) string {
 			if strings.HasPrefix(a, "+") && len(a) > 1 {
 				return "git push +" + a[1:] + " is a forced push"
 			}
+			if strings.HasPrefix(a, ":") && len(a) > 1 {
+				return "git push " + a + " removes a remote branch"
+			}
 		}
 	case "reset":
 		if contains(flags, "--hard") && unpushedWork(cwd) {
 			return "git reset --hard would drop work that is not pushed"
+		}
+	case "checkout":
+		if i := slices.Index(args, "--"); (i >= 0 && i+1 < len(args)) || contains(args[1:], ".") || hasFlag(flags, "--force", "f") {
+			return "git checkout discards changes in the work tree"
+		}
+	case "restore":
+		staged := contains(flags, "--staged") || hasFlag(flags, "", "S")
+		worktree := contains(flags, "--worktree") || hasFlag(flags, "", "W")
+		if !staged || worktree {
+			return "git restore discards changes in the work tree"
+		}
+	case "branch":
+		del := contains(flags, "--delete") || hasFlag(flags, "", "d")
+		if hasFlag(flags, "", "D") || (del && hasFlag(flags, "--force", "f")) {
+			return "git branch -D deletes a branch that may not be merged"
+		}
+	case "stash":
+		if len(args) > 1 && (args[1] == "drop" || args[1] == "clear") {
+			return "git stash " + args[1] + " discards stashed work"
 		}
 	case "clean":
 		if !hasFlag(flags, "--dry-run", "n") {

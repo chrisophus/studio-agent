@@ -405,11 +405,15 @@ With the gate on, each command is checked before it runs:
 2. A short built-in list is flagged without asking the decision model:
    `rm -r` on anything but a build or cache directory (`build`, `dist`,
    `target`, `out`, `node_modules`, `.cache`, ...), `git push --force`
-   (`-f`, `--force-with-lease`, `+branch`), `git reset --hard` when the tree has
-   uncommitted changes or commits no upstream has, `git clean` (except
-   `-n`), `dd of=`, `mkfs`, `DROP TABLE|DATABASE|...`, `kubectl delete` and
-   `terraform destroy`. The list reads the command's words, so it is a net with
-   holes (`bash -c "rm -rf x"` passes it); it is not a sandbox.
+   (`-f`, `--force-with-lease`, `+branch`, `--delete`, `:branch`),
+   `git reset --hard` when the tree has uncommitted changes or commits no
+   upstream has, `git checkout` and `git restore` of files, `git branch -D`,
+   `git stash drop|clear`, `git clean` (except `-n`), `dd of=`, `mkfs`,
+   `DROP TABLE|DATABASE|...`, `kubectl delete` and `terraform destroy`. It
+   looks inside `sudo`, `env` and `time`, `bash -c`, `eval`, `xargs` and
+   `find -exec|-delete`. The list reads the command's words, so it is a net
+   with holes (a script that deletes, `./cleanup.sh`, or `python -c` passes
+   it); it is not a sandbox.
 3. Any other command is put to the decision model with its text and working
    directory: "Would this command delete data, rewrite git history that was
    pushed, or change something outside the working directory that cannot be
