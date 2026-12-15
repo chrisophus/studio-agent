@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -23,6 +24,7 @@ type conn interface {
 	ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
+	CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error)
 }
 
 // options are what the command line chose.
@@ -38,6 +40,16 @@ type (
 		sid acp.SessionId
 		cwd string // a resumed session's own directory
 		err error
+	}
+	// backgroundMsg is the answer to ctrl-b: how many commands moved.
+	// jobsMsg is the answer to the question of what quitting would stop.
+	jobsMsg struct {
+		jobs []string
+		err  error
+	}
+	backgroundMsg struct {
+		count int
+		err   error
 	}
 	turnDoneMsg struct {
 		resp acp.PromptResponse
@@ -84,6 +96,8 @@ type model struct {
 	expanded   bool
 	// perm is the question the agent is waiting on, if any.
 	perm *permMsg
+	// quitJobs is the running jobs quitting would stop, while the user is asked.
+	quitJobs []string
 	// quit is set once the user asked to leave while a turn ran.
 	quitting bool
 	// commands are the agent's slash commands, from available_commands_update.
@@ -192,6 +206,8 @@ func (m *model) layout() {
 	inputH := m.input.Height() + 3 + m.completionHeight() // box borders + status bar + list
 	if m.perm != nil {
 		inputH = m.permHeight()
+	} else if m.quitJobs != nil {
+		inputH = strings.Count(m.quitView(), "\n") + 1
 	}
 	m.vp.Width = m.width
 	m.vp.Height = max(m.height-inputH-1, 3)
@@ -251,6 +267,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case jobsMsg:
+		if msg.err != nil || len(msg.jobs) == 0 {
+			return m, tea.Quit
+		}
+		m.quitJobs = msg.jobs
+		m.layout()
+		return m, nil
+
+	case backgroundMsg:
+		switch {
+		case msg.err != nil:
+			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + msg.err.Error()})
+		case msg.count == 0:
+			m.tr.add(entry{kind: kindNote, text: "no command is running in the foreground"})
+		default:
+			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("moved %d running command(s) to the background", msg.count)})
+		}
+		m.refresh()
+		return m, nil
+
 	case turnDoneMsg:
 		m.busy, m.cancelling, m.perm = false, false, nil
 		m.tr.settle()
@@ -298,16 +334,19 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.perm != nil {
 		return m.permKey(k)
 	}
+	if m.quitJobs != nil {
+		return m.quitKey(k)
+	}
 	switch k.String() {
 	case "ctrl+c":
 		if m.busy && !m.cancelling {
 			m.cancel()
 			return m, nil
 		}
-		return m, tea.Quit
+		return m.tryQuit()
 	case "ctrl+d":
 		if m.input.Value() == "" {
-			return m, tea.Quit
+			return m.tryQuit()
 		}
 	case "esc":
 		m.cancel()
@@ -316,7 +355,16 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.expanded = !m.expanded
 		m.refresh()
 		return m, nil
-	case "pgup", "pgdown", "ctrl+u", "ctrl+b", "ctrl+f":
+	case "ctrl+b":
+		// While the agent works, ctrl-b moves its foreground commands to the
+		// background, as in Claude Code; idle, it pages up like pgup.
+		if m.busy && m.sid != "" {
+			return m, m.backgroundCmd()
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(k)
+		return m, cmd
+	case "pgup", "pgdown", "ctrl+u", "ctrl+f":
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(k)
 		return m, cmd
@@ -339,6 +387,70 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.pick = -1
 	m.layout()
 	return m, cmd
+}
+
+// tryQuit leaves, unless background jobs are running: quitting stops them, so
+// the user is asked first.
+func (m *model) tryQuit() (tea.Model, tea.Cmd) {
+	if m.sid == "" {
+		return m, tea.Quit
+	}
+	sid := m.sid
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		raw, err := m.conn.CallExtension(ctx, "_studio-agent/jobs", map[string]any{"sessionId": sid})
+		var r struct {
+			Jobs []string `json:"jobs"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		return jobsMsg{r.Jobs, err}
+	}
+}
+
+// quitKey answers the question of whether to quit and stop the jobs.
+func (m *model) quitKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "y", "Y", "ctrl+c":
+		return m, tea.Quit
+	case "n", "N", "esc":
+		m.quitJobs = nil
+		m.layout()
+	}
+	return m, nil
+}
+
+func (m *model) quitView() string {
+	var b strings.Builder
+	b.WriteString(toolSty.Render(fmt.Sprintf("%d background job(s) still running; quitting stops them:", len(m.quitJobs))) + "\n")
+	for i, j := range m.quitJobs {
+		if i == 5 {
+			b.WriteString(fmt.Sprintf("  … and %d more\n", len(m.quitJobs)-5))
+			break
+		}
+		b.WriteString("  " + j + "\n")
+	}
+	b.WriteString("y) quit and stop them   n) stay")
+	return boxSty.Width(max(m.width-4, 20)).Render(b.String())
+}
+
+// backgroundCmd asks the agent to move the foreground commands to jobs.
+func (m *model) backgroundCmd() tea.Cmd {
+	sid := m.sid
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		raw, err := m.conn.CallExtension(ctx, "_studio-agent/background", map[string]any{"sessionId": sid})
+		var r struct {
+			Count int `json:"count"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		return backgroundMsg{r.Count, err}
+	}
 }
 
 // builtins are the TUI's own slash commands.
@@ -466,7 +578,8 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	}
 	switch text {
 	case "/quit", "/exit":
-		return m, tea.Quit
+		m.input.Reset()
+		return m.tryQuit()
 	case "/help":
 		m.input.Reset()
 		m.tr.add(entry{kind: kindHelp})
@@ -602,6 +715,7 @@ var helpKeys = [][2]string{
 	{"enter", "send the message"},
 	{"alt+enter", "new line"},
 	{"esc", "stop the turn"},
+	{"ctrl+b", "move running commands to the background (idle: page up)"},
 	{"ctrl+o", "all / last lines of command output"},
 	{"pgup/pgdn", "scroll"},
 	{"/help", "show this list"},
@@ -666,7 +780,7 @@ func (m *model) statusLine() string {
 	case m.perm != nil:
 		parts = append(parts, "waiting for you")
 	case m.busy:
-		parts = append(parts, "working (esc stops)")
+		parts = append(parts, "working (esc stops · ctrl+b backgrounds commands)")
 	default:
 		parts = append(parts, "ready")
 	}
@@ -686,6 +800,8 @@ func (m *model) View() string {
 	bottom := inputSty.Render(m.input.View())
 	if m.perm != nil {
 		bottom = m.permView()
+	} else if m.quitJobs != nil {
+		bottom = m.quitView()
 	}
 	return m.vp.View() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom
 }

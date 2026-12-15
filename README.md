@@ -581,7 +581,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
-| `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named |
+| `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
 
 Writing an event never fails a prompt: on a write error the agent says so once
@@ -1077,12 +1077,25 @@ rejects it (or press the option's number).
 | `enter` | send; while the agent works, the message steers it |
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
+| `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
 | `/help`, `/quit` | show this list and the slash commands in a box; leave. Both work even while connecting or with no session |
 | `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
 
 A message typed while the session is still starting, or after it failed to start, stays in the input box and a note says why it was not sent.
+
+`ctrl+b` sends the agent the ACP extension request `_studio-agent/background`
+(`{"sessionId": ...}`, answered with `{"count": n}`). Each command the session
+is waiting on in the foreground stops being waited for and becomes a job, as if
+started with `studio-agent job start`: it is not killed when the turn ends or
+its timeout passes, the model gets the output so far and the job's id, and is
+told when it exits. With no free job slot the command stays in the foreground.
+
+Quitting (`/quit`, `ctrl+c` or `ctrl+d` when idle) stops the session's jobs, so
+the TUI first asks the agent which are running (`_studio-agent/jobs`, answered
+with `{"jobs": ["job 1: make test", ...]}`) and, if any are, shows them in a box:
+`y` quits and stops them, `n` or `esc` stays.
 
 It is not installed by `install.sh`. Each release has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or

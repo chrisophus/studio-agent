@@ -58,7 +58,7 @@ func sandboxSession(t *testing.T, cwd string) *Session {
 func runIn(t *testing.T, s *Session, command string) (string, int) {
 	t.Helper()
 	out, exit, _ := runBash(context.Background(), command, s.Meta.Cwd, "", s.sandboxPrefix(), 20,
-		os.Environ(), filepath.Join(s.Dir, "out", "t.log"), nil)
+		os.Environ(), filepath.Join(s.Dir, "out", "t.log"), nil, nil, nil)
 	return out, exit
 }
 

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -21,13 +22,32 @@ const outputCap = 60_000
 const MaxTimeoutS = 86_400
 
 // bashRun is what the event log records about a command beyond its exit code.
+// fgCmd is a foreground command that can be moved to the background.
+type fgCmd struct{ detach chan struct{} }
+
+func newFgCmd() *fgCmd { return &fgCmd{detach: make(chan struct{}, 1)} }
+
+// background asks the command to stop being waited for and become a job.
+func (f *fgCmd) background() {
+	select {
+	case f.detach <- struct{}{}:
+	default:
+	}
+}
+
+// adoptFunc turns a running command into a job, returning its id. An error
+// (no free job slot) leaves the command a foreground one.
+type adoptFunc func(cmd *exec.Cmd, waitc <-chan error, command, logPath string) (int, error)
+
 type bashRun struct {
 	// OutputBytes is the size of the whole output; Cut says the model read
 	// only its two ends.
 	OutputBytes int64
 	Cut         bool
 	TimedOut    bool
-	Cancelled   bool
+	// Backgrounded says the user moved the command to a job (ctrl-b): it runs on.
+	Backgrounded bool
+	Cancelled    bool
 }
 
 // pathFirst is the script the login shell runs once its profile has: it puts
@@ -55,7 +75,7 @@ func bashArgs(command, first string) []string {
 // capped as the final output is and without the status line, at most once per
 // progressEvery and only when the output has grown. It is not called after
 // runBash has returned.
-func runBash(ctx context.Context, command, cwd, first string, prefix []string, timeoutS int, env []string, logPath string, progress func(string)) (text string, exit int, run bashRun) {
+func runBash(ctx context.Context, command, cwd, first string, prefix []string, timeoutS int, env []string, logPath string, progress func(string), fg *fgCmd, adopt adoptFunc) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
 		timeoutS = 1
 	}
@@ -75,7 +95,9 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 	defer cancel()
 	argv := append(slices.Clone(prefix), "bash")
 	argv = append(argv, bashArgs(command, first)...)
-	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	// Not CommandContext: its cancel would also end a command the user moves
+	// to the background. The watcher below does the killing, unless that happened.
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdout = log
@@ -83,12 +105,60 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 	cmd.Stdin = nil
 	// Its own process group, so a timeout or a stop also ends what it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = 5 * time.Second
 	stopProgress := watchOutput(logPath, progress)
-	runErr := cmd.Run()
+	var runErr error
+	if runErr = cmd.Start(); runErr == nil {
+		waitc := make(chan error, 1)
+		go func() { waitc <- cmd.Wait() }()
+		var gm sync.Mutex
+		detached := false
+		fin := make(chan struct{})
+		go func() {
+			select {
+			case <-runCtx.Done():
+				gm.Lock()
+				if !detached {
+					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				}
+				gm.Unlock()
+			case <-fin:
+			}
+		}()
+		var detachC <-chan struct{}
+		if fg != nil && adopt != nil {
+			detachC = fg.detach
+		}
+		for waiting := true; waiting; {
+			select {
+			case runErr = <-waitc:
+				waiting = false
+			case <-detachC:
+				gm.Lock()
+				id, err := 0, error(nil)
+				if runCtx.Err() == nil {
+					id, err = adopt(cmd, waitc, command, logPath)
+				}
+				if runCtx.Err() != nil || err != nil {
+					// Being killed anyway, or no job slot: keep waiting.
+					gm.Unlock()
+					continue
+				}
+				detached = true
+				gm.Unlock()
+				close(fin)
+				stopProgress()
+				run.Backgrounded = true
+				out, size := readCapped(logPath)
+				run.OutputBytes = size
+				out, run.Cut = capOutput(out, size, logPath)
+				if out != "" && out[len(out)-1] != '\n' {
+					out += "\n"
+				}
+				return out + fmt.Sprintf("[moved to the background as job %d by the user: it keeps running, and its output so far is above. You are told when it exits; `studio-agent job wait %d` waits for it, `studio-agent job stop %d` stops it.]", id, id, id), 0, run
+			}
+		}
+		close(fin)
+	}
 	stopProgress()
 
 	status := ""

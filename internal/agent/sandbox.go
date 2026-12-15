@@ -691,7 +691,7 @@ func (s *Session) fitPromptToSandbox(prompt string) string {
 		if dir, err := os.MkdirTemp("", "studio-agent-probe"); err == nil {
 			defer os.RemoveAll(dir)
 			probe := "for t in " + strings.Join(listed, " ") + "; do \"$t\" --version >/dev/null 2>&1 && echo \"works:$t\"; done"
-			out, _, _ := runBash(context.Background(), probe, s.Meta.Cwd, agentDir(), prefix, 20, s.env(), filepath.Join(dir, "probe.log"), nil)
+			out, _, _ := runBash(context.Background(), probe, s.Meta.Cwd, agentDir(), prefix, 20, s.env(), filepath.Join(dir, "probe.log"), nil, nil, nil)
 			for _, line := range strings.Split(out, "\n") {
 				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "works:"); ok {
 					works[name] = true
