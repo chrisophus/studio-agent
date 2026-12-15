@@ -78,7 +78,9 @@ type job struct {
 	// drained is closed when the output pipe has reached EOF: later than done
 	// while a background process still holds it.
 	drained chan struct{}
-	kick    chan struct{}
+	// rd is the read end of the output pipe, closed to end the copy.
+	rd   *os.File
+	kick chan struct{}
 
 	mu      sync.Mutex
 	pending []byte // output not yet judged
@@ -281,7 +283,7 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 	js.mu.Lock()
 	running := 0
 	for _, j := range js.jobs {
-		if j.running() {
+		if j.running() || j.draining() {
 			running++
 		}
 	}
@@ -340,6 +342,7 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 	}
 	pw.Close()
 	j.cmd = cmd
+	j.rd = pr
 	js.mu.Lock()
 	js.jobs = append(js.jobs, j)
 	js.starting--
@@ -516,7 +519,14 @@ func stopJob(j *job) {
 	case <-j.drained:
 	case <-time.After(5 * time.Second):
 		_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL)
-		<-j.drained
+		select {
+		case <-j.drained:
+		case <-time.After(2 * time.Second):
+			// A process that left the group (setsid) still holds the pipe:
+			// stop reading it rather than wait for it.
+			j.rd.Close()
+			<-j.drained
+		}
 	}
 	<-j.done
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -326,7 +327,7 @@ func TestRunSaysJobsEndWithTheTurn(t *testing.T) {
 func TestJobExitIsNotHeldByABackgroundProcess(t *testing.T) {
 	s := jobSession(t, nil)
 	start := time.Now()
-	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "(sleep 1; echo late) & echo hi"})
+	res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "(sleep 5; echo late) & echo hi"})
 	if res.Error != "" {
 		t.Fatal(res.Error)
 	}
@@ -334,7 +335,7 @@ func TestJobExitIsNotHeldByABackgroundProcess(t *testing.T) {
 	if !strings.Contains(w.Stdout, "exited with code 0") {
 		t.Fatalf("wait: %+v", w)
 	}
-	if d := time.Since(start); d > 800*time.Millisecond {
+	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("exit reported after %s", d)
 	}
 	<-s.findJob(1).done
@@ -379,4 +380,28 @@ func TestConcurrentJobStartsStayWithinTheLimit(t *testing.T) {
 	if n > maxJobs {
 		t.Errorf("%d running", n)
 	}
+}
+
+// A process that left the job's group holds the pipe and survives the kill:
+// stopping the job still returns.
+func TestJobStopDoesNotWaitForAProcessOutsideTheGroup(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("no setsid")
+	}
+	s := jobSession(t, nil)
+	if res := s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "setsid sleep 30 & echo hi"}); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	start := time.Now()
+	done := make(chan struct{})
+	go func() { s.runJob(context.Background(), HelperRequest{Kind: "job_stop", ID: 1}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("job stop hangs")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("stop took %s", d)
+	}
+	s.closeJobs()
 }
