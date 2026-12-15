@@ -49,7 +49,8 @@ var (
 	toolSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	failSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	statusSt = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	statusSt = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("238")).Padding(0, 1)
+	inputSty = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
 	boxSty   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
 )
 
@@ -81,7 +82,7 @@ type model struct {
 func newModel(c conn, o options) *model {
 	ta := textarea.New()
 	ta.Placeholder = "Message (enter sends, alt+enter adds a line)"
-	ta.Prompt = "│ "
+	ta.Prompt = "› "
 	ta.ShowLineNumbers = false
 	ta.SetHeight(3)
 	ta.Focus()
@@ -136,8 +137,8 @@ func (m *model) layout() {
 	if m.width == 0 {
 		return
 	}
-	m.input.SetWidth(m.width)
-	inputH := m.input.Height() + 1
+	m.input.SetWidth(m.width - 2)
+	inputH := m.input.Height() + 3 // box borders + status bar
 	if m.perm != nil {
 		inputH = m.permHeight()
 	}
@@ -410,14 +411,14 @@ func (m *model) statusLine() string {
 	if u := m.tr.usage; u.known {
 		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), fmt.Sprintf("$%.2f", u.cost))
 	}
-	return statusSt.Render(strings.Join(parts, " · "))
+	return statusSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
 }
 
 func (m *model) View() string {
 	if !m.ready {
 		return "starting…"
 	}
-	bottom := m.input.View()
+	bottom := inputSty.Render(m.input.View())
 	if m.perm != nil {
 		bottom = m.permView()
 	}

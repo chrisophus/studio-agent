@@ -171,3 +171,10 @@ func TestEscStopsARunningTurn(t *testing.T) {
 	r.waitFor("stopped")
 	r.waitFor("ready")
 }
+
+func TestHelpShowsKeys(t *testing.T) {
+	r := newRig(t)
+	r.waitFor("ready")
+	r.type_("/help\r")
+	r.waitFor("alt+enter new line")
+}
