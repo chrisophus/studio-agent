@@ -469,3 +469,16 @@ func TestUpFromNothingChosenPicksTheLast(t *testing.T) {
 		t.Errorf("down from nothing chose %d, want 0", m.pick)
 	}
 }
+
+func TestJobsLineShowsABackgroundedCommand(t *testing.T) {
+	old := jobsPoll
+	jobsPoll = 100 * time.Millisecond
+	t.Cleanup(func() { jobsPoll = old })
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 20"}}, fakellm.Step{Text: "carrying on"})
+	r.waitFor("ready")
+	r.type_("run it\r")
+	r.waitFor("started")
+	r.type_("\x02") // ctrl+b
+	r.waitFor("carrying on")
+	r.waitFor("job: job 1: echo started; sleep 20")
+}
