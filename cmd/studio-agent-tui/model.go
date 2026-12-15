@@ -43,8 +43,8 @@ type (
 )
 
 var (
-	dim      = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	italic   = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true)
+	dim      = lipgloss.NewStyle().Faint(true)
+	italic   = lipgloss.NewStyle().Faint(true).Italic(true)
 	userSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
 	toolSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
@@ -70,6 +70,7 @@ type model struct {
 	height     int
 	ready      bool
 	connecting bool
+	connErr    string
 	busy       bool
 	cancelling bool
 	expanded   bool
@@ -147,6 +148,13 @@ func (m *model) layout() {
 	m.refresh()
 }
 
+// note adds a note and scrolls to the bottom so it is seen.
+func (m *model) note(text string) {
+	m.tr.add(entry{kind: kindNote, text: text})
+	m.refresh()
+	m.vp.GotoBottom()
+}
+
 // refresh redraws the conversation, staying at the bottom if it was there.
 func (m *model) refresh() {
 	atBottom := m.vp.AtBottom()
@@ -166,6 +174,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectedMsg:
 		m.connecting = false
 		if msg.err != nil {
+			m.connErr = msg.err.Error()
 			m.tr.add(entry{kind: kindError, text: "could not start a session: " + msg.err.Error()})
 		} else {
 			m.sid = msg.sid
@@ -262,7 +271,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) submit() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.input.Value())
-	if text == "" || m.connecting || m.sid == "" {
+	if text == "" {
 		return m, nil
 	}
 	switch text {
@@ -270,8 +279,17 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "/help":
 		m.input.Reset()
-		m.tr.add(entry{kind: kindNote, text: "enter sends · alt+enter new line · esc stops the turn · ctrl+o all/last lines of command output · pgup/pgdn scroll · /quit or ctrl+c leaves\nA message sent while the agent works steers it."})
+		m.tr.add(entry{kind: kindHelp})
 		m.refresh()
+		m.vp.GotoBottom()
+		return m, nil
+	}
+	if m.connecting {
+		m.note("still connecting; your message is kept, press enter again in a moment")
+		return m, nil
+	}
+	if m.sid == "" {
+		m.note("no session: " + m.connErr + " (your message was not sent)")
 		return m, nil
 	}
 	m.input.Reset()
@@ -363,6 +381,8 @@ func (m *model) render() string {
 			parts = append(parts, wrap.Render(italic.Render(strings.TrimRight(e.text, "\n"))))
 		case kindNote:
 			parts = append(parts, wrap.Render(dim.Render(e.text)))
+		case kindHelp:
+			parts = append(parts, helpView(w))
 		case kindError:
 			parts = append(parts, wrap.Render(failSty.Render("error: "+e.text)))
 		case kindTool:
@@ -370,6 +390,31 @@ func (m *model) render() string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+var helpKeys = [][2]string{
+	{"enter", "send the message"},
+	{"alt+enter", "new line"},
+	{"esc", "stop the turn"},
+	{"ctrl+o", "all / last lines of command output"},
+	{"pgup/pgdn", "scroll"},
+	{"/help", "show this list"},
+	{"/quit or ctrl+c", "leave"},
+}
+
+// helpView draws the key list in a box, in the normal text colour.
+func helpView(w int) string {
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Render("Keys") + "\n")
+	kw := 0
+	for _, k := range helpKeys {
+		kw = max(kw, lipgloss.Width(k[0]))
+	}
+	for _, k := range helpKeys {
+		b.WriteString(lipgloss.NewStyle().Bold(true).Width(kw+2).Render(k[0]) + k[1] + "\n")
+	}
+	b.WriteString("A message sent while the agent works steers it.")
+	return boxSty.Width(max(w-4, 20)).Render(b.String())
 }
 
 func (m *model) renderTool(e entry, wrap lipgloss.Style) string {
@@ -399,6 +444,8 @@ func (m *model) statusLine() string {
 	switch {
 	case m.connecting:
 		parts = append(parts, "starting…")
+	case m.sid == "":
+		parts = append(parts, "no session")
 	case m.cancelling:
 		parts = append(parts, "stopping…")
 	case m.perm != nil:
