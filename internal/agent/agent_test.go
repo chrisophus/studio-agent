@@ -580,7 +580,7 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"out/0001-0.log", "edits/0001.json"} {
+	for _, rel := range []string{"out/0001-0.log", "edits/0001.json", "jobs/1.log"} {
 		p := filepath.Join(s.Dir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -590,8 +590,12 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 		}
 	}
 	// Put references to both files into the transcript, as notes do.
-	note, _ := json.Marshal(map[string]any{"role": "user", "content": "see " + filepath.Join(s.Dir, "out/0001-0.log") + " and " + filepath.Join(s.Dir, "edits/0001.json")})
+	note, _ := json.Marshal(map[string]any{"role": "user", "content": "see " + filepath.Join(s.Dir, "out/0001-0.log") + " and " + filepath.Join(s.Dir, "edits/0001.json") + " and " + filepath.Join(s.Dir, "jobs/1.log")})
 	s.messages = append(s.messages, note)
+	thinking := `{"type":"thinking","thinking":"full output is in ` + filepath.Join(s.Dir, "out/0001-0.log") + `","signature":"sig"}`
+	s.messages = append(s.messages,
+		json.RawMessage(`{"role":"assistant","content":[`+thinking+`]}`),
+		json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"in `+filepath.Join(s.Dir, "out/0001-0.log")+`"}]}`))
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -607,9 +611,10 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), orig) {
-		t.Fatalf("fork transcript still names the original: %s", raw)
+	if !strings.Contains(string(raw), thinking[:20]) || strings.Count(string(raw), orig) != 1 || !strings.Contains(string(raw), `"thinking":"full output is in `+orig) {
+		t.Fatalf("only the thinking block should still name the original: %s", raw)
 	}
+	raw = []byte(strings.Replace(string(raw), orig, "ORIG", 1))
 	re := regexp.MustCompile(regexp.QuoteMeta(fork.Dir) + `/[\w./-]+`)
 	paths := re.FindAllString(string(raw), -1)
 	n := 0
@@ -622,7 +627,7 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 			t.Errorf("referenced file missing: %v", err)
 		}
 	}
-	if n < 2 {
+	if n < 4 {
 		t.Errorf("found %d referenced paths in %s", n, raw)
 	}
 }

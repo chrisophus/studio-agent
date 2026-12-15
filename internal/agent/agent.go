@@ -342,7 +342,7 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	// The transcript names files in the original's out/ and edits/. Copy
 	// them and point the transcript at the copies, so the fork outlives the
 	// original. This rewrites earlier messages once (one cache miss).
-	for _, sub := range []string{"out", "edits"} {
+	for _, sub := range []string{"out", "edits", "jobs"} {
 		if err := copyTree(filepath.Join(dir, sub), filepath.Join(s.Dir, sub)); err != nil {
 			return nil, err
 		}
@@ -350,9 +350,54 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	from, to := jsonEscaped(dir), jsonEscaped(s.Dir)
 	s.messages = make([]json.RawMessage, len(src.messages))
 	for i, m := range src.messages {
-		s.messages[i] = bytes.ReplaceAll(m, []byte(from), []byte(to))
+		s.messages[i] = rewritePaths(m, from, to)
 	}
 	return s, s.save()
+}
+
+// rewritePaths replaces from with to in a message, except in the model's
+// reasoning (thinking, redacted thinking, OpenAI reasoning items), which is
+// signed or encrypted and must reach the API byte for byte.
+func rewritePaths(m json.RawMessage, from, to string) json.RawMessage {
+	sub := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte(from), []byte(to)) }
+	isReasoning := func(typ json.RawMessage) bool {
+		switch string(typ) {
+		case `"thinking"`, `"redacted_thinking"`, `"reasoning"`:
+			return true
+		}
+		return false
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(m, &msg) != nil || isReasoning(msg["type"]) {
+		return m
+	}
+	for k, v := range msg {
+		switch {
+		case strings.HasPrefix(k, "reasoning"):
+		case k == "content":
+			var blocks []json.RawMessage
+			if json.Unmarshal(v, &blocks) != nil {
+				msg[k] = sub(v)
+				continue
+			}
+			for i, b := range blocks {
+				var bt struct {
+					Type json.RawMessage `json:"type"`
+				}
+				if json.Unmarshal(b, &bt) != nil || !isReasoning(bt.Type) {
+					blocks[i] = sub(b)
+				}
+			}
+			msg[k], _ = json.Marshal(blocks)
+		default:
+			msg[k] = sub(v)
+		}
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return m
+	}
+	return out
 }
 
 func jsonEscaped(path string) string {

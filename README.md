@@ -386,9 +386,9 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
 (see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and, while a prompt runs,
 `helpers.sock`. A fork starts with copies of the original's ledger, event
-log, `out/` and `edits/`, and its transcript names those copies instead of the
+log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
 original's files, so the original can be deleted (the rewrite costs the fork one
-prompt-cache miss).
+prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
 
 ### Using the agent outside a sandbox
 
