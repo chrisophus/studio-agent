@@ -49,7 +49,7 @@ var (
 	toolSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	failSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	statusSt = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("238")).Padding(0, 1)
+	statusSt = lipgloss.NewStyle().Reverse(true).Bold(true).Padding(0, 1)
 	inputSty = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
 	boxSty   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
 )
