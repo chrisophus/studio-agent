@@ -329,3 +329,44 @@ func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
 	r.waitFor("carrying on") // the turn went on without waiting for the command
 	r.waitFor("ready")
 }
+
+func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 20"}}, fakellm.Step{Text: "carrying on"})
+	r.waitFor("ready")
+	r.type_("run it\r")
+	r.waitFor("started")
+	r.type_("\x02") // ctrl+b
+	r.waitFor("carrying on")
+	r.waitFor("ready")
+
+	r.type_("/quit\r")
+	r.waitFor("1 background job(s) still running")
+	r.type_("n")
+	select {
+	case <-r.result:
+		t.Fatal("quit although the user said to stay")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// The screen text accumulates, so the first box still counts as "on
+	// screen": give the program a moment to ask again.
+	r.type_("/quit\r")
+	time.Sleep(500 * time.Millisecond)
+	r.type_("y")
+	select {
+	case <-r.result:
+	case <-time.After(10 * time.Second):
+		t.Fatal("did not quit after y")
+	}
+}
+
+func TestQuitWithNoJobsQuitsAtOnce(t *testing.T) {
+	r := newRig(t)
+	r.waitFor("ready")
+	r.type_("/quit\r")
+	select {
+	case <-r.result:
+	case <-time.After(10 * time.Second):
+		t.Fatal("did not quit")
+	}
+}

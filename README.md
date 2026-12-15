@@ -1091,6 +1091,11 @@ started with `studio-agent job start`: it is not killed when the turn ends or
 its timeout passes, the model gets the output so far and the job's id, and is
 told when it exits. With no free job slot the command stays in the foreground.
 
+Quitting (`/quit`, `ctrl+c` or `ctrl+d` when idle) stops the session's jobs, so
+the TUI first asks the agent which are running (`_studio-agent/jobs`, answered
+with `{"jobs": ["job 1: make test", ...]}`) and, if any are, shows them in a box:
+`y` quits and stops them, `n` or `esc` stays.
+
 It is not installed by `install.sh`. Each release has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its

@@ -504,9 +504,15 @@ func (s *server) SetSessionConfigOption(context.Context, acp.SetSessionConfigOpt
 // number of commands asked.
 const BackgroundMethod = "_studio-agent/background"
 
+// JobsMethod is the extension method a client sends to learn which jobs the
+// session has running (the terminal client asks before it quits, since
+// closing the session stops them). Params {"sessionId": ...}; the reply is
+// {"jobs": ["job 1: make test", ...]}.
+const JobsMethod = "_studio-agent/jobs"
+
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod {
+	if method != BackgroundMethod && method != JobsMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -520,6 +526,13 @@ func (s *server) HandleExtensionMethod(_ context.Context, method string, params 
 	s.mu.Unlock()
 	if sess == nil {
 		return nil, invalid("no open session %s", p.SessionId)
+	}
+	if method == JobsMethod {
+		jobs := sess.RunningJobs()
+		if jobs == nil {
+			jobs = []string{}
+		}
+		return map[string][]string{"jobs": jobs}, nil
 	}
 	return map[string]int{"count": sess.BackgroundCommands()}, nil
 }

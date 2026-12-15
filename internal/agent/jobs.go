@@ -451,6 +451,22 @@ func tailInto(j *job, path string, exited <-chan struct{}) {
 	}
 }
 
+// RunningJobs describes the jobs still running, one line each: what the TUI
+// tells the user before it quits, since closing the session stops them.
+func (s *Session) RunningJobs() []string {
+	js := s.jobSet()
+	js.mu.Lock()
+	jobs := slices.Clone(js.jobs)
+	js.mu.Unlock()
+	var out []string
+	for _, j := range jobs {
+		if j.running() {
+			out = append(out, j.label()+": "+oneLine(j.command, 60))
+		}
+	}
+	return out
+}
+
 // teeWriter writes a job's output to its log and to its watcher.
 type teeWriter struct {
 	mu sync.Mutex
