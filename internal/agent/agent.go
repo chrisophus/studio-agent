@@ -194,6 +194,10 @@ type Session struct {
 	// editCopy is where the conversation before the last edit was saved,
 	// relative to the session directory ("" when it could not be).
 	editCopy string
+	// ctxInfo is what Context answers, published by publishContext under
+	// ctxMu so that it can be read while a prompt runs.
+	ctxMu   sync.Mutex
+	ctxInfo ContextInfo
 	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
 	// failed attempt is not repeated before the next reply.
 	compactTried int
@@ -484,6 +488,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 		return nil, fmt.Errorf("transcript.json: %w", err)
 	}
 	s.written = raw
+	s.publishContext()
 	return s, nil
 }
 
@@ -619,6 +624,7 @@ func (s *Session) save() error {
 		return err
 	}
 	s.written = buf.Bytes()
+	s.publishContext()
 	meta, err := json.MarshalIndent(s.Meta, "", "  ")
 	if err != nil {
 		return err
@@ -1207,6 +1213,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		s.publishContext()
 
 		if len(reply.Calls) == 0 {
 			if reply.Stop == llm.StopMaxTokens {

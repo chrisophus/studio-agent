@@ -341,8 +341,31 @@ type ContextInfo struct {
 	Parts       map[string]ContextPart `json:"parts"`
 }
 
-// Context says what the conversation holds, without a model call.
+// Context says what the conversation holds, without a model call. It is
+// answered while a prompt runs: it returns what the loop last published
+// (publishContext), never reading the conversation itself.
 func (s *Session) Context() ContextInfo {
+	s.ctxMu.Lock()
+	defer s.ctxMu.Unlock()
+	info := s.ctxInfo
+	info.Parts = make(map[string]ContextPart, len(s.ctxInfo.Parts))
+	for k, v := range s.ctxInfo.Parts {
+		info.Parts[k] = v
+	}
+	return info
+}
+
+// publishContext computes the context's contents from the conversation and
+// keeps them for Context. The session's own goroutine calls it whenever the
+// conversation or Meta.Context changes.
+func (s *Session) publishContext() {
+	info := s.computeContext()
+	s.ctxMu.Lock()
+	s.ctxInfo = info
+	s.ctxMu.Unlock()
+}
+
+func (s *Session) computeContext() ContextInfo {
 	info := ContextInfo{Used: s.Meta.Context, Messages: len(s.messages), Compactions: s.Meta.Compactions,
 		Parts: map[string]ContextPart{}}
 	var bytes = map[string]int{"system": len(s.Meta.System), "user": 0, "assistant": 0, "toolOutput": 0, "reasoning": 0}
