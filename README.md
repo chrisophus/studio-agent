@@ -1093,7 +1093,7 @@ its timeout passes, the model gets the output so far and the job's id, and is
 told when it exits. With no free job slot the command stays in the foreground.
 
 While background jobs run, a dim line under the input box names them
-(`jobs: job 1: sleep 120 · job 2: make test`); it is gone when none run. The
+(`job 1: sleep 120`, or `jobs: 1: sleep 120 · 2: make test` for several); it is gone when none run. The
 TUI asks the agent every 2 seconds (`_studio-agent/jobs`, below).
 
 Quitting (`/quit`, `ctrl+c` or `ctrl+d` when idle) stops the session's jobs, so
