@@ -222,9 +222,6 @@ func processesWith(t *testing.T, substr string) []string {
 // A browser whose leader exits at once while a child ignores SIGTERM and keeps
 // the profile open: Close must not return until the child is gone too.
 func TestCloseWaitsForBrowserChildren(t *testing.T) {
-	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
-		t.Skip("no /proc")
-	}
 	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
 	fakeChromium(t, "4243", `sh -c 'trap "" TERM; while :; do sleep 1; done' child "--user-data-dir=$dir" &
 trap 'exit 0' TERM

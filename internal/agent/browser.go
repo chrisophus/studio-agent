@@ -274,7 +274,12 @@ func stopBrowser(b *sessionBrowser) {
 	case <-b.done:
 	case <-time.After(5 * time.Second):
 	}
-	// Whatever is left of the group, leader or not, is killed now.
+	// Whatever is left of the group, leader or not, is killed now. With
+	// --sandbox the browser's own processes are in the box's PID namespace
+	// (--unshare-pid, and --new-session gives them a session of their own,
+	// outside this group); the kernel kills them all when the box's init
+	// exits, which is before the leader (bwrap) does, so waiting for the
+	// leader covers them.
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	<-b.done
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
