@@ -803,8 +803,14 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 func (s *server) Cancel(_ context.Context, n acp.CancelNotification) error {
 	s.mu.Lock()
 	cancel := s.cancels[n.SessionId]
+	info := s.subOf[n.SessionId]
 	s.mu.Unlock()
 	if cancel != nil {
+		if info != nil {
+			info.mu.Lock()
+			info.stopped = true
+			info.mu.Unlock()
+		}
 		cancel()
 	}
 	return nil

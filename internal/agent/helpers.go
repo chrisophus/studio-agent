@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -187,7 +188,7 @@ type SubHost interface {
 	// SubStart is called with the sub-agent before its first turn. It returns
 	// the context the turn runs in (ending when the sub-agent is cancelled),
 	// the turn's events, and a function called with how the turn ended.
-	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(stop string, err error))
+	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(stop string, err error) (byDriver bool))
 }
 
 // SetSubHost makes the session tell h of the sub-agents it starts.
@@ -231,7 +232,8 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	// command counts as declined, so `studio-agent sub` is no way round it.
 	s.refuseUnasked = true
 	ev := Events{}
-	var done func(string, error)
+	var done func(string, error) bool
+	byDriver := false
 	if parent != nil {
 		task := req.Text
 		if len(task) > subTaskChars {
@@ -248,10 +250,14 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		if err != nil {
 			stop = "error"
 		}
-		parent.event("sub_end", map[string]any{"session": s.Meta.ID, "stop": stop, "turns": s.Meta.Turn, "cost": s.Cost()})
 		if done != nil {
-			done(res.Stop, err)
+			byDriver = done(res.Stop, err)
 		}
+		end := map[string]any{"session": s.Meta.ID, "stop": stop, "turns": s.Meta.Turn, "cost": s.Cost()}
+		if byDriver {
+			end["by"] = "driver"
+		}
+		parent.event("sub_end", end)
 	}
 	// The parent pays for the sub-agent whether or not it finished.
 	// Record the tier that ran, which for auto is the one the decision model picked.
@@ -270,6 +276,9 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	out := HelperResult{
 		Stdout: strings.TrimSpace(res.Text) + "\n",
 		Stderr: fmt.Sprintf("[sub-agent: %s, %d turns, $%.2f, session %s]\n", res.Stop, s.Meta.Turn, s.Cost(), s.Dir),
+	}
+	if byDriver && res.Stop == "cancelled" {
+		return out, errors.New("the sub-agent was stopped by the user before it finished; do not start it again unless asked")
 	}
 	if res.Stop != llm.StopEnd {
 		return out, fmt.Errorf("the sub-agent did not finish: %s %s", res.Stop, res.Detail)

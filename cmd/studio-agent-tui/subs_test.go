@@ -245,7 +245,7 @@ func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
 		t.Errorf("second enter was not a steer: %+v", f.prompts)
 	}
 	m.Update(cmd()) // the turn returns
-	if sb.state != "done" || ends() != 2 {
+	if sb.state != "done" || ends() != 1 {
 		t.Errorf("after the turn: %q, %d end lines", sb.state, ends())
 	}
 	f.subs = strings.ReplaceAll(f.subs, `"state":"done","turns":4`, `"state":"running","turns":4`)
@@ -255,7 +255,11 @@ func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
 	}
 	f.subs = strings.ReplaceAll(f.subs, `"state":"running","turns":4`, `"state":"done","turns":5`)
 	m.Update(m.fetchSubs()())
-	if ends() != 2 {
+	if ends() != 1 {
 		t.Errorf("end line repeated: %d", ends())
+	}
+	m.agentsOpen = true
+	if v := m.agentsListView(); !strings.Contains(v, "agent 1 · done · 5 turns") {
+		t.Errorf("/agents after the follow-up: %q", v)
 	}
 }

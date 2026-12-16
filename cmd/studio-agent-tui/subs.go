@@ -41,6 +41,8 @@ type sub struct {
 	tr    transcript
 	// announced is set once the start line is in main's transcript.
 	announced bool
+	// ended is set once the end line of the parent's turn is in main's transcript.
+	ended bool
 	// pending is the prompts (not steers) the TUI sent that have not returned.
 	// While it is above zero the sub-agent is running, whatever a poll says.
 	pending int
@@ -172,7 +174,8 @@ func (m *model) applySubs(list []subJSON) {
 		}
 		wasRunning := s.state == "running"
 		s.state = j.State
-		if wasRunning && j.State != "running" {
+		if wasRunning && j.State != "running" && !s.ended {
+			s.ended = true
 			m.endLine(s)
 		}
 	}
@@ -207,7 +210,6 @@ func (m *model) turnEnded(msg subTurnDoneMsg) {
 			s.state = "done"
 		}
 		s.settling = true
-		m.endLine(s)
 	}
 	if m.viewing == s {
 		m.refresh()
