@@ -149,6 +149,7 @@ type (
 	}
 	clearMsg struct {
 		old, sid acp.SessionId
+		closed   bool // the old session was closed, which stops its jobs
 		opts     []acp.SessionConfigOption
 		err      error
 	}
@@ -225,6 +226,16 @@ func (m *model) setDone(msg setDoneMsg) {
 		}
 	}
 	m.note(text)
+}
+
+// isSessionCommand says whether the line starts one of the commands below.
+func isSessionCommand(text string) bool {
+	name, _, _ := strings.Cut(text, " ")
+	switch name {
+	case "/model", "/effort", "/context", "/compact", "/clear":
+		return true
+	}
+	return false
 }
 
 // sessionCommand runs /model, /effort, /context, /compact and /clear. It
@@ -343,7 +354,14 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			}
 			set("model", model)
 			set("effort", effort)
-			return clearMsg{old: old, sid: resp.SessionId, opts: opts, err: err}
+			// The old session's jobs run until it is closed. An agent
+			// without session/close is left as it is.
+			closed := false
+			if err == nil {
+				_, cerr := m.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: old})
+				closed = cerr == nil
+			}
+			return clearMsg{old: old, sid: resp.SessionId, opts: opts, err: err, closed: closed}
 		}
 	}
 	return false, nil
@@ -379,12 +397,17 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 			m.note("could not start a new session: " + errText(msg.err))
 			break
 		}
+		stopped := msg.closed && len(m.running) > 0
 		m.sid = msg.sid
 		m.tr = transcript{}
 		m.subState = subState{subsOn: m.subsOn}
 		m.running = nil
 		m.sess.apply(msg.opts)
-		m.note(fmt.Sprintf("new session %s; the old one is kept (continue it with -resume %s)", msg.sid, msg.old))
+		note := fmt.Sprintf("new session %s; the old one is kept (continue it with -resume %s)", msg.sid, msg.old)
+		if stopped {
+			note += "; its background jobs were stopped"
+		}
+		m.note(note)
 	default:
 		return false
 	}

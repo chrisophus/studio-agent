@@ -34,6 +34,7 @@ type conn interface {
 	ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
+	CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error)
 	SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error)
 	CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error)
 }
@@ -250,8 +251,8 @@ func (m *model) connect() tea.Cmd {
 					}
 				}
 			}
-			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, ctxOK: ctxOK, compactOK: compactOK}
+			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -771,6 +772,16 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	if text == "/main" || text == "/agents" || strings.HasPrefix(text, "/agents ") {
 		m.input.Reset()
 		m.agentsCommand(strings.TrimSpace(strings.TrimPrefix(text, "/agents")), text == "/main")
+		return m, nil
+	}
+	if m.viewing != nil && isSessionCommand(text) {
+		m.input.Reset()
+		m.note("this applies to the main session; /main switches back")
+		return m, nil
+	}
+	if m.sess.working != "" && m.viewing == nil && !m.connecting && m.sid != "" {
+		// The message stays in the input box to send when the work is done.
+		m.note("wait for " + m.sess.working + " to finish")
 		return m, nil
 	}
 	if strings.HasPrefix(text, "/") && !m.connecting && m.sid != "" && m.viewing == nil {

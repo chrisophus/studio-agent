@@ -23,6 +23,7 @@ type cfgAgent struct {
 	model  string
 	effort string
 	trim   string // _meta.trim of the set response
+	closed []acp.SessionId
 }
 
 func (f *cfgAgent) options() []acp.SessionConfigOption {
@@ -242,5 +243,82 @@ func TestNoOptionsNoMethods(t *testing.T) {
 	}
 	if len(f.sets) != 0 || len(f.calls) != 0 || len(f.prompts) != 0 {
 		t.Errorf("sent: %+v %v %v", f.sets, f.calls, f.prompts)
+	}
+}
+
+func (f *cfgAgent) LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	return acp.LoadSessionResponse{ConfigOptions: f.options()}, nil
+}
+func (f *cfgAgent) CloseSession(_ context.Context, r acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	f.cmu.Lock()
+	defer f.cmu.Unlock()
+	f.closed = append(f.closed, r.SessionId)
+	return acp.CloseSessionResponse{}, nil
+}
+
+func TestResumedSessionHasOptions(t *testing.T) {
+	f := &cfgAgent{offer: true, model: "cheap", effort: "high"}
+	m := newModel(f, options{cwd: "/work", resume: "old"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(m.connect()())
+	if s := m.statusLine(); !strings.Contains(s, "haiku-5-5 high") {
+		t.Errorf("status: %q", s)
+	}
+	runLine(m, "/model strong")
+	if len(f.sets) != 1 {
+		t.Errorf("sets: %+v", f.sets)
+	}
+}
+
+func TestWorkingRefusesMessagesAndCommands(t *testing.T) {
+	m, f := cfgRig(t, true)
+	m.sess.working = "compacting"
+	for _, c := range []string{"hello", "/model cheap", "/effort high", "/compact", "/clear"} {
+		n := len(m.tr.entries)
+		m.input.SetValue(c)
+		_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter})
+		if cmd != nil {
+			t.Errorf("%s: sent something", c)
+		}
+		if m.input.Value() != c {
+			t.Errorf("%s: input was cleared", c)
+		}
+		if len(m.tr.entries) != n+1 || !strings.Contains(m.tr.entries[n].text, "wait for compacting to finish") {
+			t.Errorf("%s: no note", c)
+		}
+	}
+	if len(f.sets) != 0 || len(f.news) != 1 || len(f.prompts) != 0 {
+		t.Error("something was sent")
+	}
+}
+
+func TestSessionCommandsInSubView(t *testing.T) {
+	m, f := cfgRig(t, true)
+	m.subsOn = true
+	m.applySubs([]subJSON{{SessionId: "s1", Task: "t", State: "running"}})
+	m.switchTo(m.subs[0])
+	for _, c := range []string{"/model cheap", "/effort high", "/context", "/compact", "/clear"} {
+		cmd := typeLine(m, c)
+		if cmd != nil {
+			t.Errorf("%s: sent something", c)
+		}
+		if got := text(m, &m.subs[0].tr); !strings.Contains(got, "this applies to the main session; /main switches back") {
+			t.Errorf("%s: no note:\n%s", c, got)
+		}
+	}
+	if len(f.sets) != 0 || len(f.calls) != 0 || len(f.prompts) != 0 || len(f.news) != 1 {
+		t.Error("something was sent")
+	}
+}
+
+func TestClearClosesTheOldSession(t *testing.T) {
+	m, f := cfgRig(t, true)
+	m.running = []string{"job 1: sleep 100"}
+	runLine(m, "/clear")
+	if len(f.closed) != 1 || f.closed[0] != "main" {
+		t.Errorf("closed: %v", f.closed)
+	}
+	if got := text(m, &m.tr); !strings.Contains(got, "its background jobs were stopped") {
+		t.Errorf("note: %s", got)
 	}
 }
