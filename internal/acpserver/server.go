@@ -85,7 +85,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -209,7 +209,7 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 		<-returned
 		s.sendCommands(context.Background(), id, sess)
 	}()
-	return acp.NewSessionResponse{SessionId: id, Meta: meta(resp)}, nil
+	return acp.NewSessionResponse{SessionId: id, ConfigOptions: s.configOptions(sess), Meta: meta(resp)}, nil
 }
 
 // sendCommands tells the client which slash commands the session has: one per
@@ -369,7 +369,7 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	s.mu.Lock()
 	s.prompted[p.SessionId] = true
 	s.mu.Unlock()
-	return acp.LoadSessionResponse{}, nil
+	return acp.LoadSessionResponse{ConfigOptions: s.configOptions(sess)}, nil
 }
 
 // replay is the updates that show a stored conversation again: user and
@@ -433,8 +433,11 @@ func exitCode(output string) (int, bool) {
 
 // ResumeSession reopens a session without replaying it.
 func (s *server) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
-	_, err := s.get(p.SessionId)
-	return acp.ResumeSessionResponse{}, err
+	sess, err := s.get(p.SessionId)
+	if err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
+	return acp.ResumeSessionResponse{ConfigOptions: s.configOptions(sess)}, nil
 }
 
 // UnstableForkSession copies a session. The studio forks before each turn so
@@ -572,8 +575,108 @@ func (s *server) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp
 	return acp.SetSessionModeResponse{}, nil
 }
 
-func (s *server) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	return acp.SetSessionConfigOptionResponse{}, invalid("this agent has no config options")
+// Ids of the session config options.
+const (
+	optionModel  = "model"
+	optionEffort = "effort"
+)
+
+// configOptions are the options a driver may set, with the session's values:
+// the model, one value per configured tier, and the effort.
+func (s *server) configOptions(sess *agent.Session) []acp.SessionConfigOption {
+	tiers := s.cfg.TierNames()
+	order := map[string]int{config.Strong: 0, config.Medium: 1, config.Cheap: 2}
+	sort.SliceStable(tiers, func(i, j int) bool {
+		a, aok := order[tiers[i]]
+		b, bok := order[tiers[j]]
+		if aok != bok {
+			return aok
+		}
+		return aok && a < b
+	})
+	var models acp.SessionConfigSelectOptionsUngrouped
+	for _, t := range tiers {
+		models = append(models, acp.SessionConfigSelectOption{Value: acp.SessionConfigValueId(t), Name: t + ": " + s.cfg.Tiers[t].Model})
+	}
+	// An auto session that has not picked its tier yet shows the medium one.
+	cur := sess.Tier()
+	if _, ok := s.cfg.Tiers[cur]; !ok && len(tiers) > 0 {
+		cur = tiers[0]
+		if _, ok := s.cfg.Tiers[config.Medium]; ok {
+			cur = config.Medium
+		}
+	}
+	var efforts acp.SessionConfigSelectOptionsUngrouped
+	for _, e := range append([]string{agent.EffortDefault}, agent.Efforts...) {
+		name := e
+		if e == agent.EffortDefault {
+			name = "default (the tier's own)"
+		}
+		efforts = append(efforts, acp.SessionConfigSelectOption{Value: acp.SessionConfigValueId(e), Name: name})
+	}
+	category := acp.SessionConfigOptionCategory("model")
+	thought := acp.SessionConfigOptionCategory("thought_level")
+	model := acp.NewSessionConfigOptionSelect(acp.SessionConfigValueId(cur), acp.SessionConfigSelectOptions{Ungrouped: &models})
+	model.Select.Id, model.Select.Name, model.Select.Category = optionModel, "Model", &category
+	effort := acp.NewSessionConfigOptionSelect(acp.SessionConfigValueId(sess.Effort()), acp.SessionConfigSelectOptions{Ungrouped: &efforts})
+	effort.Select.Id, effort.Select.Name, effort.Select.Category = optionEffort, "Effort", &thought
+	return []acp.SessionConfigOption{model, effort}
+}
+
+// sendConfigOptions tells the client the session's current option values.
+func (s *server) sendConfigOptions(ctx context.Context, id acp.SessionId, sess *agent.Session) {
+	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id,
+		Update: acp.SessionUpdate{ConfigOptionUpdate: &acp.SessionConfigOptionUpdate{
+			SessionUpdate: "config_option_update", ConfigOptions: s.configOptions(sess)}}})
+}
+
+// SetSessionConfigOption sets the session's model or effort between prompts.
+func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	if p.ValueId == nil {
+		return acp.SetSessionConfigOptionResponse{}, invalid("the config options of this agent take a value id")
+	}
+	r := p.ValueId
+	if r.ConfigId != optionModel && r.ConfigId != optionEffort {
+		return acp.SetSessionConfigOptionResponse{}, invalid("no config option %q (have %s, %s)", r.ConfigId, optionModel, optionEffort)
+	}
+	sess, err := s.get(r.SessionId)
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, err
+	}
+	s.mu.Lock()
+	if s.busy[r.SessionId] {
+		s.mu.Unlock()
+		return acp.SetSessionConfigOptionResponse{}, invalid("the session is working; change it when the turn ends")
+	}
+	s.busy[r.SessionId] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, r.SessionId)
+		s.mu.Unlock()
+	}()
+	value := string(r.Value)
+	if r.ConfigId == optionModel {
+		if _, ok := s.cfg.Tiers[value]; !ok {
+			return acp.SetSessionConfigOptionResponse{}, invalid("no model %q for the model option", value)
+		}
+		err = sess.SetTier(value)
+	} else {
+		err = sess.SetEffort(value)
+	}
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, invalid("%v", err)
+	}
+	s.sendConfigOptions(ctx, r.SessionId, sess)
+	if r.ConfigId == optionModel {
+		s.sendUsage(ctx, r.SessionId, sess)
+	}
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: s.configOptions(sess)}, nil
+}
+
+// sendUsage sends a usage update for the session's current model.
+func (s *server) sendUsage(ctx context.Context, id acp.SessionId, sess *agent.Session) {
+	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: usageUpdate(sess.Usage())})
 }
 
 // BackgroundMethod is the extension method a client sends (ctrl-b in the
@@ -592,13 +695,56 @@ const JobsMethod = "_studio-agent/jobs"
 // started in this process. Params {"sessionId": <parent>}.
 const SubsMethod = "_studio-agent/subs"
 
+// ContextMethod is the extension method a client sends to learn what the
+// session's context holds. Params {"sessionId": ...}; the reply is
+// agent.ContextInfo, with no model call.
+const ContextMethod = "_studio-agent/context"
+
+// CompactMethod is the extension method a client sends to compact the
+// session's conversation now. Params {"sessionId": ..., "note": ...} (note
+// optional); the reply is {"before", "after", "by", "costUSD"} and, when there
+// was nothing before the kept turns, "skipped". It is refused while a prompt
+// runs on the session. A usage update follows with the new size.
+const CompactMethod = "_studio-agent/compact"
+
+func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
+	s.mu.Lock()
+	if s.busy[id] {
+		s.mu.Unlock()
+		return nil, invalid("session %s is working on a prompt; compact it between prompts", id)
+	}
+	s.busy[id] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, id)
+		s.mu.Unlock()
+	}()
+	r := sess.Compact(ctx, note)
+	if r.Err != nil {
+		if r.Cost > 0 {
+			return nil, fmt.Errorf("compaction failed (the attempt cost $%.4f): %w", r.Cost, r.Err)
+		}
+		return nil, fmt.Errorf("compaction failed: %w", r.Err)
+	}
+	out := map[string]any{"before": r.Before, "after": r.After}
+	if r.Skipped != "" {
+		out["skipped"] = r.Skipped
+		return out, nil
+	}
+	out["by"], out["costUSD"] = r.By, r.Cost
+	s.sendUsage(context.WithoutCancel(ctx), id, sess)
+	return out, nil
+}
+
 // HandleExtensionMethod serves the agent's own extension methods.
-func (s *server) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != SubsMethod {
+func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
 		SessionId acp.SessionId `json:"sessionId"`
+		Note      string        `json:"note"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, invalid("bad params: %v", err)
@@ -609,8 +755,13 @@ func (s *server) HandleExtensionMethod(_ context.Context, method string, params 
 	if sess == nil {
 		return nil, invalid("no open session %s", p.SessionId)
 	}
-	if method == SubsMethod {
+	switch method {
+	case SubsMethod:
 		return map[string][]subJSON{"subs": s.listSubs(p.SessionId)}, nil
+	case ContextMethod:
+		return sess.Context(), nil
+	case CompactMethod:
+		return s.compactSession(ctx, p.SessionId, sess, p.Note)
 	}
 	if method == JobsMethod {
 		jobs := sess.RunningJobs()
@@ -883,7 +1034,12 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 			return s.askPermission(ctx, id, r)
 		},
 		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
-		Tier:   func(c agent.TierChoice) { send(acp.UpdateAgentThoughtText(c.String() + "\n")) },
+		Tier: func(c agent.TierChoice) {
+			send(acp.UpdateAgentThoughtText(c.String() + "\n"))
+			if askable {
+				s.sendConfigOptions(ctx, id, sess)
+			}
+		},
 	}
 	if !askable {
 		ev.Confirm = nil

@@ -116,6 +116,7 @@ type Event struct {
 	SummaryBy    string `json:"summary_by,omitempty"`
 	BytesSaved   int    `json:"bytes_saved,omitempty"`
 	Fallback     bool   `json:"fallback,omitempty"`
+	ByDriver     bool   `json:"by_driver,omitempty"`
 	// TurnsKept is how many of the latest turns a compaction left as they were.
 	TurnsKept int `json:"turns_kept,omitempty"`
 	// Answers are a checks event's.
@@ -252,6 +253,9 @@ func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 		}
 		if outcome == "adopted" {
 			p := s.client.Model().PriceOf()
+			if reply != nil {
+				p = p.For(reply.Usage)
+			}
 			f["price_cache_write"], f["price_cache_read"] = p.CacheWrite, p.CacheRead
 		}
 	}
@@ -264,6 +268,7 @@ func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 // the smaller context has paid that back. It is "" when the edit removed
 // nothing that can be measured.
 func editPayoff(e editStat, reply *llm.Reply, p llm.Price) string {
+	p = p.For(reply.Usage)
 	removed := e.contextBefore + e.resultsTokens - reply.Context()
 	if removed <= 0 {
 		return ""

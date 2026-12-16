@@ -335,3 +335,21 @@ func TestClosingASubAgentByItsOwnIdForgetsIt(t *testing.T) {
 		t.Errorf("a closed sub-agent is still listed: %+v", got)
 	}
 }
+
+func TestContextMethodWorksOnASubAgent(t *testing.T) {
+	conn, _, _, sess, _ := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent sub "look"`}},
+		fakellm.Step{Text: "sub reply"},
+		fakellm.Step{Text: "parent done"},
+	)
+	prompt(t, conn, sess.SessionId, "go")
+	sub := listSubs(t, conn, sess.SessionId)[0].SessionId
+	raw, err := conn.CallExtension(context.Background(), ContextMethod, map[string]any{"sessionId": sub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]any
+	if err := json.Unmarshal(raw, &info); err != nil || len(info) == 0 {
+		t.Errorf("context of a sub-agent: %s (%v)", raw, err)
+	}
+}

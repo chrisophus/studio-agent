@@ -129,3 +129,72 @@ func TestTitleDoesNotSplitACharacter(t *testing.T) {
 		t.Errorf("title: %q", got)
 	}
 }
+
+func TestContextAndCompactMethods(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"}, fakellm.Step{Text: "two"})
+	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
+	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	for range 2 {
+		if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := conn.CallExtension(context.Background(), ContextMethod, map[string]any{"sessionId": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"used"`, `"limit"`, `"window"`, `"warnAt"`, `"compactAt"`, `"messages"`, `"compactions"`, `"parts"`, `"toolOutput"`} {
+		if !strings.Contains(string(raw), k) {
+			t.Errorf("context answer lacks %s: %s", k, raw)
+		}
+	}
+	raw, err = conn.CallExtension(context.Background(), CompactMethod, map[string]any{"sessionId": id})
+	if err != nil || !strings.Contains(string(raw), `"skipped":"nothing to compact"`) {
+		t.Errorf("compact on two turns: %s, %v", raw, err)
+	}
+}
+
+func TestCompactRefusedWhileBusy(t *testing.T) {
+	conn, id, done := startBusy(t)
+	_, err := conn.CallExtension(context.Background(), CompactMethod, map[string]any{"sessionId": id})
+	if err == nil || !strings.Contains(err.Error(), "working on a prompt") {
+		t.Errorf("compact of a busy session: %v", err)
+	}
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
+
+func TestContextAnswersWhilePromptRuns(t *testing.T) {
+	var steps []fakellm.Step
+	for range 6 {
+		steps = append(steps, fakellm.Step{Commands: []string{"sleep 0.1"}, Usage: &fakellm.Usage{In: 100}})
+	}
+	steps = append(steps, fakellm.Step{Text: "done"})
+	f := fakellm.New(t, steps...)
+	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
+	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+		done <- err
+	}()
+	for n := 0; ; n++ {
+		raw, err := conn.CallExtension(context.Background(), ContextMethod, map[string]any{"sessionId": id})
+		if err != nil || !strings.Contains(string(raw), `"parts"`) {
+			t.Fatalf("context during a prompt: %s, %v", raw, err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n < 3 {
+				t.Errorf("only %d context calls while the prompt ran", n)
+			}
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}

@@ -77,9 +77,12 @@ type SessionUsage struct {
 
 // Meta is what a session remembers besides the conversation.
 type Meta struct {
-	ID      string    `json:"id"`
-	Cwd     string    `json:"cwd"`
-	Tier    string    `json:"tier"`
+	ID   string `json:"id"`
+	Cwd  string `json:"cwd"`
+	Tier string `json:"tier"`
+	// Effort is the effort a driver set for the session, in place of the
+	// tier's; empty for the tier's own.
+	Effort  string    `json:"effort,omitempty"`
 	System  string    `json:"system"`
 	Created time.Time `json:"created"`
 	Turn    int       `json:"turn"`
@@ -87,6 +90,8 @@ type Meta struct {
 	Cost    float64   `json:"cost"`
 	// Context is the conversation's size in tokens after the last reply.
 	Context int64 `json:"context"`
+	// Compactions is how many times the conversation has been compacted.
+	Compactions int `json:"compactions,omitempty"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
 	// Setup is kept by a session started with tier "auto": until the first
@@ -94,6 +99,9 @@ type Meta struct {
 	Setup *Setup `json:"setup,omitempty"`
 	// TierChoice is how an "auto" session picked its starting tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
+	// TierPinned is set when a driver chose the tier (SetTier): the session
+	// then no longer moves to another tier by itself.
+	TierPinned bool `json:"tier_pinned,omitempty"`
 	// Escalated is why an "auto" session moved to the strong tier, when it did.
 	Escalated string `json:"escalated,omitempty"`
 	// Labels say what the session was for (see LabelKeys), so it can be
@@ -195,6 +203,10 @@ type Session struct {
 	// editCopy is where the conversation before the last edit was saved,
 	// relative to the session directory ("" when it could not be).
 	editCopy string
+	// ctxInfo is what Context answers, published by publishContext under
+	// ctxMu so that it can be read while a prompt runs.
+	ctxMu   sync.Mutex
+	ctxInfo ContextInfo
 	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
 	// failed attempt is not repeated before the next reply.
 	compactTried int
@@ -327,8 +339,12 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	if o.Tier == config.Auto {
 		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
-	} else if err := s.setTier(o.Tier, setup); err != nil {
-		return nil, err
+	} else {
+		// Kept so that a driver can move the session to another tier later.
+		s.Meta.Setup = &setup
+		if err := s.setTier(o.Tier, setup); err != nil {
+			return nil, err
+		}
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
@@ -477,7 +493,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 		return nil, err
 	}
 	if s.Meta.Tier != config.Auto {
-		if s.client, err = cfg.Client(s.Meta.Tier); err != nil {
+		if s.client, err = s.newClient(s.Meta.Tier); err != nil {
 			return nil, err
 		}
 	}
@@ -493,6 +509,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 	s.written = raw
 	// A sub-agent has no one to ask, in later turns as in its first.
 	s.refuseUnasked = s.Meta.Parent != ""
+	s.publishContext()
 	return s, nil
 }
 
@@ -615,6 +632,8 @@ func selfName() string {
 
 // save writes the conversation and the session's numbers.
 func (s *Session) save() error {
+	// Published first: the in-memory state has changed even if the write fails.
+	s.publishContext()
 	var buf bytes.Buffer
 	buf.WriteString("[\n")
 	for i, m := range s.messages {
@@ -754,6 +773,16 @@ func LedgerTiers(dir string) map[string]float64 {
 		}
 	}
 	return by
+}
+
+// Usage is what the session has used and spent so far, with the context limit
+// of its current model.
+func (s *Session) Usage() SessionUsage {
+	limit := 0
+	if s.client != nil {
+		limit = s.contextLimit()
+	}
+	return SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(limit), Turns: s.Meta.Turn}
 }
 
 // Cost is everything the session has spent, helpers included.
@@ -1216,6 +1245,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		s.publishContext()
 
 		if len(reply.Calls) == 0 {
 			if reply.Stop == llm.StopMaxTokens {

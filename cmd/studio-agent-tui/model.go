@@ -199,11 +199,25 @@ func (m *model) jobsLine() string {
 	if len(m.running) == 0 || m.perm != nil || m.quitJobs != nil {
 		return ""
 	}
-	label := "jobs: "
-	if len(m.running) == 1 {
-		label = "job: "
+	text := m.running[0]
+	if len(m.running) > 1 {
+		// Each entry reads "job N: command"; the label already says "jobs".
+		parts := make([]string, len(m.running))
+		for i, j := range m.running {
+			parts[i] = strings.TrimPrefix(j, "job ")
+		}
+		text = "jobs: " + strings.Join(parts, " · ")
 	}
-	return dim.MaxWidth(max(m.width, 1)).Render(label + strings.Join(m.running, " · "))
+	return dim.MaxWidth(max(m.width, 1)).Render(text)
+}
+
+// costText prints a cost with four decimals below one cent, so a cheap session
+// does not read $0.00; zero stays $0.00.
+func costText(c float64) string {
+	if c > 0 && c < 0.01 {
+		return fmt.Sprintf("$%.4f", c)
+	}
+	return fmt.Sprintf("$%.2f", c)
 }
 
 func (m *model) connect() tea.Cmd {
@@ -551,13 +565,17 @@ func (m *model) completions() []acp.AvailableCommand {
 	if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, " \t\n") {
 		return nil
 	}
-	var out []acp.AvailableCommand
+	typed := strings.ToLower(v[1:])
+	var first, rest []acp.AvailableCommand
 	for _, c := range m.allCommands() {
-		if strings.HasPrefix(c.Name, v[1:]) {
-			out = append(out, c)
+		name := strings.ToLower(c.Name)
+		if strings.HasPrefix(name, typed) {
+			first = append(first, c)
+		} else if strings.Contains(name, typed) {
+			rest = append(rest, c)
 		}
 	}
-	return out
+	return append(first, rest...)
 }
 
 // choose handles tab, up and down in the completion list.
@@ -581,7 +599,11 @@ func (m *model) choose(key string, cs []acp.AvailableCommand) {
 					prefix = prefix[:len(prefix)-1]
 				}
 			}
-			m.input.SetValue("/" + prefix)
+			// Matches can be anywhere in a name, so the common prefix may not
+			// extend what is typed; then keep the typed text.
+			if len(cs) == 1 || strings.HasPrefix(strings.ToLower(prefix), strings.ToLower(m.input.Value()[1:])) {
+				m.input.SetValue("/" + prefix)
+			}
 		}
 		m.pick = -1
 	}
@@ -729,9 +751,20 @@ func (m *model) permHeight() int {
 func (m *model) permView() string {
 	var b strings.Builder
 	title, _ := m.perm.req.ToolCall.Title.Value()
-	b.WriteString(toolSty.Render(title) + "\n")
-	if content, ok := m.perm.req.ToolCall.Content.Value(); ok {
-		b.WriteString(clipLines(toolText(content), 10) + "\n")
+	content, hasContent := m.perm.req.ToolCall.Content.Value()
+	text := toolText(content)
+	head, command, split := strings.Cut(text, "\n\n")
+	if strings.HasPrefix(title, "Allow: ") && hasContent && split {
+		// The title carries the command for other clients; the content has
+		// it in full, so the box does not repeat it. The reason and directory
+		// are not clipped with the command, so its tail is not hidden by them.
+		b.WriteString(toolSty.Render("Allow this command?") + "\n")
+		b.WriteString(head + "\n\n" + clipLines(command, 10) + "\n")
+	} else {
+		b.WriteString(toolSty.Render(title) + "\n")
+		if hasContent {
+			b.WriteString(clipLines(text, 10) + "\n")
+		}
 	}
 	for i, o := range m.perm.req.Options {
 		b.WriteString(fmt.Sprintf("%d) %s   ", i+1, o.Name))
@@ -814,12 +847,17 @@ func (m *model) helpView(w int) string {
 	}
 	b.WriteString("\n" + lipgloss.NewStyle().Bold(true).Render("Commands") + "\n")
 	cw := 0
-	cmds := m.allCommands()
+	cmds := builtins
 	for _, c := range cmds {
 		cw = max(cw, len(c.Name)+1)
 	}
 	for _, c := range cmds {
 		b.WriteString(lipgloss.NewStyle().Bold(true).Width(cw+2).Render("/"+c.Name) + firstLine(c.Description) + "\n")
+	}
+	if n := len(m.commands); n == 1 {
+		b.WriteString("1 skill: type / to list them, keep typing to filter\n")
+	} else if n > 1 {
+		b.WriteString(fmt.Sprintf("%d skills: type / to list them, keep typing to filter\n", n))
 	}
 	b.WriteString("\nA message sent while the agent works steers it.")
 	return boxSty.Width(max(w-4, 20)).Render(b.String())
@@ -867,7 +905,7 @@ func (m *model) statusLine() string {
 		parts = append(parts, m.sessionCwd)
 	}
 	if u := m.tr.usage; u.known {
-		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), fmt.Sprintf("$%.2f", u.cost))
+		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), costText(u.cost))
 	}
 	return statusSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
 }
