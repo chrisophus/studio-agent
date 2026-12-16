@@ -163,6 +163,13 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	info := &subInfo{id: id, parent: acp.SessionId(parent.Meta.ID), parentDir: parent.Dir, task: task, tier: tier, started: time.Now(), state: "running"}
 	pctx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
+	if s.sessions[info.parent] == nil {
+		// The parent was closed or deleted while this sub-agent started:
+		// dropSubs may have run already, so register nothing and stop the turn.
+		s.mu.Unlock()
+		cancel()
+		return pctx, agent.Events{}, func(string, error) {}
+	}
 	s.sessions[id] = sub
 	s.subOf[id] = info
 	s.subs[info.parent] = append(s.subs[info.parent], info)
