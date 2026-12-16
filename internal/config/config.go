@@ -346,9 +346,9 @@ func Load() (*Config, error) {
 		}
 	}
 	base := os.Getenv("ANTHROPIC_BASE_URL")
-	keyEnv, auth := "ANTHROPIC_API_KEY", ""
-	if os.Getenv("ANTHROPIC_API_KEY") == "" && os.Getenv("ANTHROPIC_AUTH_TOKEN") != "" {
-		keyEnv, auth = "ANTHROPIC_AUTH_TOKEN", "bearer"
+	keyEnv, auth := AnthropicKeyEnv, ""
+	if os.Getenv(AnthropicKeyEnv) == "" && os.Getenv(AnthropicTokenEnv) != "" {
+		keyEnv, auth = AnthropicTokenEnv, "bearer"
 	}
 	defaults := map[string]llm.Model{
 		Strong: {Model: "claude-opus-5-5", Effort: "high"},
@@ -476,6 +476,14 @@ func (c *Config) Client(tier string) (llm.Client, error) {
 	return llm.New(m)
 }
 
+// The variables the default tiers read their key from: the API key, or
+// failing that a token sent as a bearer token. A decision model whose key_env
+// is the API key falls back to the token in the same way.
+const (
+	AnthropicKeyEnv   = "ANTHROPIC_API_KEY"
+	AnthropicTokenEnv = "ANTHROPIC_AUTH_TOKEN"
+)
+
 // KeyEnvs names every environment variable that holds a model key: each
 // tier's and the decision model's. The commands the model runs get none of
 // them.
@@ -493,6 +501,9 @@ func (c *Config) KeyEnvs() []string {
 	}
 	if c.Decision != nil {
 		add(c.Decision.KeyEnv)
+		if c.Decision.KeyEnv == AnthropicKeyEnv {
+			add(AnthropicTokenEnv) // the decision model may use it instead
+		}
 	}
 	return names
 }
