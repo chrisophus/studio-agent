@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -16,6 +17,16 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	acp "github.com/coder/acp-go-sdk"
 )
+
+// errText is what to show for an error from a request to the agent: only the
+// message of a JSON-RPC error (not its code or data), anything else as is.
+func errText(err error) string {
+	var re *acp.RequestError
+	if errors.As(err, &re) {
+		return re.Message
+	}
+	return err.Error()
+}
 
 // conn is the part of the ACP connection the program uses.
 type conn interface {
@@ -292,8 +303,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectedMsg:
 		m.connecting = false
 		if msg.err != nil {
-			m.connErr = msg.err.Error()
-			m.tr.add(entry{kind: kindError, text: "could not start a session: " + msg.err.Error()})
+			m.connErr = errText(msg.err)
+			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
 		} else {
 			m.sid = msg.sid
 			m.sessionCwd = msg.cwd
@@ -362,7 +373,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tr.settle()
 		switch {
 		case msg.err != nil:
-			m.tr.add(entry{kind: kindError, text: msg.err.Error()})
+			m.tr.add(entry{kind: kindError, text: errText(msg.err)})
 		case msg.resp.StopReason == acp.StopReasonCancelled:
 			m.tr.add(entry{kind: kindNote, text: "stopped"})
 		case msg.resp.StopReason == acp.StopReasonMaxTokens:
