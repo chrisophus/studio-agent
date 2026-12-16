@@ -249,3 +249,52 @@ func TestSubAgentInvisibleWithoutCapability(t *testing.T) {
 		t.Errorf("subs: %+v", got)
 	}
 }
+
+func TestClosingTheParentStopsAContinuedSubAgentTurn(t *testing.T) {
+	conn, _, _, sess, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent sub "quick"`}},
+		fakellm.Step{Text: "sub reply"},
+		fakellm.Step{Text: "parent done"},
+		fakellm.Step{Commands: []string{"touch continued; while [ ! -f never ]; do sleep 0.05; done"}},
+	)
+	parent := sess.SessionId
+	prompt(t, conn, parent, "go")
+	sub := acp.SessionId(listSubs(t, conn, parent)[0].SessionId)
+	type result struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		resp, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: sub, Prompt: []acp.ContentBlock{acp.TextBlock("again")}})
+		got <- result{resp, err}
+	}()
+	waitFor(t, "the continued turn's command", func() bool { _, err := os.Stat(filepath.Join(cwd, "continued")); return err == nil })
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: parent}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if r.err != nil || r.resp.StopReason != acp.StopReasonCancelled {
+			t.Fatalf("continued prompt: %+v, %v", r.resp, r.err)
+		}
+	default:
+		t.Fatal("CloseSession returned while the sub-agent's turn still ran")
+	}
+	// Nothing writes to the sub-agent's directory any more.
+	dir := filepath.Join(agent.Home(), "sessions", string(sub))
+	snapshot := func() string {
+		var b strings.Builder
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			fi, _ := e.Info()
+			b.WriteString(e.Name() + " " + fi.ModTime().String() + "\n")
+		}
+		return b.String()
+	}
+	before := snapshot()
+	time.Sleep(300 * time.Millisecond)
+	if after := snapshot(); after != before {
+		t.Errorf("the sub-agent's directory changed after the close:\n%s\n--\n%s", before, after)
+	}
+}

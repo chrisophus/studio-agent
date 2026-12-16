@@ -96,23 +96,37 @@ func (s *server) attach(sess *agent.Session) {
 	}
 }
 
-// dropSubs forgets the sub-agents of a session that was closed or deleted.
-func (s *server) dropSubs(parent acp.SessionId) {
+// dropSubs stops and forgets the sub-agents of a session that was closed or
+// deleted. A turn continued in a sub-agent may still be running: like
+// CloseSession does for the parent, each one is cancelled and waited for
+// (idle) before it is removed and closed. s.mu is not held while waiting.
+func (s *server) dropSubs(ctx context.Context, parent acp.SessionId) {
 	s.mu.Lock()
 	infos := s.subs[parent]
 	delete(s.subs, parent)
-	var open []*agent.Session
+	s.mu.Unlock()
 	for _, i := range infos {
-		if sess := s.sessions[i.id]; sess != nil {
-			open = append(open, sess)
-		}
+		release, err := s.idle(ctx, i.id)
+		s.mu.Lock()
+		sess := s.sessions[i.id]
 		delete(s.sessions, i.id)
 		delete(s.subOf, i.id)
 		delete(s.prompted, i.id)
-	}
-	s.mu.Unlock()
-	for _, sess := range open {
-		sess.Close()
+		s.mu.Unlock()
+		if err != nil {
+			// The request ended first; leave the turn cancelled and drop the session.
+			s.mu.Lock()
+			cancel := s.cancels[i.id]
+			s.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			continue
+		}
+		if sess != nil {
+			sess.Close()
+		}
+		release()
 	}
 }
 

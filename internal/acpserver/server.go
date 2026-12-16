@@ -538,7 +538,7 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 	if sess != nil {
 		sess.Close()
 	}
-	s.dropSubs(p.SessionId)
+	s.dropSubs(ctx, p.SessionId)
 	return acp.CloseSessionResponse{}, nil
 }
 
@@ -559,7 +559,7 @@ func (s *server) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) 
 	if sess != nil {
 		sess.Close()
 	}
-	s.dropSubs(p.SessionId)
+	s.dropSubs(ctx, p.SessionId)
 	return acp.DeleteSessionResponse{}, os.RemoveAll(dir)
 }
 
