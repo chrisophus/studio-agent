@@ -97,6 +97,9 @@ type Meta struct {
 	Setup *Setup `json:"setup,omitempty"`
 	// TierChoice is how an "auto" session picked its starting tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
+	// TierPinned is set when a driver chose the tier (SetTier): the session
+	// then no longer moves to another tier by itself.
+	TierPinned bool `json:"tier_pinned,omitempty"`
 	// Escalated is why an "auto" session moved to the strong tier, when it did.
 	Escalated string `json:"escalated,omitempty"`
 	// Labels say what the session was for (see LabelKeys), so it can be

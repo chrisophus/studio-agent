@@ -148,7 +148,7 @@ func (s *Session) escalation(failures map[string]int, promptTurns int) string {
 	// Only a session that picked its tier itself moves, and only up. One saved
 	// by older code has no Setup (it was cleared once the tier was chosen), so
 	// the strong prompt could not be rebuilt faithfully: it stays where it is.
-	if s.Meta.TierChoice == nil || s.Meta.Setup == nil || s.Meta.Tier == config.Strong || s.cfg.Decision == nil {
+	if s.Meta.TierPinned || s.Meta.TierChoice == nil || s.Meta.Setup == nil || s.Meta.Tier == config.Strong || s.cfg.Decision == nil {
 		return ""
 	}
 	// The transcript is in the wire format of the tier that wrote it, so it

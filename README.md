@@ -337,7 +337,9 @@ options, and `session/set_config_option` changes them between prompts: `model`
 offered) and `effort` (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
 Setting `model` moves the session to that tier, keeping the conversation and
 dropping earlier reasoning blocks (they belong to the other model); the tier
-event has reason `driver`. Setting `effort` overrides the tier's for the
+event has reason `driver`. The choice sticks: an `auto` session the driver has
+moved no longer escalates to the strong tier by itself (`tier_pinned` in
+`meta.json`). Setting `effort` overrides the tier's for the
 session, on every tier it later moves to, until set back to `default` (the
 tier's own, or none). Both are saved in `meta.json` and kept by a loaded or
 resumed session; an effort change is logged as an `effort` event. The reply

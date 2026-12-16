@@ -74,8 +74,13 @@ func (s *Session) SetTier(tier string) error {
 	if _, ok := s.cfg.Tiers[tier]; !ok {
 		return fmt.Errorf("no tier %q (have %s)", tier, strings.Join(s.cfg.TierNames(), ", "))
 	}
+	// What the driver picked stays: the session does not escalate by itself.
 	if tier == s.Meta.Tier {
-		return nil
+		if s.Meta.TierPinned {
+			return nil
+		}
+		s.Meta.TierPinned = true
+		return s.save()
 	}
 	if s.Meta.Setup == nil {
 		return fmt.Errorf("this session was saved without the setup its prompt is built from, so its model cannot change")
@@ -87,6 +92,7 @@ func (s *Session) SetTier(tier string) error {
 	if err := s.setTier(tier, *s.Meta.Setup); err != nil {
 		return err
 	}
+	s.Meta.TierPinned = true
 	if s.client != nil {
 		s.messages = s.client.StripThinking(s.messages, 0)
 	}
