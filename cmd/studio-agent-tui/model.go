@@ -199,11 +199,25 @@ func (m *model) jobsLine() string {
 	if len(m.running) == 0 || m.perm != nil || m.quitJobs != nil {
 		return ""
 	}
-	label := "jobs: "
-	if len(m.running) == 1 {
-		label = "job: "
+	text := m.running[0]
+	if len(m.running) > 1 {
+		// Each entry reads "job N: command"; the label already says "jobs".
+		parts := make([]string, len(m.running))
+		for i, j := range m.running {
+			parts[i] = strings.TrimPrefix(j, "job ")
+		}
+		text = "jobs: " + strings.Join(parts, " · ")
 	}
-	return dim.MaxWidth(max(m.width, 1)).Render(label + strings.Join(m.running, " · "))
+	return dim.MaxWidth(max(m.width, 1)).Render(text)
+}
+
+// costText prints a cost with four decimals below one cent, so a cheap session
+// does not read $0.00; zero stays $0.00.
+func costText(c float64) string {
+	if c > 0 && c < 0.01 {
+		return fmt.Sprintf("$%.4f", c)
+	}
+	return fmt.Sprintf("$%.2f", c)
 }
 
 func (m *model) connect() tea.Cmd {
@@ -737,9 +751,20 @@ func (m *model) permHeight() int {
 func (m *model) permView() string {
 	var b strings.Builder
 	title, _ := m.perm.req.ToolCall.Title.Value()
-	b.WriteString(toolSty.Render(title) + "\n")
-	if content, ok := m.perm.req.ToolCall.Content.Value(); ok {
-		b.WriteString(clipLines(toolText(content), 10) + "\n")
+	content, hasContent := m.perm.req.ToolCall.Content.Value()
+	text := toolText(content)
+	head, command, split := strings.Cut(text, "\n\n")
+	if strings.HasPrefix(title, "Allow: ") && hasContent && split {
+		// The title carries the command for other clients; the content has
+		// it in full, so the box does not repeat it. The reason and directory
+		// are not clipped with the command, so its tail is not hidden by them.
+		b.WriteString(toolSty.Render("Allow this command?") + "\n")
+		b.WriteString(head + "\n\n" + clipLines(command, 10) + "\n")
+	} else {
+		b.WriteString(toolSty.Render(title) + "\n")
+		if hasContent {
+			b.WriteString(clipLines(text, 10) + "\n")
+		}
 	}
 	for i, o := range m.perm.req.Options {
 		b.WriteString(fmt.Sprintf("%d) %s   ", i+1, o.Name))
@@ -880,7 +905,7 @@ func (m *model) statusLine() string {
 		parts = append(parts, m.sessionCwd)
 	}
 	if u := m.tr.usage; u.known {
-		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), fmt.Sprintf("$%.2f", u.cost))
+		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), costText(u.cost))
 	}
 	return statusSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
 }

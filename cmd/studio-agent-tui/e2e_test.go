@@ -511,5 +511,5 @@ func TestJobsLineShowsABackgroundedCommand(t *testing.T) {
 	r.waitFor("started")
 	r.type_("\x02") // ctrl+b
 	r.waitFor("carrying on")
-	r.waitFor("job: job 1: echo started; sleep 20")
+	r.waitFor("job 1: echo started; sleep 20")
 }
