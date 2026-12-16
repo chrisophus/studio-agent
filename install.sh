@@ -8,6 +8,9 @@
 #   INSTALL_DIR           where the binary goes; $HOME/.local/bin by default
 #   STUDIO_AGENT_BASE_URL where release files are downloaded from, instead of the
 #                         GitHub release (tests; needs STUDIO_AGENT_VERSION)
+#   STUDIO_AGENT_RELEASES_URL
+#                         where the latest-release lookup goes, instead of
+#                         https://github.com/<repo>/releases (tests)
 #   STUDIO_AGENT_OS, STUDIO_AGENT_ARCH
 #                         override the detected platform (tests)
 set -eu
@@ -46,9 +49,23 @@ esac
 tag=${STUDIO_AGENT_VERSION:-}
 if [ -z "$tag" ]; then
   [ -z "${STUDIO_AGENT_BASE_URL:-}" ] || die "STUDIO_AGENT_BASE_URL needs STUDIO_AGENT_VERSION"
-  tag=$(fetch "https://api.github.com/repos/$repo/releases/latest" - |
-    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-  [ -n "$tag" ] || die "could not find the latest release of $repo (GitHub may be rate-limiting you; set STUDIO_AGENT_VERSION, for example v1.0.0, to skip the lookup)"
+  # github.com/<repo>/releases/latest redirects to .../releases/tag/<tag>; unlike
+  # the API, that is not rate-limited per address.
+  url=${STUDIO_AGENT_RELEASES_URL:-https://github.com/$repo/releases}/latest
+  final=
+  if command -v curl >/dev/null 2>&1; then
+    final=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$url" 2>/dev/null) || final=
+  elif command -v wget >/dev/null 2>&1; then
+    final=$(wget --max-redirect=0 --server-response -O /dev/null "$url" 2>&1 |
+      sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | tr -d '\r' | head -n 1) || final=
+  else
+    die "needs curl or wget"
+  fi
+  case $final in
+    */releases/tag/*) tag=${final##*/releases/tag/} ;;
+    *) tag= ;;
+  esac
+  [ -n "$tag" ] || die "could not find the latest release of $repo (set STUDIO_AGENT_VERSION to a release from https://github.com/$repo/releases)"
 fi
 case $tag in v*) ;; *) tag=v$tag ;; esac
 version=${tag#v}
