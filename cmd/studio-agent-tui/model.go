@@ -47,9 +47,10 @@ type options struct {
 
 type (
 	connectedMsg struct {
-		sid acp.SessionId
-		cwd string // a resumed session's own directory
-		err error
+		sid  acp.SessionId
+		cwd  string // a resumed session's own directory
+		subs bool   // the agent lists sub-agents
+		err  error
 	}
 	// backgroundMsg is the answer to ctrl-b: how many commands moved.
 	// jobsMsg is the answer to the question of what quitting would stop.
@@ -116,11 +117,12 @@ type model struct {
 	commands []acp.AvailableCommand
 	// pick is the chosen entry of the completion list, or -1.
 	pick int
+	subState
 }
 
 func newModel(c conn, o options) *model {
 	ta := textarea.New()
-	ta.Placeholder = "Message (enter sends, alt+enter adds a line)"
+	ta.Placeholder = mainPlaceholder
 	ta.Prompt = "› "
 	ta.ShowLineNumbers = false
 	ta.SetHeight(3)
@@ -223,12 +225,15 @@ func costText(c float64) string {
 func (m *model) connect() tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
-		if _, err := m.conn.Initialize(ctx, acp.InitializeRequest{
-			ProtocolVersion: acp.ProtocolVersionNumber,
-			ClientInfo:      &acp.Implementation{Name: "studio-agent-tui", Version: "dev"},
-		}); err != nil {
+		ir, err := m.conn.Initialize(ctx, acp.InitializeRequest{
+			ProtocolVersion:    acp.ProtocolVersionNumber,
+			ClientInfo:         &acp.Implementation{Name: "studio-agent-tui", Version: "dev"},
+			ClientCapabilities: acp.ClientCapabilities{Meta: acp.Meta{"subSessions": json.RawMessage("true")}},
+		})
+		if err != nil {
 			return connectedMsg{err: fmt.Errorf("initialize: %s", errText(err))}
 		}
+		subs := agentListsSubs(ir)
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
 			// The session keeps the directory it started in; ask which.
@@ -241,7 +246,7 @@ func (m *model) connect() tea.Cmd {
 				}
 			}
 			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err}
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -252,19 +257,22 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs}
 	}
 }
 
-func (m *model) promptCmd(text string, steer bool) tea.Cmd {
+func (m *model) promptCmd(sid acp.SessionId, text string, steer bool) tea.Cmd {
 	return func() tea.Msg {
-		req := acp.PromptRequest{SessionId: m.sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
+		req := acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
 		if steer {
 			req.Meta = acp.Meta{"steer": json.RawMessage("true")}
 		}
 		resp, err := m.conn.Prompt(context.Background(), req)
 		if steer {
 			return nil // the running turn took it; that turn's end is what matters
+		}
+		if sid != m.sid {
+			return subTurnDoneMsg{sid, resp.StopReason, err}
 		}
 		return turnDoneMsg{resp, err}
 	}
@@ -279,6 +287,10 @@ func (m *model) layout() {
 	if m.jobsLine() != "" {
 		inputH++
 	}
+	if m.agentsLine() != "" {
+		inputH++
+	}
+	inputH += m.agentsListHeight()
 	if m.perm != nil {
 		inputH = m.permHeight()
 	} else if m.quitJobs != nil {
@@ -291,7 +303,7 @@ func (m *model) layout() {
 
 // note adds a note and scrolls to the bottom so it is seen.
 func (m *model) note(text string) {
-	m.tr.add(entry{kind: kindNote, text: text})
+	m.cur().add(entry{kind: kindNote, text: text})
 	m.refresh()
 	m.vp.GotoBottom()
 }
@@ -319,6 +331,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
 		} else {
 			m.sid = msg.sid
+			m.subsOn = msg.subs
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
@@ -328,6 +341,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case updateMsg:
+		if sb := m.subFor(msg.sid); sb != nil {
+			sb.tr.apply(msg.u)
+			if m.viewing == sb {
+				m.refresh()
+			}
+			return m, nil
+		}
 		if c := msg.u.AvailableCommandsUpdate; c != nil {
 			m.commands = c.AvailableCommands
 			m.layout()
@@ -344,6 +364,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case permMsg:
 		m.perm = &msg
+		if m.subByID(msg.req.SessionId) == nil {
+			m.switchTo(nil) // the question is for main: show it
+		}
 		m.layout()
 		return m, nil
 
@@ -351,7 +374,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.sid == "" || m.conn == nil {
 			return m, jobsTick()
 		}
-		return m, tea.Batch(m.fetchJobs(), jobsTick())
+		return m, tea.Batch(m.fetchJobs(), m.fetchSubs(), jobsTick())
+
+	case subsMsg:
+		m.applySubs(msg.list)
+		return m, nil
+
+	case subTurnDoneMsg:
+		m.turnEnded(msg)
+		return m, nil
 
 	case runningJobsMsg:
 		if !slices.Equal(m.running, msg.jobs) {
@@ -393,6 +424,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.resp.StopReason == acp.StopReasonRefusal:
 			m.tr.add(entry{kind: kindNote, text: "the model refused"})
 		}
+		if m.viewing != nil {
+			m.mainReady = true
+		}
 		m.layout()
 		if m.quitting {
 			return m, tea.Quit
@@ -430,8 +464,15 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.quitJobs != nil {
 		return m.quitKey(k)
 	}
+	if m.agentsOpen {
+		return m.agentsKey(k)
+	}
 	switch k.String() {
 	case "ctrl+c":
+		if m.viewing != nil && m.viewing.state == "running" {
+			m.cancelSub()
+			return m, nil
+		}
 		if m.busy && !m.cancelling {
 			m.cancel()
 			return m, nil
@@ -442,6 +483,10 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.tryQuit()
 		}
 	case "esc":
+		if m.viewing != nil {
+			m.cancelSub()
+			return m, nil
+		}
 		m.cancel()
 		return m, nil
 	case "ctrl+o":
@@ -451,6 +496,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+b":
 		// While the agent works, ctrl-b moves its foreground commands to the
 		// background, as in Claude Code; idle, it pages up like pgup.
+		if m.viewing != nil {
+			return m, nil // main's commands only
+		}
 		if m.busy && m.sid != "" {
 			return m, m.backgroundCmd()
 		}
@@ -549,6 +597,7 @@ func (m *model) backgroundCmd() tea.Cmd {
 // builtins are the TUI's own slash commands.
 var builtins = []acp.AvailableCommand{
 	{Name: "help", Description: "show the keys and commands"},
+	{Name: "agents", Description: "list the sub-agents and switch to one (/agents <n>, /agents main)"},
 	{Name: "quit", Description: "leave"},
 	{Name: "exit", Description: "leave"},
 }
@@ -683,9 +732,14 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		return m.tryQuit()
 	case "/help":
 		m.input.Reset()
-		m.tr.add(entry{kind: kindHelp})
+		m.cur().add(entry{kind: kindHelp})
 		m.refresh()
 		m.vp.GotoBottom()
+		return m, nil
+	}
+	if text == "/main" || text == "/agents" || strings.HasPrefix(text, "/agents ") {
+		m.input.Reset()
+		m.agentsCommand(strings.TrimSpace(strings.TrimPrefix(text, "/agents")), text == "/main")
 		return m, nil
 	}
 	if m.connecting {
@@ -697,6 +751,22 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.Reset()
+	if sb := m.viewing; sb != nil {
+		steer := sb.state == "running"
+		label := text
+		if steer {
+			label += "  (steer)"
+		}
+		sb.tr.add(entry{kind: kindUser, text: label})
+		sb.state = "running"
+		if !steer {
+			sb.pending++
+		}
+		m.vp.GotoBottom()
+		m.refresh()
+		m.layout()
+		return m, m.promptCmd(sb.id, text, steer)
+	}
 	steer := m.busy
 	label := text
 	if steer {
@@ -706,7 +776,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	m.busy = true
 	m.vp.GotoBottom()
 	m.refresh()
-	return m, m.promptCmd(text, steer)
+	return m, m.promptCmd(m.sid, text, steer)
 }
 
 // permKey answers the agent's question: the number of an option, or the
@@ -786,7 +856,7 @@ func (m *model) render() string {
 	w := max(m.width, 20)
 	wrap := lipgloss.NewStyle().Width(w)
 	var parts []string
-	for _, e := range m.tr.entries {
+	for _, e := range m.cur().entries {
 		switch e.kind {
 		case kindUser:
 			parts = append(parts, renderUser(e.text, w))
@@ -826,7 +896,7 @@ func renderUser(text string, w int) string {
 var helpKeys = [][2]string{
 	{"enter", "send the message"},
 	{"alt+enter", "new line"},
-	{"esc", "stop the turn"},
+	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
 	{"ctrl+o", "all / last lines of command output"},
 	{"pgup/pgdn", "scroll"},
@@ -887,24 +957,38 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style) string {
 
 func (m *model) statusLine() string {
 	var parts []string
-	switch {
-	case m.connecting:
-		parts = append(parts, "starting…")
-	case m.sid == "":
-		parts = append(parts, "no session")
-	case m.cancelling:
-		parts = append(parts, "stopping…")
-	case m.perm != nil:
-		parts = append(parts, "waiting for you")
-	case m.busy:
-		parts = append(parts, "working (esc stops · ctrl+b backgrounds commands)")
-	default:
-		parts = append(parts, "ready")
+	if sb := m.viewing; sb != nil {
+		st := "ready"
+		switch {
+		case sb.state == "running":
+			st = "working (esc stops)"
+		case sb.state != "" && sb.state != "done":
+			st = sb.state
+		}
+		parts = append(parts, fmt.Sprintf("agent %d · %s", sb.n, st))
+		if m.mainReady {
+			parts = append(parts, "main is ready")
+		}
+	} else {
+		switch {
+		case m.connecting:
+			parts = append(parts, "starting…")
+		case m.sid == "":
+			parts = append(parts, "no session")
+		case m.cancelling:
+			parts = append(parts, "stopping…")
+		case m.perm != nil:
+			parts = append(parts, "waiting for you")
+		case m.busy:
+			parts = append(parts, "working (esc stops · ctrl+b backgrounds commands)")
+		default:
+			parts = append(parts, "ready")
+		}
 	}
 	if m.sessionCwd != "" {
 		parts = append(parts, m.sessionCwd)
 	}
-	if u := m.tr.usage; u.known {
+	if u := m.cur().usage; u.known {
 		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), costText(u.cost))
 	}
 	return statusSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
@@ -923,7 +1007,10 @@ func (m *model) View() string {
 	if line := m.jobsLine(); line != "" {
 		bottom += "\n" + line
 	}
-	return m.vp.View() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom
+	if line := m.agentsLine(); line != "" {
+		bottom += "\n" + line
+	}
+	return m.vp.View() + "\n" + m.statusLine() + "\n" + m.completionView() + m.agentsListView() + bottom
 }
 
 // agentDied says the conversation ended because the agent process did.
