@@ -264,14 +264,28 @@ func waitDevToolsPort(ctx context.Context, path string, died <-chan struct{}) (i
 	}
 }
 
-// stopBrowser ends the browser and everything it started, and waits for it.
+// stopBrowser ends the browser and everything it started, and waits until
+// none of them is left. The leader (the sandbox, or Chromium itself) can exit
+// before its children do, and they may still be writing the profile.
 func stopBrowser(b *sessionBrowser) {
-	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGTERM)
+	pgid := b.cmd.Process.Pid
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	select {
 	case <-b.done:
 	case <-time.After(5 * time.Second):
-		_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
-		<-b.done
+	}
+	// Whatever is left of the group, leader or not, is killed now. With
+	// --sandbox the browser's own processes are in the box's PID namespace
+	// (--unshare-pid, and --new-session gives them a session of their own,
+	// outside this group); the kernel kills them all when the box's init
+	// exits, which is before the leader (bwrap) does, so waiting for the
+	// leader covers them.
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	<-b.done
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if err := syscall.Kill(-pgid, 0); err == syscall.ESRCH {
+			return
+		}
 	}
 }
 
