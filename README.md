@@ -331,6 +331,21 @@ studio-agent acp --sandbox                    # run the model's commands inside 
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+`session/new`, `session/load` and `session/resume` answer with two session config
+options, and `session/set_config_option` changes them between prompts: `model`
+(one value per configured tier, named `<tier>: <model id>`; `auto` is not
+offered) and `effort` (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
+Setting `model` moves the session to that tier, keeping the conversation and
+dropping earlier reasoning blocks (they belong to the other model); the tier
+event has reason `driver`. Setting `effort` overrides the tier's for the
+session, on every tier it later moves to, until set back to `default` (the
+tier's own, or none). Both are saved in `meta.json` and kept by a loaded or
+resumed session; an effort change is logged as an `effort` event. The reply
+holds all options with their values, and a `config_option_update` follows it
+(and follows a tier move the agent makes itself, as `auto` does); a model
+change also sends a new `usage_update`. An unknown option or value is refused
+as invalid params, and so is any change while a prompt runs. `ask`, `search`
+and `sub` keep their own tiers.
 `session/load` of a session working on a prompt is refused and changes nothing;
 `session/close` and `session/delete` on one cancel the prompt, wait for it to
 end, then close or delete. `session/list` reads only each session's `meta.json`

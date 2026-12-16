@@ -192,7 +192,7 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 		<-returned
 		s.sendCommands(context.Background(), id, sess)
 	}()
-	return acp.NewSessionResponse{SessionId: id, Meta: meta(resp)}, nil
+	return acp.NewSessionResponse{SessionId: id, ConfigOptions: s.configOptions(sess), Meta: meta(resp)}, nil
 }
 
 // sendCommands tells the client which slash commands the session has: one per
@@ -349,7 +349,7 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	s.mu.Lock()
 	s.prompted[p.SessionId] = true
 	s.mu.Unlock()
-	return acp.LoadSessionResponse{}, nil
+	return acp.LoadSessionResponse{ConfigOptions: s.configOptions(sess)}, nil
 }
 
 // replay is the updates that show a stored conversation again: user and
@@ -413,8 +413,11 @@ func exitCode(output string) (int, bool) {
 
 // ResumeSession reopens a session without replaying it.
 func (s *server) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
-	_, err := s.get(p.SessionId)
-	return acp.ResumeSessionResponse{}, err
+	sess, err := s.get(p.SessionId)
+	if err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
+	return acp.ResumeSessionResponse{ConfigOptions: s.configOptions(sess)}, nil
 }
 
 // UnstableForkSession copies a session. The studio forks before each turn so
@@ -544,8 +547,108 @@ func (s *server) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp
 	return acp.SetSessionModeResponse{}, nil
 }
 
-func (s *server) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	return acp.SetSessionConfigOptionResponse{}, invalid("this agent has no config options")
+// Ids of the session config options.
+const (
+	optionModel  = "model"
+	optionEffort = "effort"
+)
+
+// configOptions are the options a driver may set, with the session's values:
+// the model, one value per configured tier, and the effort.
+func (s *server) configOptions(sess *agent.Session) []acp.SessionConfigOption {
+	tiers := s.cfg.TierNames()
+	order := map[string]int{config.Strong: 0, config.Medium: 1, config.Cheap: 2}
+	sort.SliceStable(tiers, func(i, j int) bool {
+		a, aok := order[tiers[i]]
+		b, bok := order[tiers[j]]
+		if aok != bok {
+			return aok
+		}
+		return aok && a < b
+	})
+	var models acp.SessionConfigSelectOptionsUngrouped
+	for _, t := range tiers {
+		models = append(models, acp.SessionConfigSelectOption{Value: acp.SessionConfigValueId(t), Name: t + ": " + s.cfg.Tiers[t].Model})
+	}
+	// An auto session that has not picked its tier yet shows the medium one.
+	cur := sess.Tier()
+	if _, ok := s.cfg.Tiers[cur]; !ok && len(tiers) > 0 {
+		cur = tiers[0]
+		if _, ok := s.cfg.Tiers[config.Medium]; ok {
+			cur = config.Medium
+		}
+	}
+	var efforts acp.SessionConfigSelectOptionsUngrouped
+	for _, e := range append([]string{agent.EffortDefault}, agent.Efforts...) {
+		name := e
+		if e == agent.EffortDefault {
+			name = "default (the tier's own)"
+		}
+		efforts = append(efforts, acp.SessionConfigSelectOption{Value: acp.SessionConfigValueId(e), Name: name})
+	}
+	category := acp.SessionConfigOptionCategory("model")
+	thought := acp.SessionConfigOptionCategory("thought_level")
+	model := acp.NewSessionConfigOptionSelect(acp.SessionConfigValueId(cur), acp.SessionConfigSelectOptions{Ungrouped: &models})
+	model.Select.Id, model.Select.Name, model.Select.Category = optionModel, "Model", &category
+	effort := acp.NewSessionConfigOptionSelect(acp.SessionConfigValueId(sess.Effort()), acp.SessionConfigSelectOptions{Ungrouped: &efforts})
+	effort.Select.Id, effort.Select.Name, effort.Select.Category = optionEffort, "Effort", &thought
+	return []acp.SessionConfigOption{model, effort}
+}
+
+// sendConfigOptions tells the client the session's current option values.
+func (s *server) sendConfigOptions(ctx context.Context, id acp.SessionId, sess *agent.Session) {
+	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id,
+		Update: acp.SessionUpdate{ConfigOptionUpdate: &acp.SessionConfigOptionUpdate{
+			SessionUpdate: "config_option_update", ConfigOptions: s.configOptions(sess)}}})
+}
+
+// SetSessionConfigOption sets the session's model or effort between prompts.
+func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	if p.ValueId == nil {
+		return acp.SetSessionConfigOptionResponse{}, invalid("the config options of this agent take a value id")
+	}
+	r := p.ValueId
+	if r.ConfigId != optionModel && r.ConfigId != optionEffort {
+		return acp.SetSessionConfigOptionResponse{}, invalid("no config option %q (have %s, %s)", r.ConfigId, optionModel, optionEffort)
+	}
+	sess, err := s.get(r.SessionId)
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, err
+	}
+	s.mu.Lock()
+	if s.busy[r.SessionId] {
+		s.mu.Unlock()
+		return acp.SetSessionConfigOptionResponse{}, invalid("the session is working; change it when the turn ends")
+	}
+	s.busy[r.SessionId] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, r.SessionId)
+		s.mu.Unlock()
+	}()
+	value := string(r.Value)
+	if r.ConfigId == optionModel {
+		if _, ok := s.cfg.Tiers[value]; !ok {
+			return acp.SetSessionConfigOptionResponse{}, invalid("no model %q for the model option", value)
+		}
+		err = sess.SetTier(value)
+	} else {
+		err = sess.SetEffort(value)
+	}
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, invalid("%v", err)
+	}
+	s.sendConfigOptions(ctx, r.SessionId, sess)
+	if r.ConfigId == optionModel {
+		s.sendUsage(ctx, r.SessionId, sess)
+	}
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: s.configOptions(sess)}, nil
+}
+
+// sendUsage sends a usage update for the session's current model.
+func (s *server) sendUsage(ctx context.Context, id acp.SessionId, sess *agent.Session) {
+	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: usageUpdate(sess.Usage())})
 }
 
 // BackgroundMethod is the extension method a client sends (ctrl-b in the
@@ -801,7 +904,10 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			return s.askPermission(ctx, p.SessionId, r)
 		},
 		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
-		Tier:   func(c agent.TierChoice) { send(acp.UpdateAgentThoughtText(c.String() + "\n")) },
+		Tier: func(c agent.TierChoice) {
+			send(acp.UpdateAgentThoughtText(c.String() + "\n"))
+			s.sendConfigOptions(ctx, p.SessionId, sess)
+		},
 	})
 	usage := promptUsage(res.Usage)
 	// costUSD is the session's running total; promptCostUSD is this

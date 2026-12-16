@@ -38,3 +38,35 @@ func TestReasoningSummariesAreAskedForUnlessOff(t *testing.T) {
 		}
 	}
 }
+
+// A driver's move to another tier drops the reasoning blocks, which belong to
+// the model that wrote them, so the next request is valid for the new model.
+func TestSetTierDropsReasoning(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Thinking: "plan", Commands: []string{"echo hi"}}, fakellm.Step{Thinking: "more", Text: "done"})
+	cheap := fakellm.New(t, fakellm.Step{Text: "ok"})
+	cfg := guidedConfig(t, strong, cheap, nil)
+	cfg.Tiers["cheap"] = cfg.Tiers["medium"]
+	delete(cfg.Tiers, "medium")
+	s, err := New(cfg, Options{Cwd: t.TempDir(), Instructions: "HOST RULES"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strong.Messages(1), ""), `"thinking":"plan"`) {
+		t.Fatal("the first model's reasoning is not in the transcript")
+	}
+	if err := s.SetTier("cheap"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "again", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cheap.Messages(0), "\n"); strings.Contains(got, `"thinking"`) || !strings.Contains(got, "echo hi") {
+		t.Errorf("cheap was sent: %s", got)
+	}
+	if !strings.Contains(cheap.System(0), "HOST RULES") {
+		t.Error("the system prompt lost the host's instructions")
+	}
+}

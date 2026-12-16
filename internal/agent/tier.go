@@ -64,7 +64,7 @@ const failuresToEscalate = 3
 // it. It is called when the session starts or, for an auto session, when it
 // picks its first tier and again when it moves to strong.
 func (s *Session) setTier(tier string, setup Setup) error {
-	client, err := s.cfg.Client(tier)
+	client, err := s.newClient(tier)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,6 @@ func (s *Session) chooseTier(ctx context.Context, task string, ev Events) error 
 		if err := s.setTier(tier, setup); err != nil {
 			return err
 		}
-		s.Meta.Setup = nil
 		return nil
 	}
 	choice := TierChoice{Tier: config.Medium, Reason: ReasonStart, Threshold: d.StrongThreshold()}
