@@ -139,6 +139,10 @@ Four roles, all set in `~/.config/studio-agent/config.json` (or
 
 With no config file, the three tiers use `ANTHROPIC_API_KEY` at
 `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`).
+If `ANTHROPIC_API_KEY` is empty and `ANTHROPIC_AUTH_TOKEN` is set, they use the
+token, sent as a bearer token. A decision model whose `key_env` is
+`ANTHROPIC_API_KEY` falls back to the token in the same way (it always sends a
+bearer token), and commands get neither.
 
 Each tier names a wire format, so any tier can go through an LLM proxy:
 `"api": "anthropic"` posts to `{base_url}/v1/messages` (or to `base_url` itself when it already ends in `/messages`, for a relay that serves the endpoint at its own path), and `"api": "openai"`

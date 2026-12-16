@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -377,5 +378,19 @@ func TestLongPriceRefused(t *testing.T) {
 	c := load(t, good)
 	if l := c.Tiers["cheap"].Price.Long; l == nil || l.Over != 100 {
 		t.Errorf("long = %+v", l)
+	}
+}
+
+// A decision model keyed by ANTHROPIC_API_KEY may use ANTHROPIC_AUTH_TOKEN
+// instead, so commands must not get the token either.
+func TestKeyEnvsHideTheTokenFromACommandWhenTheDecisionModelMayUseIt(t *testing.T) {
+	c := &Config{Tiers: map[string]llm.Model{"cheap": {KeyEnv: "OTHER_KEY"}}, Decision: &Decision{KeyEnv: AnthropicKeyEnv}}
+	has := func(n string) bool { return slices.Contains(c.KeyEnvs(), n) }
+	if !has(AnthropicKeyEnv) || !has(AnthropicTokenEnv) || !has("OTHER_KEY") {
+		t.Errorf("KeyEnvs = %v, want the key, the token and the tier's key", c.KeyEnvs())
+	}
+	c.Decision.KeyEnv = "DECISION_KEY"
+	if has(AnthropicTokenEnv) {
+		t.Errorf("KeyEnvs = %v lists the token although nothing may use it", c.KeyEnvs())
 	}
 }

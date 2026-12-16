@@ -49,7 +49,11 @@ func Ask(ctx context.Context, d config.Decision, text string, qs []Question) (ma
 	}
 	key := ""
 	if d.KeyEnv != "" {
-		if key = os.Getenv(d.KeyEnv); key == "" {
+		if key = os.Getenv(d.KeyEnv); key == "" && d.KeyEnv == config.AnthropicKeyEnv {
+			// As the tiers do: someone signed in with a token has no key.
+			key = os.Getenv(config.AnthropicTokenEnv)
+		}
+		if key == "" {
 			return nil, 0, fmt.Errorf("%s is not set (the decision model's key)", d.KeyEnv)
 		}
 	}
