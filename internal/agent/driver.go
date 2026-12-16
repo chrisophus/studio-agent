@@ -49,14 +49,15 @@ func (s *Session) SetEffort(effort string) error {
 	if effort == from {
 		return nil
 	}
+	prev := s.Meta.Effort
+	s.Meta.Effort = effort
 	if effort == EffortDefault {
 		s.Meta.Effort = ""
-	} else {
-		s.Meta.Effort = effort
 	}
 	if s.client != nil {
 		c, err := s.newClient(s.Meta.Tier)
 		if err != nil {
+			s.Meta.Effort = prev
 			return err
 		}
 		s.client = c
