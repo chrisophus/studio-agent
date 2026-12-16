@@ -124,6 +124,9 @@ type Meta struct {
 	Previous string `json:"previous,omitempty"`
 	// Title names the session in a list; when empty, the first user message does.
 	Title string `json:"title,omitempty"`
+	// Parent is the id of the session that started this one as a sub-agent
+	// from inside it, "" for any other session.
+	Parent string `json:"parent,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -209,6 +212,8 @@ type Session struct {
 	compactTried int
 	// handover makes the summarizing instruction ask for a hand-over note.
 	handover bool
+	// subHost, when set, is told of the sub-agents this session starts.
+	subHost SubHost
 }
 
 // Result is how a prompt ended.
@@ -277,6 +282,8 @@ type Options struct {
 	// system prompt says it is there to read from, and commands get it as
 	// PreviousEnv. Its conversation is not carried over.
 	Previous string
+	// Parent is the id of the session starting this one as a sub-agent.
+	Parent string
 }
 
 // New starts a session in cwd.
@@ -321,7 +328,7 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 		// A sub-agent does not use MCP and is never closed: leave its servers unstarted.
 		s.SetMCPServers(o.MCPServers)
 	}
-	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode, Previous: o.Previous}
+	s.Meta = Meta{ID: id, Cwd: cwd, Created: time.Now().UTC(), Labels: o.Labels, Confirm: o.Confirm, Mode: o.Mode, Previous: o.Previous, Parent: o.Parent}
 	setup := Setup{Instructions: o.Instructions, NoHelpers: o.NoHelpers}
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
 	var skillTotal int
@@ -368,6 +375,8 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
+	// A fork of a sub-agent has no one to ask either.
+	s.refuseUnasked = s.Meta.Parent != ""
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -500,6 +509,8 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 		return nil, fmt.Errorf("transcript.json: %w", err)
 	}
 	s.written = raw
+	// A sub-agent has no one to ask, in later turns as in its first.
+	s.refuseUnasked = s.Meta.Parent != ""
 	s.publishContext()
 	return s, nil
 }

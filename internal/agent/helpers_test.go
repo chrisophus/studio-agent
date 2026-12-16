@@ -118,3 +118,23 @@ func TestSearchIsListedOnlyWhenATierCanRun(t *testing.T) {
 		t.Errorf("with:\n%s\nwithout:\n%s", with, without)
 	}
 }
+
+func TestForkOfASubAgentRefusesUnasked(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t)
+	cfg := &config.Config{Main: "strong", Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	s, err := New(cfg, Options{Cwd: t.TempDir(), Parent: "some-parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := Fork(cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fork.refuseUnasked {
+		t.Error("a fork of a sub-agent would ask the driver about a flagged command")
+	}
+}
