@@ -551,13 +551,17 @@ func (m *model) completions() []acp.AvailableCommand {
 	if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, " \t\n") {
 		return nil
 	}
-	var out []acp.AvailableCommand
+	typed := strings.ToLower(v[1:])
+	var first, rest []acp.AvailableCommand
 	for _, c := range m.allCommands() {
-		if strings.HasPrefix(c.Name, v[1:]) {
-			out = append(out, c)
+		name := strings.ToLower(c.Name)
+		if strings.HasPrefix(name, typed) {
+			first = append(first, c)
+		} else if strings.Contains(name, typed) {
+			rest = append(rest, c)
 		}
 	}
-	return out
+	return append(first, rest...)
 }
 
 // choose handles tab, up and down in the completion list.
@@ -581,7 +585,11 @@ func (m *model) choose(key string, cs []acp.AvailableCommand) {
 					prefix = prefix[:len(prefix)-1]
 				}
 			}
-			m.input.SetValue("/" + prefix)
+			// Matches can be anywhere in a name, so the common prefix may not
+			// extend what is typed; then keep the typed text.
+			if len(cs) == 1 || strings.HasPrefix(strings.ToLower(prefix), strings.ToLower(m.input.Value()[1:])) {
+				m.input.SetValue("/" + prefix)
+			}
 		}
 		m.pick = -1
 	}
@@ -814,12 +822,17 @@ func (m *model) helpView(w int) string {
 	}
 	b.WriteString("\n" + lipgloss.NewStyle().Bold(true).Render("Commands") + "\n")
 	cw := 0
-	cmds := m.allCommands()
+	cmds := builtins
 	for _, c := range cmds {
 		cw = max(cw, len(c.Name)+1)
 	}
 	for _, c := range cmds {
 		b.WriteString(lipgloss.NewStyle().Bold(true).Width(cw+2).Render("/"+c.Name) + firstLine(c.Description) + "\n")
+	}
+	if n := len(m.commands); n == 1 {
+		b.WriteString("1 skill: type / to list them, keep typing to filter\n")
+	} else if n > 1 {
+		b.WriteString(fmt.Sprintf("%d skills: type / to list them, keep typing to filter\n", n))
 	}
 	b.WriteString("\nA message sent while the agent works steers it.")
 	return boxSty.Width(max(w-4, 20)).Render(b.String())

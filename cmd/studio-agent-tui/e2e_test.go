@@ -418,8 +418,39 @@ func TestSlashCompletion(t *testing.T) {
 		t.Error("no match should show no list")
 	}
 	m.tr.add(entry{kind: kindHelp})
-	if out := m.render(); !strings.Contains(out, "/alpha") || !strings.Contains(out, "/quit") {
-		t.Errorf("help lacks commands:\n%s", out)
+	if out := m.render(); strings.Contains(out, "alpha") || !strings.Contains(out, "/quit") || !strings.Contains(out, "3 skills: type / to list them, keep typing to filter") {
+		t.Errorf("help should list only own commands and a skill count:\n%s", out)
+	}
+}
+
+func TestHelpWithoutSkillsHasNoCountLine(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready = 100, 30, true
+	m.tr.add(entry{kind: kindHelp})
+	if out := m.render(); strings.Contains(out, "skill") || !strings.Contains(out, "/quit") {
+		t.Errorf("unexpected help:\n%s", out)
+	}
+}
+
+func TestCompletionMatchesAnywhereStartsFirst(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready = 100, 30, true
+	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+		AvailableCommands: []acp.AvailableCommand{{Name: "redline-setup"}, {Name: "setup-x"}}}}})
+	m.input.SetValue("/SETUP")
+	cs := m.completions()
+	if len(cs) != 2 || cs[0].Name != "setup-x" || cs[1].Name != "redline-setup" {
+		t.Errorf("completions = %v", cs)
+	}
+	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	if got := m.input.Value(); got != "/SETUP" {
+		t.Errorf("tab changed typed text to %q", got)
+	}
+	m.input.SetValue("/tup-")
+	m.pick = -1
+	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	if got := m.input.Value(); got != "/setup-x" {
+		t.Errorf("tab on a single middle match gave %q, want /setup-x", got)
 	}
 }
 
