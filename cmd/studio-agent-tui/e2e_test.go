@@ -122,6 +122,20 @@ func (r *rig) waitFor(want string) {
 	r.t.Fatalf("never saw %q on screen; the last of it:\n%s", want, tail(r.scr.text(), 1500))
 }
 
+// waitForAfter waits for want to be drawn after the last mark.
+func (r *rig) waitForAfter(mark, want string) {
+	r.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		txt := r.scr.text()
+		if i := strings.LastIndex(txt, mark); i >= 0 && strings.Contains(txt[i:], want) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.t.Fatalf("never saw %q after %q on screen; the last of it:\n%s", want, mark, tail(r.scr.text(), 1500))
+}
+
 func tail(s string, n int) string {
 	if len(s) > n {
 		return s[len(s)-n:]
@@ -277,6 +291,7 @@ func resumeRig(t *testing.T, resume func(sid string) string, other bool) (*rig, 
 	first.waitFor("ready")
 	first.type_("remember this\r")
 	first.waitFor("first answer")
+	first.waitForAfter("first answer", "ready") // the turn has ended and the history is saved
 	sid := string(first.m.sid)
 	o := options{resume: resume(sid)}
 	if other {
