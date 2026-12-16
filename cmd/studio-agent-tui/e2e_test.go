@@ -288,7 +288,12 @@ func resumeRig(t *testing.T, resume func(sid string) string, other bool) (*rig, 
 func TestResumeByIDShowsConversationAndItsDirectory(t *testing.T) {
 	first, second := resumeRig(t, func(sid string) string { return sid }, false)
 	second.waitFor("first answer")
-	second.waitFor(first.cwd)
+	// The status line may wrap a long directory now that it also names the
+	// model, so wait for its last part and check the whole path in the model.
+	second.waitFor(filepath.Base(first.cwd))
+	if second.m.sessionCwd != first.cwd {
+		t.Fatalf("directory %q, want %q", second.m.sessionCwd, first.cwd)
+	}
 	if string(second.m.sid) != string(first.m.sid) {
 		t.Fatalf("sid %q, want %q", second.m.sid, first.m.sid)
 	}
