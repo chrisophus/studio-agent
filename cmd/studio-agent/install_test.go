@@ -147,24 +147,38 @@ func TestInstallLatestLookup(t *testing.T) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	defer dead.Close()
 
-	for _, tool := range []string{"curl", "wget"} {
-		other := map[string]string{"curl": "wget", "wget": "curl"}[tool]
-		t.Run(tool, func(t *testing.T) {
-			if _, err := exec.LookPath(tool); err != nil {
-				t.Skipf("no %s", tool)
-			}
-			path := toolsWithout(t, other)
-			release := fakeRelease(t, archive)
-			// The download itself needs curl for file://, so only the lookup is
-			// under test: a missing tag in the output of the install is enough.
-			out, _ := runInstall(t, release, filepath.Join(t.TempDir(), "bin"),
-				"STUDIO_AGENT_VERSION=", "STUDIO_AGENT_BASE_URL=",
-				"STUDIO_AGENT_RELEASES_URL="+srv.URL+"/releases", "PATH="+path)
-			if !strings.Contains(out, "Downloading studio-agent v1.2.3 for") {
-				t.Errorf("tag not taken from the redirect:\n%s", out)
-			}
-		})
-	}
+	t.Run("curl", func(t *testing.T) {
+		path := toolsWithout(t, "wget")
+		release := fakeRelease(t, archive)
+		out, _ := runInstall(t, release, filepath.Join(t.TempDir(), "bin"),
+			"STUDIO_AGENT_VERSION=", "STUDIO_AGENT_BASE_URL=",
+			"STUDIO_AGENT_RELEASES_URL="+srv.URL+"/releases", "PATH="+path)
+		if !strings.Contains(out, "Downloading studio-agent v1.2.3 for") {
+			t.Errorf("tag not taken from the redirect:\n%s", out)
+		}
+	})
+
+	// wget may not be installed, so a stand-in prints the server response the
+	// way "wget --max-redirect=0 --server-response" does (on stderr, exit 8).
+	t.Run("wget", func(t *testing.T) {
+		curl, err := exec.LookPath("curl")
+		if err != nil {
+			t.Fatal("needs curl")
+		}
+		path := toolsWithout(t, "curl", "wget")
+		fake := "#!/bin/sh\nfor a; do url=$a; done\n" +
+			curl + " -s -D - -o /dev/null \"$url\" | sed 's/^/  /' >&2\nexit 8\n"
+		if err := os.WriteFile(filepath.Join(path, "wget"), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		release := fakeRelease(t, archive)
+		out, _ := runInstall(t, release, filepath.Join(t.TempDir(), "bin"),
+			"STUDIO_AGENT_VERSION=", "STUDIO_AGENT_BASE_URL=",
+			"STUDIO_AGENT_RELEASES_URL="+srv.URL+"/releases", "PATH="+path)
+		if !strings.Contains(out, "Downloading studio-agent v1.2.3 for") {
+			t.Errorf("tag not taken from the Location header:\n%s", out)
+		}
+	})
 
 	t.Run("failure", func(t *testing.T) {
 		release := fakeRelease(t, archive)
