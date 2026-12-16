@@ -89,7 +89,17 @@ func TestSessionBrowserOutlivesSandboxedCommands(t *testing.T) {
 	proj := filepath.Join(home, "proj")
 	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
 	s := sandboxSession(t, proj)
-	t.Cleanup(s.Close)
+	t.Cleanup(func() {
+		// Close has its own deadline, far under the suite's.
+		closed := make(chan struct{})
+		go func() { s.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(45 * time.Second):
+			log, _ := os.ReadFile(filepath.Join(s.Dir, "browser.log"))
+			t.Errorf("waiting for the session to close (and its browser to exit) took over 45s; browser.log:\n%s", log)
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	url, _, err := s.ensureBrowser(ctx)
@@ -192,5 +202,50 @@ func TestNoBrowserErrorNamesPaths(t *testing.T) {
 	res := s.runBrowser(context.Background())
 	if !strings.Contains(res.Error, root) || !strings.Contains(res.Error, playwrightDefault) {
 		t.Fatalf("error = %q, want the searched paths", res.Error)
+	}
+}
+
+// processesWith lists the pids whose command line contains substr.
+func processesWith(t *testing.T, substr string) []string {
+	t.Helper()
+	ents, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	var pids []string
+	for _, e := range ents {
+		b, err := os.ReadFile(e)
+		if err == nil && strings.Contains(string(b), substr) {
+			pids = append(pids, filepath.Base(filepath.Dir(e)))
+		}
+	}
+	return pids
+}
+
+// A browser whose leader exits at once while a child ignores SIGTERM and keeps
+// the profile open: Close must not return until the child is gone too.
+func TestCloseWaitsForBrowserChildren(t *testing.T) {
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("no /proc")
+	}
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	fakeChromium(t, "4243", `sh -c 'trap "" TERM; while :; do sleep 1; done' child "--user-data-dir=$dir" &
+trap 'exit 0' TERM
+while :; do sleep 1; done`)
+	s := sandboxSession(t, t.TempDir())
+	if _, _, err := s.ensureBrowser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(s.Dir, "browser")
+	if len(processesWith(t, profile)) == 0 {
+		t.Fatal("the fake browser's child is not running")
+	}
+	closed := make(chan struct{})
+	go func() { s.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		log, _ := os.ReadFile(filepath.Join(s.Dir, "browser.log"))
+		t.Fatalf("Close did not return within 30s; browser.log:\n%s", log)
+	}
+	if left := processesWith(t, profile); len(left) > 0 {
+		t.Errorf("processes with the profile %s still run after Close: %v", profile, left)
 	}
 }
