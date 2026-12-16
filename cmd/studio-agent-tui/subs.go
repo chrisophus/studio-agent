@@ -44,6 +44,8 @@ type sub struct {
 	// pending is the prompts (not steers) the TUI sent that have not returned.
 	// While it is above zero the sub-agent is running, whatever a poll says.
 	pending int
+	// settling is set when our turn ended: a poll issued before may still say running.
+	settling bool
 }
 
 // subState is the model's part that concerns sub-agents.
@@ -162,6 +164,12 @@ func (m *model) applySubs(list []subJSON) {
 		if s.pending > 0 {
 			continue // our own turn is still running: a poll may predate it
 		}
+		if s.settling {
+			if j.State == "running" {
+				continue
+			}
+			s.settling = false
+		}
 		wasRunning := s.state == "running"
 		s.state = j.State
 		if wasRunning && j.State != "running" {
@@ -198,6 +206,7 @@ func (m *model) turnEnded(msg subTurnDoneMsg) {
 		default:
 			s.state = "done"
 		}
+		s.settling = true
 		m.endLine(s)
 	}
 	if m.viewing == s {

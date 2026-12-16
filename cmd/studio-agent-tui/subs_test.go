@@ -242,6 +242,12 @@ func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
 	if sb.state != "done" || ends() != 2 {
 		t.Errorf("after the turn: %q, %d end lines", sb.state, ends())
 	}
+	f.subs = strings.ReplaceAll(f.subs, `"state":"done","turns":4`, `"state":"running","turns":4`)
+	m.Update(m.fetchSubs()()) // a poll issued before the turn ended
+	if sb.state != "done" {
+		t.Errorf("stale running poll restarted it: %q", sb.state)
+	}
+	f.subs = strings.ReplaceAll(f.subs, `"state":"running","turns":4`, `"state":"done","turns":5`)
 	m.Update(m.fetchSubs()())
 	if ends() != 2 {
 		t.Errorf("end line repeated: %d", ends())

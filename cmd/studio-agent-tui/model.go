@@ -364,8 +364,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case permMsg:
 		m.perm = &msg
-		m.viewing, m.agentsOpen = nil, false // the question is for main: show it
-		m.input.Placeholder = mainPlaceholder
+		if m.subByID(msg.req.SessionId) == nil {
+			m.switchTo(nil) // the question is for main: show it
+		}
 		m.layout()
 		return m, nil
 
@@ -472,7 +473,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cancelSub()
 			return m, nil
 		}
-		if m.viewing == nil && m.busy && !m.cancelling {
+		if m.busy && !m.cancelling {
 			m.cancel()
 			return m, nil
 		}
