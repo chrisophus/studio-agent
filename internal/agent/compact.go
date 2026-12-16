@@ -105,7 +105,7 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		return false
 	}
 	s.compactTried = s.Meta.Turn + 1
-	_, changed := s.compact(ctx, ev, "", false)
+	_, changed := s.compact(ctx, ev, "", false, "")
 	return changed
 }
 
@@ -129,13 +129,13 @@ func (s *Session) Compact(ctx context.Context, note string) CompactResult {
 	if s.client == nil {
 		return CompactResult{Skipped: "nothing to compact"}
 	}
-	res, _ := s.compact(ctx, Events{}, note, true)
+	res, _ := s.compact(ctx, Events{}, note, true, "")
 	return res
 }
 
 // compact is the compaction itself. byDriver makes it run at any level, with
 // note added to the summary instruction, and marks its event.
-func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver bool) (res CompactResult, changed bool) {
+func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver bool, reason string) (res CompactResult, changed bool) {
 	limit := s.contextLimit()
 	before := s.Meta.Context
 	bytesBefore := totalBytes(s.messages)
@@ -152,6 +152,9 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 	res.After = before
 	if byDriver {
 		f["by_driver"] = true
+		if reason != "" {
+			f["reason"] = reason
+		}
 		if cut == 0 {
 			res.Skipped = "nothing to compact"
 			return res, false
@@ -262,6 +265,9 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, kee
 	system := summarySystem
 	if keep != "" {
 		system += "\n\nKeep in particular: " + keep
+	}
+	if s.handover {
+		system += "\n\n" + handoverNote
 	}
 	note, c, err := s.noteFrom(ctx, s.client, system, text)
 	cost += c
