@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -21,8 +20,7 @@ import (
 // errText is what to show for an error from a request to the agent: only the
 // message of a JSON-RPC error (not its code or data), anything else as is.
 func errText(err error) string {
-	var re *acp.RequestError
-	if errors.As(err, &re) {
+	if re, ok := err.(*acp.RequestError); ok && re.Message != "" {
 		return re.Message
 	}
 	return err.Error()
@@ -215,7 +213,7 @@ func (m *model) connect() tea.Cmd {
 			ProtocolVersion: acp.ProtocolVersionNumber,
 			ClientInfo:      &acp.Implementation{Name: "studio-agent-tui", Version: "dev"},
 		}); err != nil {
-			return connectedMsg{err: fmt.Errorf("initialize: %w", err)}
+			return connectedMsg{err: fmt.Errorf("initialize: %s", errText(err))}
 		}
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
