@@ -146,6 +146,10 @@ posts to `{base_url}/chat/completions`. Both stream the reply, so a long one
 does not run into a proxy's timeout; chat completions asks for
 `stream_options.include_usage` to get the token counts. Keys are named by
 environment variable and never stored in the file.
+A tier written in the config file gets no key unless it names `key_env`: the
+built-in tiers use `ANTHROPIC_API_KEY`, a tier in the file does not. That suits a
+relay that needs no key; when the API answers 401 or 403 to such a tier, the
+error says to set `key_env`.
 
 ```json
 {
