@@ -377,6 +377,17 @@ type APIError struct {
 	NoKey string
 }
 
+// hasAuthHeader says whether the tier's own headers carry credentials, so a
+// missing key_env is not the reason for a 401.
+func (m Model) hasAuthHeader() bool {
+	for k := range m.Headers {
+		if k = strings.ToLower(k); k == "authorization" || k == "x-api-key" {
+			return true
+		}
+	}
+	return false
+}
+
 // noKeyError words a 401 or 403 for a tier without key_env.
 func noKeyError(m Model, e *APIError) *APIError {
 	msg := e.Body

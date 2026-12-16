@@ -593,6 +593,10 @@ func TestNoKeyTierExplainsAuthError(t *testing.T) {
 	if strings.Contains(err.Error(), "authentication_error") {
 		t.Errorf("error shows the raw body: %q", err)
 	}
+	err = send(Model{Headers: map[string]string{"X-Api-Key": "bad"}})
+	if err == nil || !strings.HasPrefix(err.Error(), "model API returned 401: ") {
+		t.Errorf("tier with an auth header: %v", err)
+	}
 	t.Setenv("TEST_KEY_180", "k")
 	err = send(Model{KeyEnv: "TEST_KEY_180"})
 	if err == nil || !strings.HasPrefix(err.Error(), "model API returned 401: ") {

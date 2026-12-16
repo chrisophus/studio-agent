@@ -89,7 +89,7 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 					after, _ := strconv.Atoi(resp.Header.Get("retry-after"))
 					return &retryError{err: apiErr, after: time.Duration(after) * time.Second}
 				}
-				if key == "" && (apiErr.Status == 401 || apiErr.Status == 403) {
+				if key == "" && !m.hasAuthHeader() && (apiErr.Status == 401 || apiErr.Status == 403) {
 					return noKeyError(m, apiErr)
 				}
 				return apiErr
