@@ -34,6 +34,8 @@ type conn interface {
 	ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
+	CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error)
+	SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error)
 	CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error)
 }
 
@@ -47,10 +49,12 @@ type options struct {
 
 type (
 	connectedMsg struct {
-		sid  acp.SessionId
-		cwd  string // a resumed session's own directory
-		subs bool   // the agent lists sub-agents
-		err  error
+		sid              acp.SessionId
+		cwd              string // a resumed session's own directory
+		subs             bool   // the agent lists sub-agents
+		opts             []acp.SessionConfigOption
+		ctxOK, compactOK bool
+		err              error
 	}
 	// backgroundMsg is the answer to ctrl-b: how many commands moved.
 	// jobsMsg is the answer to the question of what quitting would stop.
@@ -118,6 +122,7 @@ type model struct {
 	// pick is the chosen entry of the completion list, or -1.
 	pick int
 	subState
+	sess sessState
 }
 
 func newModel(c conn, o options) *model {
@@ -234,6 +239,7 @@ func (m *model) connect() tea.Cmd {
 			return connectedMsg{err: fmt.Errorf("initialize: %s", errText(err))}
 		}
 		subs := agentListsSubs(ir)
+		ctxOK, compactOK := metaTrue(ir.Meta, "context") || metaTrue(ir.AgentCapabilities.Meta, "context"), metaTrue(ir.Meta, "compact") || metaTrue(ir.AgentCapabilities.Meta, "compact")
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
 			// The session keeps the directory it started in; ask which.
@@ -245,8 +251,8 @@ func (m *model) connect() tea.Cmd {
 					}
 				}
 			}
-			_, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs}
+			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -257,7 +263,7 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err, subs: subs}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK}
 	}
 }
 
@@ -332,6 +338,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.sid = msg.sid
 			m.subsOn = msg.subs
+			m.sess.apply(msg.opts)
+			m.sess.ctxOK, m.sess.compactOK = msg.ctxOK, msg.compactOK
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
@@ -351,6 +359,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if c := msg.u.AvailableCommandsUpdate; c != nil {
 			m.commands = c.AvailableCommands
 			m.layout()
+			return m, nil
+		}
+		if c := msg.u.ConfigOptionUpdate; c != nil {
+			m.sess.apply(c.ConfigOptions)
 			return m, nil
 		}
 		m.tr.apply(msg.u)
@@ -443,6 +455,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
+	if m.sessionMsg(msg) {
+		return m, nil
+	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	return m, cmd
@@ -466,6 +481,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.agentsOpen {
 		return m.agentsKey(k)
+	}
+	if m.sess.pickKind != "" {
+		return m.pickKey(k)
 	}
 	switch k.String() {
 	case "ctrl+c":
@@ -598,6 +616,11 @@ func (m *model) backgroundCmd() tea.Cmd {
 var builtins = []acp.AvailableCommand{
 	{Name: "help", Description: "show the keys and commands"},
 	{Name: "agents", Description: "list the sub-agents and switch to one (/agents <n>, /agents main)"},
+	{Name: "model", Description: "show or set the model (/model <tier> [keep])"},
+	{Name: "effort", Description: "show or set the effort (/effort <value>)"},
+	{Name: "context", Description: "show what the context holds"},
+	{Name: "compact", Description: "compact the context now (/compact [note])"},
+	{Name: "clear", Description: "start a new session with the same model and effort"},
 	{Name: "quit", Description: "leave"},
 	{Name: "exit", Description: "leave"},
 }
@@ -611,6 +634,9 @@ func (m *model) allCommands() []acp.AvailableCommand {
 // starts with "/" and has no space yet.
 func (m *model) completions() []acp.AvailableCommand {
 	v := m.input.Value()
+	if a := m.argCompletions(); a != nil {
+		return a
+	}
 	if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, " \t\n") {
 		return nil
 	}
@@ -678,6 +704,9 @@ func (m *model) completionWindow() (shown []acp.AvailableCommand, hidden int) {
 
 // completionHeight is the lines the completion list takes.
 func (m *model) completionHeight() int {
+	if m.sess.pickKind != "" {
+		return m.pickHeight()
+	}
 	shown, hidden := m.completionWindow()
 	if hidden > 0 {
 		return len(shown) + 1
@@ -687,6 +716,9 @@ func (m *model) completionHeight() int {
 
 // completionView is the list of matching commands, one per line.
 func (m *model) completionView() string {
+	if m.sess.pickKind != "" {
+		return m.pickView()
+	}
 	shown, hidden := m.completionWindow()
 	if len(shown) == 0 {
 		return ""
@@ -741,6 +773,23 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.input.Reset()
 		m.agentsCommand(strings.TrimSpace(strings.TrimPrefix(text, "/agents")), text == "/main")
 		return m, nil
+	}
+	if m.viewing != nil && isSessionCommand(text) {
+		m.input.Reset()
+		m.note("this applies to the main session; /main switches back")
+		return m, nil
+	}
+	if m.sess.working != "" && m.viewing == nil && !m.connecting && m.sid != "" {
+		// The message stays in the input box to send when the work is done.
+		m.note("wait for " + m.sess.working + " to finish")
+		return m, nil
+	}
+	if strings.HasPrefix(text, "/") && !m.connecting && m.sid != "" && m.viewing == nil {
+		if ok, cmd := m.sessionCommand(text); ok {
+			m.input.Reset()
+			m.layout()
+			return m, cmd
+		}
 	}
 	if m.connecting {
 		m.note("still connecting; your message is kept, press enter again in a moment")
@@ -975,6 +1024,8 @@ func (m *model) statusLine() string {
 			parts = append(parts, "starting…")
 		case m.sid == "":
 			parts = append(parts, "no session")
+		case m.sess.working != "":
+			parts = append(parts, m.sess.working)
 		case m.cancelling:
 			parts = append(parts, "stopping…")
 		case m.perm != nil:
@@ -984,6 +1035,9 @@ func (m *model) statusLine() string {
 		default:
 			parts = append(parts, "ready")
 		}
+	}
+	if l := m.sess.label(); l != "" && m.viewing == nil {
+		parts = append(parts, l)
 	}
 	if m.sessionCwd != "" {
 		parts = append(parts, m.sessionCwd)

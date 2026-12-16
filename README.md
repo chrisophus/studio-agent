@@ -1172,6 +1172,16 @@ rejects it (or press the option's number).
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
+| `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
+| `/effort [value]` | the same for the `effort` option |
+| `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
+| `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
+| `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works |
+
+The status line shows the model (without `claude-`) and the effort (not when
+`default`) after the state: `ready · opus-5-5 high · context 42k/300k · $0.31`,
+kept current from `config_option_update`. With an agent that offers no config
+options or does not declare the context methods, the matching command says so.
 | `/help`, `/quit` | show this list and the TUI's own commands in a box (plus one line with the number of skills); leave. Both work even while connecting or with no session |
 | `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box; a command matches when what follows `/` is contained anywhere in its name (case ignored), names that start with it first. The list sits above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
 

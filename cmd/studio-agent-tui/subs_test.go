@@ -47,6 +47,12 @@ func (f *fakeAgent) Prompt(_ context.Context, r acp.PromptRequest) (acp.PromptRe
 	f.mu.Unlock()
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 }
+func (f *fakeAgent) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	return acp.SetSessionConfigOptionResponse{}, nil
+}
+func (f *fakeAgent) CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	return acp.CloseSessionResponse{}, nil
+}
 func (f *fakeAgent) Cancel(_ context.Context, r acp.CancelNotification) error {
 	f.mu.Lock()
 	f.cancels = append(f.cancels, r.SessionId)

@@ -288,7 +288,12 @@ func resumeRig(t *testing.T, resume func(sid string) string, other bool) (*rig, 
 func TestResumeByIDShowsConversationAndItsDirectory(t *testing.T) {
 	first, second := resumeRig(t, func(sid string) string { return sid }, false)
 	second.waitFor("first answer")
-	second.waitFor(first.cwd)
+	// The status line may wrap a long directory now that it also names the
+	// model, so wait for its last part and check the whole path in the model.
+	second.waitFor(filepath.Base(first.cwd))
+	if second.m.sessionCwd != first.cwd {
+		t.Fatalf("directory %q, want %q", second.m.sessionCwd, first.cwd)
+	}
 	if string(second.m.sid) != string(first.m.sid) {
 		t.Fatalf("sid %q, want %q", second.m.sid, first.m.sid)
 	}
@@ -385,13 +390,13 @@ func TestSlashCompletion(t *testing.T) {
 	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
 
 	key("/")
-	if n := len(m.completions()); n != 7 {
-		t.Fatalf("/ matches %d, want 7", n)
+	if n := len(m.completions()); n != 12 {
+		t.Fatalf("/ matches %d, want 12", n)
 	}
-	if v := m.View(); !strings.Contains(v, "/help") || !strings.Contains(v, "Get a PR ready") {
+	if v := m.View(); !strings.Contains(v, "/help") {
 		t.Errorf("list not shown:\n%s", v)
 	}
-	key("m")
+	key("mc")
 	special(tea.KeyTab) // longest common prefix
 	if got := m.input.Value(); got != "/mct-p" {
 		t.Errorf("tab gave %q, want /mct-p", got)
@@ -471,10 +476,10 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
-	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 36 more") {
+	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 41 more") {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
-	for i := 0; i < 13; i++ {
+	for i := 0; i < 18; i++ {
 		m.key(tea.KeyMsg{Type: tea.KeyDown})
 	}
 	v = m.View()
