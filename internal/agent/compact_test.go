@@ -474,6 +474,11 @@ func TestCompactByDriver(t *testing.T) {
 	}
 	before := len(s.messages)
 	r := s.Compact(context.Background(), "the path /tmp/x")
+	saved, err := os.ReadFile(filepath.Join(s.Dir, "edits", leftPad(s.Meta.Turn)+"-compact1.json"))
+	var whole []json.RawMessage
+	if err != nil || json.Unmarshal(saved, &whole) != nil || len(whole) != before || !strings.Contains(string(saved), "echo step5") {
+		t.Errorf("the conversation before compaction was not kept whole: %v, %d of %d messages", err, len(whole), before)
+	}
 	if r.Err != nil || r.Skipped != "" || r.By != "main" || r.Cost <= 0 || r.After >= r.Before {
 		t.Fatalf("result = %+v", r)
 	}
@@ -598,4 +603,12 @@ func TestSetTierMovesWhenBothNotesFail(t *testing.T) {
 	if err != nil || r.Err == nil || s.Meta.Tier != "cheap" || len(s.messages) != before {
 		t.Errorf("result = %+v, %v; messages %d of %d", r, err, len(s.messages), before)
 	}
+}
+
+func leftPad(n int) string {
+	s := strconv.Itoa(n)
+	for len(s) < 4 {
+		s = "0" + s
+	}
+	return s
 }

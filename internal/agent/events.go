@@ -291,7 +291,12 @@ func editPayoff(e editStat, reply *llm.Reply, p llm.Price) string {
 // to edits/<turn>.json in the session directory, so that an edit loses
 // nothing for good, and returns that path relative to the session directory.
 func (s *Session) saveBeforeEdit(messages []json.RawMessage) string {
-	rel := filepath.Join("edits", fmt.Sprintf("%04d.json", s.Meta.Turn))
+	return s.saveConversation(messages, "")
+}
+
+// saveConversation writes messages to edits/<turn><suffix>.json.
+func (s *Session) saveConversation(messages []json.RawMessage, suffix string) string {
+	rel := filepath.Join("edits", fmt.Sprintf("%04d%s.json", s.Meta.Turn, suffix))
 	b, err := json.Marshal(messages)
 	if err != nil || os.MkdirAll(filepath.Join(s.Dir, "edits"), 0o700) != nil ||
 		os.WriteFile(filepath.Join(s.Dir, rel), b, 0o600) != nil {
