@@ -17,8 +17,8 @@ func TestResumeReplayIsDrawnOnceAtTheEnd(t *testing.T) {
 	m.width, m.height, m.ready = 100, 30, true
 	m.layout()
 	for i := 0; i < 60; i++ {
-		m.Update(updateMsg{acp.UpdateUserMessageText(fmt.Sprintf("question %d", i))})
-		m.Update(updateMsg{acp.UpdateAgentMessageText(fmt.Sprintf("answer %d", i))})
+		m.Update(updateMsg{u: acp.UpdateUserMessageText(fmt.Sprintf("question %d", i))})
+		m.Update(updateMsg{u: acp.UpdateAgentMessageText(fmt.Sprintf("answer %d", i))})
 	}
 	if n := m.vp.TotalLineCount(); n > 1 {
 		t.Errorf("the replay drew %d lines before the session was ready; it should draw none until then", n)

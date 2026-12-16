@@ -1,0 +1,215 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// fakeAgent declares (or not) the sub-agents method and records what the TUI sends.
+type fakeAgent struct {
+	mu      sync.Mutex
+	declare bool
+	inits   []acp.InitializeRequest
+	prompts []acp.PromptRequest
+	cancels []acp.SessionId
+	subs    string // the answer to _studio-agent/subs
+}
+
+func (f *fakeAgent) Initialize(_ context.Context, r acp.InitializeRequest) (acp.InitializeResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inits = append(f.inits, r)
+	resp := acp.InitializeResponse{}
+	if f.declare {
+		resp.Meta = acp.Meta{"subs": json.RawMessage(`"_studio-agent/subs"`)}
+	}
+	return resp, nil
+}
+func (f *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	return acp.NewSessionResponse{SessionId: "main"}, nil
+}
+func (f *fakeAgent) LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	return acp.LoadSessionResponse{}, nil
+}
+func (f *fakeAgent) ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	return acp.ListSessionsResponse{}, nil
+}
+func (f *fakeAgent) Prompt(_ context.Context, r acp.PromptRequest) (acp.PromptResponse, error) {
+	f.mu.Lock()
+	f.prompts = append(f.prompts, r)
+	f.mu.Unlock()
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+func (f *fakeAgent) Cancel(_ context.Context, r acp.CancelNotification) error {
+	f.mu.Lock()
+	f.cancels = append(f.cancels, r.SessionId)
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeAgent) CallExtension(_ context.Context, method string, _ any) (json.RawMessage, error) {
+	if method == subsMethod {
+		return json.RawMessage(f.subs), nil
+	}
+	return json.RawMessage(`{}`), nil
+}
+
+const twoSubs = `{"subs":[
+{"sessionId":"s1","task":"read the docs","state":"running","turns":1,"costUSD":0.01},
+{"sessionId":"s2","task":"write the tests","state":"running","turns":0,"costUSD":0}]}`
+
+// subRig connects a model to a fake agent and feeds it the sub-agents' list.
+func subRig(t *testing.T, declare bool) (*model, *fakeAgent) {
+	t.Helper()
+	f := &fakeAgent{declare: declare, subs: twoSubs}
+	m := newModel(f, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(m.connect()())
+	if m.sid != "main" {
+		t.Fatalf("not connected: %q", m.sid)
+	}
+	if cmd := m.fetchSubs(); cmd != nil {
+		m.Update(cmd())
+	}
+	return m, f
+}
+
+func text(m *model, tr *transcript) string {
+	var b strings.Builder
+	for _, e := range tr.entries {
+		b.WriteString(e.text + "\n")
+	}
+	return b.String()
+}
+
+func typeLine(m *model, s string) tea.Cmd {
+	m.input.SetValue(s)
+	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	return cmd
+}
+
+func runCmd(cmd tea.Cmd) {
+	if cmd != nil {
+		cmd()
+	}
+}
+
+func TestSubsRoutedByID(t *testing.T) {
+	m, f := subRig(t, true)
+	if string(f.inits[0].ClientCapabilities.Meta["subSessions"]) != "true" {
+		t.Error("initialize does not ask for subSessions")
+	}
+	m.Update(updateMsg{u: acp.UpdateAgentMessageText("main says hi"), sid: "main"})
+	m.Update(updateMsg{u: acp.UpdateAgentMessageText("sub one says hi"), sid: "s1"})
+	main := text(m, &m.tr)
+	if !strings.Contains(main, "main says hi") || strings.Contains(main, "sub one") {
+		t.Errorf("main transcript:\n%s", main)
+	}
+	if !strings.Contains(main, "agent 1 started: read the docs") || !strings.Contains(main, "agent 2 started: write the tests") {
+		t.Errorf("no start lines:\n%s", main)
+	}
+	if got := text(m, &m.subs[0].tr); !strings.Contains(got, "sub one says hi") {
+		t.Errorf("sub transcript:\n%s", got)
+	}
+	if v := m.View(); !strings.Contains(v, "agent 1: read the docs · agent 2: write the tests") {
+		t.Errorf("no agents line:\n%s", v)
+	}
+
+	f.subs = `{"subs":[{"sessionId":"s1","task":"read the docs","state":"done","turns":4,"costUSD":0.03},
+{"sessionId":"s2","task":"write the tests","state":"cancelled","turns":1,"costUSD":0}]}`
+	m.Update(m.fetchSubs()())
+	main = text(m, &m.tr)
+	if !strings.Contains(main, "agent 1 done · 4 turns · $0.03") || !strings.Contains(main, "agent 2 stopped · 1 turn · $0.00") {
+		t.Errorf("no end lines:\n%s", main)
+	}
+	if strings.Contains(m.View(), "agent 1: read") {
+		t.Error("the line stays after the agents ended")
+	}
+}
+
+func TestAgentsSwitchSteerContinueAndCancel(t *testing.T) {
+	m, f := subRig(t, true)
+	runCmd(typeLine(m, "/agents 1"))
+	if m.viewing == nil || m.viewing.id != "s1" {
+		t.Fatal("did not switch")
+	}
+	if !strings.Contains(m.statusLine(), "agent 1 ·") || !strings.Contains(m.input.Placeholder, "agent 1") {
+		t.Errorf("status %q placeholder %q", m.statusLine(), m.input.Placeholder)
+	}
+	runCmd(typeLine(m, "look closer"))
+	if p := f.prompts[0]; p.SessionId != "s1" || string(p.Meta["steer"]) != "true" {
+		t.Errorf("running: %+v", p)
+	}
+	m.viewing.state = "done"
+	runCmd(typeLine(m, "again"))
+	if p := f.prompts[1]; p.SessionId != "s1" || p.Meta != nil {
+		t.Errorf("ended: %+v", p)
+	}
+	m.key(tea.KeyMsg{Type: tea.KeyCtrlB}) // ignored
+	m.viewing.state = "running"
+	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	for i := 0; i < 100 && len(f.cancelsCopy()) == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c := f.cancelsCopy(); len(c) != 1 || c[0] != "s1" {
+		t.Errorf("cancels %v", c)
+	}
+	// main's turn ends while a sub-agent is on screen
+	m.Update(turnDoneMsg{})
+	if !strings.Contains(m.statusLine(), "main is ready") {
+		t.Errorf("status %q", m.statusLine())
+	}
+	runCmd(typeLine(m, "/main"))
+	if m.viewing != nil {
+		t.Error("/main did not go back")
+	}
+}
+
+func (f *fakeAgent) cancelsCopy() []acp.SessionId {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]acp.SessionId(nil), f.cancels...)
+}
+
+func TestAgentsListChooseAndPermissionSwitchesBack(t *testing.T) {
+	m, _ := subRig(t, true)
+	runCmd(typeLine(m, "/agents"))
+	v := m.View()
+	for _, want := range []string{"main", "agent 1 · running · 1 turn · $0.01 · read the docs", "agent 2 · running"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("list lacks %q:\n%s", want, v)
+		}
+	}
+	m.key(tea.KeyMsg{Type: tea.KeyDown})
+	m.key(tea.KeyMsg{Type: tea.KeyDown})
+	m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.viewing == nil || m.viewing.n != 2 || m.agentsOpen {
+		t.Fatalf("enter did not switch to agent 2: %+v", m.viewing)
+	}
+	runCmd(typeLine(m, "/agents"))
+	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.agentsOpen || m.viewing == nil {
+		t.Error("esc should close the list and stay")
+	}
+	m.Update(permMsg{req: acp.RequestPermissionRequest{SessionId: "main"}, reply: make(chan acp.RequestPermissionResponse, 1)})
+	if m.viewing != nil {
+		t.Error("permission for main did not switch back")
+	}
+}
+
+func TestNoSubAgentsWithoutTheMethod(t *testing.T) {
+	m, _ := subRig(t, false)
+	if m.fetchSubs() != nil || m.agentsLine() != "" {
+		t.Error("sub-agents shown for an agent without the method")
+	}
+	runCmd(typeLine(m, "/agents"))
+	if !strings.Contains(text(m, &m.tr), "no sub-agents") {
+		t.Errorf("no note:\n%s", text(m, &m.tr))
+	}
+}

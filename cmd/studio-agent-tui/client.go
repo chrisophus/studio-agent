@@ -9,7 +9,10 @@ import (
 
 // The messages the agent's side of the conversation sends to the program.
 type (
-	updateMsg struct{ u acp.SessionUpdate }
+	updateMsg struct {
+		u   acp.SessionUpdate
+		sid acp.SessionId
+	}
 	// permMsg asks the user; the answer goes back on reply.
 	permMsg struct {
 		req   acp.RequestPermissionRequest
@@ -25,7 +28,7 @@ type client struct{ send func(tea.Msg) }
 var _ acp.Client = (*client)(nil)
 
 func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
-	c.send(updateMsg{n.Update})
+	c.send(updateMsg{n.Update, n.SessionId})
 	return nil
 }
 

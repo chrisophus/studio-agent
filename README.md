@@ -1162,6 +1162,7 @@ rejects it (or press the option's number).
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
+| `/agents` | list the sub-agents and switch to one (below) |
 | `/help`, `/quit` | show this list and the TUI's own commands in a box (plus one line with the number of skills); leave. Both work even while connecting or with no session |
 | `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box; a command matches when what follows `/` is contained anywhere in its name (case ignored), names that start with it first. The list sits above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
 
@@ -1177,6 +1178,31 @@ told when it exits. With no free job slot the command stays in the foreground.
 While background jobs run, a dim line under the input box names them
 (`job 1: sleep 120`, or `jobs: 1: sleep 120 · 2: make test` for several); it is gone when none run. The
 TUI asks the agent every 2 seconds (`_studio-agent/jobs`, below).
+
+Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
+`initialize`; when the agent names `_studio-agent/subs` in its reply's `_meta`
+(see "Sub-agents as sessions"), the TUI polls it on the jobs tick and:
+
+- shows a dim line under the input box while sub-agents run:
+  `agent 1: <task> · agent 2: <task>`. Numbers are the order they started in
+  the session and never change;
+- keeps a transcript for each sub-agent, routing updates by session id, and
+  marks each start and end in the main transcript (`agent 1 started: <task>`,
+  `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`);
+- `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
+  above the input box: up and down choose, enter switches, esc closes.
+  `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`
+  goes back. With no sub-agents it says so;
+- in a sub-agent's view the status line starts with `agent 2 ·`, the input
+  placeholder names who the message goes to, and the context and cost are that
+  session's. Enter steers the sub-agent while it runs and starts a new turn once
+  it has ended; `esc` (and `ctrl+c`) stop that sub-agent, not the main turn.
+  `ctrl+b` and the jobs line concern the main session only, and `ctrl+b` is
+  ignored here;
+- switches to main when the main session asks for permission, and when the main
+  turn ends while a sub-agent is on screen the status line says `main is ready`.
+
+Without the method none of this is shown, and the TUI behaves as before.
 
 Quitting (`/quit`, `ctrl+c` or `ctrl+d` when idle) stops the session's jobs, so
 the TUI first asks the agent which are running (`_studio-agent/jobs`, answered

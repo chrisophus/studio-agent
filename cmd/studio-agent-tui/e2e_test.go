@@ -375,7 +375,7 @@ func TestQuitWithNoJobsQuitsAtOnce(t *testing.T) {
 func TestSlashCompletion(t *testing.T) {
 	m := newModel(nil, options{})
 	m.width, m.height, m.ready = 100, 30, true
-	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+	m.Update(updateMsg{u: acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
 		AvailableCommands: []acp.AvailableCommand{
 			{Name: "mct-pr-ready", Description: "Get a PR ready"},
 			{Name: "mct-plan", Description: "Plan it"},
@@ -385,8 +385,8 @@ func TestSlashCompletion(t *testing.T) {
 	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
 
 	key("/")
-	if n := len(m.completions()); n != 6 {
-		t.Fatalf("/ matches %d, want 6", n)
+	if n := len(m.completions()); n != 7 {
+		t.Fatalf("/ matches %d, want 7", n)
 	}
 	if v := m.View(); !strings.Contains(v, "/help") || !strings.Contains(v, "Get a PR ready") {
 		t.Errorf("list not shown:\n%s", v)
@@ -435,7 +435,7 @@ func TestHelpWithoutSkillsHasNoCountLine(t *testing.T) {
 func TestCompletionMatchesAnywhereStartsFirst(t *testing.T) {
 	m := newModel(nil, options{})
 	m.width, m.height, m.ready = 100, 30, true
-	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+	m.Update(updateMsg{u: acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
 		AvailableCommands: []acp.AvailableCommand{{Name: "redline-setup"}, {Name: "setup-x"}}}}})
 	m.input.SetValue("/SETUP")
 	cs := m.completions()
@@ -459,7 +459,7 @@ func manyCommands(m *model, n int) {
 	for i := 0; i < n; i++ {
 		cs = append(cs, acp.AvailableCommand{Name: fmt.Sprintf("skill-%02d", i), Description: "a skill"})
 	}
-	m.Update(updateMsg{acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: cs}}})
+	m.Update(updateMsg{u: acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: cs}}})
 }
 
 func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
@@ -471,10 +471,10 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
-	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 35 more") {
+	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 36 more") {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 13; i++ {
 		m.key(tea.KeyMsg{Type: tea.KeyDown})
 	}
 	v = m.View()

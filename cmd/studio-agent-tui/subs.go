@@ -1,0 +1,297 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// Sub-agents run as sessions of their own. The TUI asks for them at
+// initialize (clientCapabilities._meta.subSessions); an agent that does not
+// name `_studio-agent/subs` in its reply's _meta gets none of this.
+
+const (
+	subsMethod      = "_studio-agent/subs"
+	mainPlaceholder = "Message (enter sends, alt+enter adds a line)"
+)
+
+// agentListsSubs says whether the agent declared the method that lists sub-agents.
+func agentListsSubs(r acp.InitializeResponse) bool {
+	raw, ok := r.Meta["subs"]
+	if !ok {
+		raw, ok = r.AgentCapabilities.Meta["subs"]
+	}
+	var name string
+	return ok && json.Unmarshal(raw, &name) == nil && name == subsMethod
+}
+
+// sub is one sub-agent of the session, with a transcript of its own.
+type sub struct {
+	n     int // the order they started in; never changes
+	id    acp.SessionId
+	task  string
+	state string // running, done, failed, cancelled
+	turns int
+	cost  float64
+	tr    transcript
+	// announced is set once the start line is in main's transcript.
+	announced bool
+}
+
+// subState is the model's part that concerns sub-agents.
+type subState struct {
+	subsOn     bool
+	subs       []*sub
+	viewing    *sub // nil: main is on screen
+	agentsOpen bool
+	agentsPick int
+	// mainReady is set when main's turn ended while a sub-agent was on screen.
+	mainReady bool
+}
+
+type (
+	subsMsg struct{ list []subJSON }
+	// subTurnDoneMsg ends a prompt sent to a sub-agent.
+	subTurnDoneMsg struct {
+		sid acp.SessionId
+		err error
+	}
+)
+
+type subJSON struct {
+	SessionId string  `json:"sessionId"`
+	Task      string  `json:"task"`
+	State     string  `json:"state"`
+	Turns     int     `json:"turns"`
+	CostUSD   float64 `json:"costUSD"`
+}
+
+// cur is the transcript on screen.
+func (m *model) cur() *transcript {
+	if m.viewing != nil {
+		return &m.viewing.tr
+	}
+	return &m.tr
+}
+
+func (m *model) subByID(id acp.SessionId) *sub {
+	for _, s := range m.subs {
+		if s.id == id {
+			return s
+		}
+	}
+	return nil
+}
+
+// subFor is the sub-agent an update belongs to, nil for the main session. An
+// update under an id that is neither starts a sub-agent's transcript.
+func (m *model) subFor(id acp.SessionId) *sub {
+	if !m.subsOn || id == "" || id == m.sid || m.sid == "" {
+		return nil
+	}
+	if s := m.subByID(id); s != nil {
+		return s
+	}
+	s := &sub{n: len(m.subs) + 1, id: id, state: "running"}
+	m.subs = append(m.subs, s)
+	return s
+}
+
+func (m *model) fetchSubs() tea.Cmd {
+	if !m.subsOn {
+		return nil
+	}
+	sid := m.sid
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		raw, err := m.conn.CallExtension(ctx, subsMethod, map[string]any{"sessionId": sid})
+		var r struct {
+			Subs []subJSON `json:"subs"`
+		}
+		if err != nil || json.Unmarshal(raw, &r) != nil {
+			return nil
+		}
+		return subsMsg{r.Subs}
+	}
+}
+
+func endWord(state string) string {
+	switch state {
+	case "cancelled":
+		return "stopped"
+	case "failed":
+		return "failed"
+	}
+	return "done"
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// applySubs takes the agent's list in, and marks each start and end in main's
+// transcript.
+func (m *model) applySubs(list []subJSON) {
+	for _, j := range list {
+		s := m.subByID(acp.SessionId(j.SessionId))
+		if s == nil {
+			s = &sub{n: len(m.subs) + 1, id: acp.SessionId(j.SessionId), state: "running"}
+			m.subs = append(m.subs, s)
+		}
+		if j.Task != "" {
+			s.task = j.Task
+		}
+		if !s.announced {
+			s.announced = true
+			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
+		}
+		wasRunning := s.state == "running"
+		s.state, s.turns, s.cost = j.State, j.Turns, j.CostUSD
+		if wasRunning && j.State != "running" {
+			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d %s · %d %s · %s",
+				s.n, endWord(j.State), s.turns, plural(s.turns, "turn", "turns"), costText(s.cost))})
+		}
+	}
+	m.layout()
+}
+
+func oneLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return s
+}
+
+func cut(s string, n int) string {
+	r := []rune(oneLine(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:max(n-1, 0)]) + "…"
+}
+
+// agentsLine is the line under the input box naming the running sub-agents.
+func (m *model) agentsLine() string {
+	if m.perm != nil || m.quitJobs != nil {
+		return ""
+	}
+	var run []*sub
+	for _, s := range m.subs {
+		if s.state == "running" {
+			run = append(run, s)
+		}
+	}
+	if len(run) == 0 {
+		return ""
+	}
+	per := max((m.width-10*len(run))/len(run), 10)
+	parts := make([]string, len(run))
+	for i, s := range run {
+		parts[i] = fmt.Sprintf("agent %d: %s", s.n, cut(s.task, per))
+	}
+	return dim.MaxWidth(max(m.width, 1)).Render(strings.Join(parts, " · "))
+}
+
+func (m *model) agentsListHeight() int {
+	if !m.agentsOpen {
+		return 0
+	}
+	return len(m.subs) + 1
+}
+
+func (m *model) agentsListView() string {
+	if !m.agentsOpen {
+		return ""
+	}
+	lines := []string{"main"}
+	for _, s := range m.subs {
+		lines = append(lines, fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
+			s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task)))
+	}
+	for i, l := range lines {
+		l = lipglossMax(l, m.width)
+		if i == m.agentsPick {
+			lines[i] = statusSt.Render(l)
+		} else {
+			lines[i] = dim.Render(l)
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func lipglossMax(s string, w int) string { return dim.MaxWidth(max(w-2, 20)).Render(s) }
+
+// switchTo puts a sub-agent (or, with nil, main) on screen.
+func (m *model) switchTo(s *sub) {
+	m.viewing, m.agentsOpen = s, false
+	if s == nil {
+		m.mainReady = false
+		m.input.Placeholder = mainPlaceholder
+	} else {
+		m.input.Placeholder = fmt.Sprintf("Message agent %d (enter %s)", s.n, "steers it while it runs, else starts a new turn")
+	}
+	m.layout()
+	m.vp.GotoBottom()
+}
+
+// agentsCommand handles /agents, /agents <n>, /agents main and /main.
+func (m *model) agentsCommand(arg string, isMain bool) {
+	if !m.subsOn || len(m.subs) == 0 {
+		m.note("no sub-agents in this session")
+		return
+	}
+	switch {
+	case isMain || arg == "main":
+		m.switchTo(nil)
+	case arg == "":
+		m.agentsOpen, m.agentsPick = true, 0
+		if m.viewing != nil {
+			m.agentsPick = m.viewing.n
+		}
+		m.layout()
+	default:
+		var n int
+		if _, err := fmt.Sscanf(arg, "%d", &n); err != nil || n < 1 || n > len(m.subs) {
+			m.note("no agent " + arg + " (/agents lists them)")
+			return
+		}
+		m.switchTo(m.subs[n-1])
+	}
+}
+
+// agentsKey handles keys while the list is open.
+func (m *model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "up":
+		m.agentsPick = max(m.agentsPick-1, 0)
+	case "down":
+		m.agentsPick = min(m.agentsPick+1, len(m.subs))
+	case "enter":
+		if m.agentsPick == 0 {
+			m.switchTo(nil)
+		} else {
+			m.switchTo(m.subs[m.agentsPick-1])
+		}
+		return m, nil
+	case "esc":
+		m.agentsOpen = false
+		m.layout()
+	}
+	return m, nil
+}
+
+// cancelSub stops the sub-agent on screen.
+func (m *model) cancelSub() {
+	sb := m.viewing
+	if sb == nil || sb.state != "running" {
+		return
+	}
+	go func() { _ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: sb.id}) }()
+}
