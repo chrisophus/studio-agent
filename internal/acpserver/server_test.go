@@ -106,13 +106,19 @@ func connectWith(t *testing.T, cfg *config.Config) (*acp.ClientSideConnection, *
 // connectClient is connectWith with a client of the test's own.
 func connectClient(t *testing.T, cfg *config.Config, client acp.Client) *acp.ClientSideConnection {
 	t.Helper()
+	return connectCaps(t, cfg, client, acp.ClientCapabilities{})
+}
+
+// connectCaps is connectClient with the capabilities the client declares.
+func connectCaps(t *testing.T, cfg *config.Config, client acp.Client, caps acp.ClientCapabilities) *acp.ClientSideConnection {
+	t.Helper()
 	toAgentR, toAgentW := io.Pipe()
 	toClientR, toClientW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientW.Close() })
 	go func() { _ = Serve(ctx, cfg, toAgentR, toClientW) }()
 	conn := acp.NewClientSideConnection(client, toAgentW, toClientR)
-	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber, ClientCapabilities: caps}); err != nil {
 		t.Fatal(err)
 	}
 	return conn

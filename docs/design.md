@@ -156,6 +156,16 @@ for the next prompt (in memory only), and the event log says so
 prompt. Without the flag a busy session still refuses. This is the agent's
 only mid-turn input; interrupting is `session/cancel`.
 
+A sub-agent is a session in the same process. When the driver sent
+`clientCapabilities._meta.subSessions`, each session gets a `SubHost` (the ACP
+server): `helperSub` tells it before the sub-agent's first turn, and the server
+registers the sub-agent in its session map under its own id, streams its Events
+as updates under that id, and gives the turn a context that `session/cancel`
+on that id ends. Steers, and later turns without a steer, then go through the
+ordinary `session/prompt` path; a continued turn is charged to the parent's
+ledger as `sub`. The sub-agent's `meta.json` carries `parent`, which keeps it
+out of `session/list` and makes a reloaded one refuse unasked confirmations.
+
 The same backend drives any other ACP agent, which is why the protocol was
 chosen over a private one.
 

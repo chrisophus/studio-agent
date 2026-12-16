@@ -39,11 +39,17 @@ type server struct {
 	prompted map[acp.SessionId]bool
 	// prompts counts the running Prompt calls; Serve waits for them.
 	prompts sync.WaitGroup
+	// subSessions is set when the driver asked for sub-agents as sessions.
+	subSessions bool
+	// subs are the sub-agents of each open session, oldest first, and subOf
+	// finds one by its own id.
+	subs  map[acp.SessionId][]*subInfo
+	subOf map[acp.SessionId]*subInfo
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}}
+	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -72,8 +78,18 @@ var (
 	_ acp.AgentLoader = (*server)(nil)
 )
 
-func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.InitializeResponse, error) {
 	v := version.Get()
+	var subs bool
+	_ = json.Unmarshal(p.ClientCapabilities.Meta["subSessions"], &subs)
+	s.mu.Lock()
+	s.subSessions = subs
+	s.mu.Unlock()
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "commit": v.Commit, "modified": v.Modified}
+	if subs {
+		// The driver asked for sub-agents as sessions: say the method that lists them.
+		agentMeta["subs"] = SubsMethod
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       &acp.Implementation{Name: "studio-agent", Version: v.String()},
@@ -94,7 +110,7 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 		// session/request_permission.
 		// "steer" tells a driver it may send a session/prompt with _meta.steer to a busy session
 		// (Prompt). A build without the field may refuse such a prompt.
-		Meta: meta(map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "commit": v.Commit, "modified": v.Modified}),
+		Meta: meta(agentMeta),
 	}, nil
 }
 
@@ -180,6 +196,7 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	s.mu.Lock()
 	s.sessions[id] = sess
 	s.mu.Unlock()
+	s.attach(sess)
 	resp := map[string]any{"sessionDir": sess.Dir}
 	if on, model := sess.Confirming(); on {
 		resp["confirm"] = map[string]any{"mode": config.ConfirmDestructive, "decisionModel": model}
@@ -314,6 +331,9 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 		return nil, invalid("no session %s: %v", id, err)
 	}
 	s.sessions[id] = sess
+	if s.subSessions {
+		sess.SetSubHost(subHost{s})
+	}
 	return sess, nil
 }
 
@@ -441,6 +461,7 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	s.mu.Lock()
 	s.sessions[id] = fork
 	s.mu.Unlock()
+	s.attach(fork)
 	return acp.UnstableForkSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": fork.Dir})}, nil
 }
 
@@ -449,6 +470,9 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 // listed too; LoadSession says why it cannot be opened. Newest change first.
 func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	resp := acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}
+	s.mu.Lock()
+	hideSubs := s.subSessions
+	s.mu.Unlock()
 	root := filepath.Join(agent.Home(), "sessions")
 	entries, _ := os.ReadDir(root)
 	type item struct {
@@ -458,7 +482,7 @@ func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp
 	var items []item
 	for _, e := range entries {
 		sum, err := agent.Peek(filepath.Join(root, e.Name()))
-		if err != nil || (p.Cwd != nil && *p.Cwd != sum.Meta.Cwd) {
+		if err != nil || (hideSubs && sum.Meta.Parent != "") || (p.Cwd != nil && *p.Cwd != sum.Meta.Cwd) {
 			continue
 		}
 		info := acp.SessionInfo{SessionId: acp.SessionId(sum.Meta.ID), Cwd: sum.Meta.Cwd}
@@ -520,6 +544,8 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 	if sess != nil {
 		sess.Close()
 	}
+	s.dropSubs(ctx, p.SessionId)
+	s.forgetSub(p.SessionId)
 	return acp.CloseSessionResponse{}, nil
 }
 
@@ -540,6 +566,8 @@ func (s *server) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) 
 	if sess != nil {
 		sess.Close()
 	}
+	s.dropSubs(ctx, p.SessionId)
+	s.forgetSub(p.SessionId)
 	return acp.DeleteSessionResponse{}, os.RemoveAll(dir)
 }
 
@@ -663,6 +691,10 @@ const BackgroundMethod = "_studio-agent/background"
 // {"jobs": ["job 1: make test", ...]}.
 const JobsMethod = "_studio-agent/jobs"
 
+// SubsMethod is the extension method that lists a session's sub-agents
+// started in this process. Params {"sessionId": <parent>}.
+const SubsMethod = "_studio-agent/subs"
+
 // ContextMethod is the extension method a client sends to learn what the
 // session's context holds. Params {"sessionId": ...}; the reply is
 // agent.ContextInfo, with no model call.
@@ -707,7 +739,7 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -724,6 +756,8 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return nil, invalid("no open session %s", p.SessionId)
 	}
 	switch method {
+	case SubsMethod:
+		return map[string][]subJSON{"subs": s.listSubs(p.SessionId)}, nil
 	case ContextMethod:
 		return sess.Context(), nil
 	case CompactMethod:
@@ -881,33 +915,80 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}()
 	defer endPrompt()
 
-	// Updates still go out after a cancel, so the client sees how the
-	// stopped commands ended. The bash calls of one reply run at the same
-	// time, so updates may come from several goroutines; they go out one at
-	// a time.
-	var sending sync.Mutex
-	send := func(u acp.SessionUpdate) {
-		sending.Lock()
-		defer sending.Unlock()
-		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: p.SessionId, Update: u})
-	}
+	text, images := promptParts(p.Prompt)
+	text = expandSkill(text, sess.Skills())
 	s.mu.Lock()
 	first := !s.prompted[p.SessionId]
 	s.prompted[p.SessionId] = true
+	info := s.subOf[p.SessionId]
 	s.mu.Unlock()
-	if first {
+	askable := info == nil && sess.Meta.Parent == ""
+	if first && info == nil {
 		s.sendCommands(context.WithoutCancel(ctx), p.SessionId, sess)
 	}
 	deadline, err := promptDeadline(p.Meta, time.Now())
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	text, images := promptParts(p.Prompt)
-	text = expandSkill(text, sess.Skills())
+	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
+	if info != nil {
+		// A turn continued in a sub-agent: the parent is not told, but pays.
+		info.setState("running")
+		ev.Usage = info.watch(ev.Usage)
+	}
+	res, err := sess.Prompt(ctx, text, images, ev)
+	if info != nil {
+		agent.ChargeSub(info.parentDir, sess, res.Usage, res.Cost)
+		info.finish(res.Stop, err)
+	}
+	usage := promptUsage(res.Usage)
+	// costUSD is the session's running total; promptCostUSD is this
+	// prompt's alone, helper calls included.
+	numbers := map[string]any{"costUSD": sess.Cost(), "promptCostUSD": res.Cost,
+		"turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context,
+		// Where this prompt's time went, how much of its input the cache
+		// served, which tier ran it and which finish checks it flagged.
+		"modelSeconds": res.ModelSeconds, "commandSeconds": res.CommandSeconds,
+		"cacheReadShare": res.Usage.CacheReadShare(), "tier": sess.Meta.Tier,
+		"checksFlagged": res.ChecksFlagged, "timeLimitNoteShown": res.LimitNoteShown}
+	if err != nil {
+		// What the prompt spent before it failed goes with the error, so
+		// the client can still count it.
+		numbers["error"], numbers["usage"] = err.Error(), usage
+		return acp.PromptResponse{}, acp.NewRequestError(-32603, err.Error(), numbers)
+	}
+	numbers["detail"] = res.Detail
+	resp := acp.PromptResponse{Usage: usage, Meta: meta(numbers)}
+	switch res.Stop {
+	case "cancelled":
+		resp.StopReason = acp.StopReasonCancelled
+	case llm.StopRefusal:
+		resp.StopReason = acp.StopReasonRefusal
+	case llm.StopMaxTokens, llm.StopContext:
+		resp.StopReason = acp.StopReasonMaxTokens
+	default:
+		resp.StopReason = acp.StopReasonEndTurn
+	}
+	return resp, nil
+}
+
+// eventsFor is the Events that send a turn's progress to the client as updates
+// under session id. A prompt's updates still go out after a cancel, so the
+// client sees how the stopped commands ended. askable says the client can be
+// asked about a flagged command.
+func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Session, deadline time.Time, askable bool) agent.Events {
+	// The bash calls of one reply run at the same time, so updates may come
+	// from several goroutines; they go out one at a time.
+	var sending sync.Mutex
+	send := func(u acp.SessionUpdate) {
+		sending.Lock()
+		defer sending.Unlock()
+		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: id, Update: u})
+	}
 	// What each running command found in the tree before it started.
 	var snapMu sync.Mutex
 	snaps := map[string]*snapshot{}
-	res, err := sess.Prompt(ctx, text, images, agent.Events{
+	ev := agent.Events{
 		Deadline: deadline,
 		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },
@@ -950,43 +1031,20 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		// The framework's own guidance shows as reasoning: the client sees
 		// it without it becoming part of the agent's answer.
 		Confirm: func(ctx context.Context, r agent.ConfirmRequest) agent.ConfirmAnswer {
-			return s.askPermission(ctx, p.SessionId, r)
+			return s.askPermission(ctx, id, r)
 		},
 		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
 		Tier: func(c agent.TierChoice) {
 			send(acp.UpdateAgentThoughtText(c.String() + "\n"))
-			s.sendConfigOptions(ctx, p.SessionId, sess)
+			if askable {
+				s.sendConfigOptions(ctx, id, sess)
+			}
 		},
-	})
-	usage := promptUsage(res.Usage)
-	// costUSD is the session's running total; promptCostUSD is this
-	// prompt's alone, helper calls included.
-	numbers := map[string]any{"costUSD": sess.Cost(), "promptCostUSD": res.Cost,
-		"turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context,
-		// Where this prompt's time went, how much of its input the cache
-		// served, which tier ran it and which finish checks it flagged.
-		"modelSeconds": res.ModelSeconds, "commandSeconds": res.CommandSeconds,
-		"cacheReadShare": res.Usage.CacheReadShare(), "tier": sess.Meta.Tier,
-		"checksFlagged": res.ChecksFlagged, "timeLimitNoteShown": res.LimitNoteShown}
-	if err != nil {
-		// What the prompt spent before it failed goes with the error, so
-		// the client can still count it.
-		numbers["error"], numbers["usage"] = err.Error(), usage
-		return acp.PromptResponse{}, acp.NewRequestError(-32603, err.Error(), numbers)
 	}
-	numbers["detail"] = res.Detail
-	resp := acp.PromptResponse{Usage: usage, Meta: meta(numbers)}
-	switch res.Stop {
-	case "cancelled":
-		resp.StopReason = acp.StopReasonCancelled
-	case llm.StopRefusal:
-		resp.StopReason = acp.StopReasonRefusal
-	case llm.StopMaxTokens, llm.StopContext:
-		resp.StopReason = acp.StopReasonMaxTokens
-	default:
-		resp.StopReason = acp.StopReasonEndTurn
+	if !askable {
+		ev.Confirm = nil
 	}
-	return resp, nil
+	return ev
 }
 
 // promptDeadline reads the limit a driver set for a prompt: _meta.deadline
