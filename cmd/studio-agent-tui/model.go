@@ -289,7 +289,7 @@ func (m *model) layout() {
 		return
 	}
 	m.input.SetWidth(m.width - 2)
-	inputH := m.input.Height() + 3 + m.completionHeight() // box borders + status bar + list
+	inputH := m.input.Height() + 4 + m.completionHeight() // box borders + blank line + status bar + list
 	if m.jobsLine() != "" {
 		inputH++
 	}
@@ -927,9 +927,9 @@ func (m *model) render() string {
 }
 
 // renderUser draws a user entry as a full-width block with a gray background
-// on every line; the "you" label keeps its colour and bold.
+// on every line; the "> " label keeps its colour and bold.
 func renderUser(text string, w int) string {
-	const label = "you "
+	const label = "> "
 	lines := strings.Split(lipgloss.NewStyle().Width(w).Render(label+text), "\n")
 	for i, l := range lines {
 		if i == 0 {
@@ -1064,7 +1064,7 @@ func (m *model) View() string {
 	if line := m.agentsLine(); line != "" {
 		bottom += "\n" + line
 	}
-	return m.vp.View() + "\n" + m.statusLine() + "\n" + m.completionView() + m.agentsListView() + bottom
+	return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.completionView() + m.agentsListView() + bottom
 }
 
 // agentDied says the conversation ended because the agent process did.

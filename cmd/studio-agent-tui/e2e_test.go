@@ -533,3 +533,33 @@ func TestJobsLineShowsABackgroundedCommand(t *testing.T) {
 	r.waitFor("carrying on")
 	r.waitFor("job 1: echo started; sleep 20")
 }
+
+func TestUserMessageStartsWithPromptMarkAndStatusBarHasBlankLineAbove(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(connectedMsg{sid: "s"})
+	for i := 0; i < 100; i++ {
+		m.tr.add(entry{kind: kindNote, text: "filler"})
+	}
+	m.tr.add(entry{kind: kindUser, text: "hello"})
+	m.tr.add(entry{kind: kindNote, text: "last line"})
+	m.refresh()
+	m.vp.GotoBottom()
+	plain := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(m.View(), "")
+	lines := strings.Split(plain, "\n")
+	if len(lines) > 30 {
+		t.Errorf("view is %d lines, more than the window's 30", len(lines))
+	}
+	if !strings.Contains(plain, "> hello") || strings.Contains(plain, "you hello") {
+		t.Errorf("user line lacks the > mark:\n%s", plain)
+	}
+	status := -1
+	for i, l := range lines {
+		if strings.Contains(l, "ready") && i > 0 && strings.TrimSpace(lines[i-1]) == "" {
+			status = i
+		}
+	}
+	if status < 0 {
+		t.Errorf("no blank line above the status bar:\n%s", plain)
+	}
+}
