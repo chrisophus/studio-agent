@@ -6,6 +6,8 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,6 +114,66 @@ func TestInstallScript(t *testing.T) {
 		out, err := runInstall(t, release, t.TempDir(), "STUDIO_AGENT_OS=windows")
 		if err == nil || !strings.Contains(out, "no build for operating system 'windows'") {
 			t.Fatalf("want an OS refusal, got err=%v\n%s", err, out)
+		}
+	})
+}
+
+// toolsWithout returns a PATH directory holding the tools the script needs,
+// except those named in skip.
+func toolsWithout(t *testing.T, skip ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, n := range []string{"sh", "sed", "tr", "head", "awk", "tar", "mktemp", "rm", "cp", "chmod", "mv", "mkdir", "uname", "sha256sum", "shasum", "curl", "wget", "cat", "dirname"} {
+		skipped := false
+		for _, s := range skip {
+			skipped = skipped || s == n
+		}
+		if p, err := exec.LookPath(n); err == nil && !skipped {
+			os.Symlink(p, filepath.Join(dir, n))
+		}
+	}
+	return dir
+}
+
+func TestInstallLatestLookup(t *testing.T) {
+	const archive = "studio-agent_1.2.3_linux_amd64.tar.gz"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/releases/tag/v1.2.3", http.StatusFound)
+	})
+	mux.HandleFunc("/releases/tag/", func(w http.ResponseWriter, r *http.Request) {})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	dead := httptest.NewServer(http.NotFoundHandler())
+	defer dead.Close()
+
+	for _, tool := range []string{"curl", "wget"} {
+		other := map[string]string{"curl": "wget", "wget": "curl"}[tool]
+		t.Run(tool, func(t *testing.T) {
+			if _, err := exec.LookPath(tool); err != nil {
+				t.Skipf("no %s", tool)
+			}
+			path := toolsWithout(t, other)
+			release := fakeRelease(t, archive)
+			// The download itself needs curl for file://, so only the lookup is
+			// under test: a missing tag in the output of the install is enough.
+			out, _ := runInstall(t, release, filepath.Join(t.TempDir(), "bin"),
+				"STUDIO_AGENT_VERSION=", "STUDIO_AGENT_BASE_URL=",
+				"STUDIO_AGENT_RELEASES_URL="+srv.URL+"/releases", "PATH="+path)
+			if !strings.Contains(out, "Downloading studio-agent v1.2.3 for") {
+				t.Errorf("tag not taken from the redirect:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("failure", func(t *testing.T) {
+		release := fakeRelease(t, archive)
+		out, err := runInstall(t, release, t.TempDir(),
+			"STUDIO_AGENT_VERSION=", "STUDIO_AGENT_BASE_URL=",
+			"STUDIO_AGENT_RELEASES_URL="+dead.URL+"/releases")
+		want := "set STUDIO_AGENT_VERSION to a release from https://github.com/chrisophus/studio-agent/releases"
+		if err == nil || !strings.Contains(out, want) {
+			t.Fatalf("want the new message, got err=%v\n%s", err, out)
 		}
 	})
 }

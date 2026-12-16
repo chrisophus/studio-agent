@@ -27,7 +27,9 @@ go install github.com/chrisophus/studio-agent/cmd/studio-agent@latest
 ```
 
 `install.sh` installs the latest release, or the one in `STUDIO_AGENT_VERSION`
-(for example `v1.2.3`), into `$INSTALL_DIR` (`~/.local/bin` by default). It
+(for example `v1.2.3`). It finds the latest release from the redirect of
+`github.com/<repo>/releases/latest`, not the GitHub API, so GitHub's
+per-address API rate limit does not apply. Files go into `$INSTALL_DIR` (`~/.local/bin` by default). It
 checks the archive's SHA-256 against the release's `checksums.txt`, needs no
 `sudo`, and says so when the directory is not on your `PATH`. Check the result
 with `studio-agent version`.
