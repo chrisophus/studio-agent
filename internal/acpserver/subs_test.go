@@ -227,11 +227,34 @@ func TestSubAgentCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := f.Messages(2)
-	if !strings.Contains(msgs[len(msgs)-1], "did not finish") {
+	if !strings.Contains(msgs[len(msgs)-1], "the sub-agent was stopped by the user before it finished; do not start it again unless asked") {
 		t.Errorf("parent's command result: %v", msgs)
+	}
+	events, _ := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(parent), agent.EventsFile))
+	if !strings.Contains(string(events), `"by":"driver"`) || !strings.Contains(string(events), `"stop":"cancelled"`) {
+		t.Errorf("sub_end lacks by driver: %s", events)
 	}
 	if got := listSubs(t, conn, parent); got[0].State != "cancelled" {
 		t.Errorf("state: %+v", got)
+	}
+}
+
+func TestParentCancelKeepsTheOldSubAgentText(t *testing.T) {
+	conn, _, _, sess, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent sub "wait"`}},
+		fakellm.Step{Commands: []string{subWait}},
+		fakellm.Step{Text: "parent done"},
+	)
+	parent := sess.SessionId
+	done := promptAsync(conn, parent, "go")
+	waitFor(t, "the sub-agent's command", func() bool { _, err := os.Stat(filepath.Join(cwd, "started")); return err == nil })
+	if err := conn.Cancel(context.Background(), acp.CancelNotification{SessionId: parent}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	events, _ := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(parent), agent.EventsFile))
+	if strings.Contains(string(events), `"by":"driver"`) {
+		t.Errorf("by driver on a parent cancel: %s", events)
 	}
 }
 

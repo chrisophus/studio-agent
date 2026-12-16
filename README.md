@@ -455,7 +455,7 @@ and sub-agents started outside a session are unchanged.
 
 - **Link.** The sub-agent's `meta.json` has `parent`, the parent session's id.
   The parent's event log gets `sub_start` (`session`, `tier`, the first 200
-  characters of the task) and `sub_end` (`session`, `stop`, `turns`, `cost`).
+  characters of the task) and `sub_end` (`session`, `stop`, `turns`, `cost`, and `by: "driver"` when the user stopped the sub-agent).
 - **Registered.** While the parent is open, each of its sub-agents is an open
   session under its own id, from its start until the parent is closed or
   deleted. `session/list` does not list them.

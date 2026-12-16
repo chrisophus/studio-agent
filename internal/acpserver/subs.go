@@ -25,10 +25,12 @@ type subInfo struct {
 	tier      string
 	started   time.Time
 
-	mu    sync.Mutex
-	state string
-	turns int
-	cost  float64
+	mu sync.Mutex
+	// stopped is set when the driver cancelled the turn the parent started.
+	stopped bool
+	state   string
+	turns   int
+	cost    float64
 }
 
 func (i *subInfo) setState(st string) {
@@ -154,7 +156,7 @@ type subHost struct{ s *server }
 
 // SubStart registers a sub-agent before its first turn and returns what that
 // turn runs with.
-func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task, tier string) (context.Context, agent.Events, func(string, error)) {
+func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task, tier string) (context.Context, agent.Events, func(string, error) bool) {
 	s := h.s
 	id := acp.SessionId(sub.Meta.ID)
 	if len(task) > 200 {
@@ -168,7 +170,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 		// dropSubs may have run already, so register nothing and stop the turn.
 		s.mu.Unlock()
 		cancel()
-		return pctx, agent.Events{}, func(string, error) {}
+		return pctx, agent.Events{}, func(string, error) bool { return false }
 	}
 	s.sessions[id] = sub
 	s.subOf[id] = info
@@ -179,12 +181,17 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	s.mu.Unlock()
 	ev := s.eventsFor(pctx, id, sub, time.Time{}, false)
 	ev.Usage = info.watch(ev.Usage)
-	return pctx, ev, func(stop string, err error) {
+	return pctx, ev, func(stop string, err error) bool {
 		info.finish(stop, err)
 		s.mu.Lock()
 		delete(s.busy, id)
 		delete(s.cancels, id)
 		s.mu.Unlock()
+		info.mu.Lock()
+		byDriver := info.stopped && stop == "cancelled"
+		info.stopped = false
+		info.mu.Unlock()
 		cancel()
+		return byDriver
 	}
 }
