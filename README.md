@@ -165,7 +165,7 @@ know; `cache_write_1h` sets the one-hour cache write price; `long` is optional
 and gives the rates for a request whose prompt, input plus cache-read plus
 cache-write tokens, is over `long.over` tokens: `over`, `in`, `out`,
 `cache_read`, `cache_write` and `cache_write_1h`; the whole request, output
-included, pays them (a config `long` needs `over`, `in` and `out` above zero, or the config is refused). Without `long` there is one rate. The built-in
+included, pays them (a config `long` needs `over`, `in`, `out`, `cache_read` and `cache_write` above zero, or the config is refused). Without `long` there is one rate. The built-in
 `claude-haiku-5-5` price has one at 100,000 tokens), `headers`,
 `extra` (merged into every request body), and `cache_ttl`.
 

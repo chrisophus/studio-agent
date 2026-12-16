@@ -362,3 +362,20 @@ func TestDecisionEmptyURLRefused(t *testing.T) {
 		t.Errorf("err = %v, want a refusal naming url", err)
 	}
 }
+
+func TestLongPriceRefused(t *testing.T) {
+	body := `{"tiers": {"cheap": {"api": "anthropic", "model": "m", "price": {"in": 1, "out": 2, "cache_read": 0.1, "cache_write": 1, "long": {"over": 100, "in": 5, "out": 10}}}}}`
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", p)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "price.long needs") {
+		t.Errorf("err = %v", err)
+	}
+	good := strings.Replace(body, `"out": 10}`, `"out": 10, "cache_read": 0.5, "cache_write": 6}`, 1)
+	c := load(t, good)
+	if l := c.Tiers["cheap"].Price.Long; l == nil || l.Over != 100 {
+		t.Errorf("long = %+v", l)
+	}
+}

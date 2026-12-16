@@ -547,9 +547,13 @@ func TestCheckPriceLong(t *testing.T) {
 	if bad.CheckPrice("x") == nil {
 		t.Error("long price without over accepted")
 	}
-	ok := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{Over: 10, In: 5, Out: 10}}}
+	ok := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{Over: 10, In: 5, Out: 10, CacheRead: 1, CacheWrite: 6}}}
 	if err := ok.CheckPrice("x"); err != nil {
 		t.Error(err)
+	}
+	noCache := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{Over: 10, In: 5, Out: 10}}}
+	if noCache.CheckPrice("x") == nil {
+		t.Error("long price without cache rates accepted")
 	}
 	u := Usage{In: 11}
 	if got := ok.PriceOf().For(u).In; got != 5 {

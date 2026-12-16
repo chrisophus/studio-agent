@@ -121,13 +121,13 @@ func (p Price) For(u Usage) Price {
 }
 
 // CheckPrice refuses a configured long-prompt price without a positive
-// limit or without input and output rates.
+// limit or without input, output, cache-read and cache-write rates.
 func (m Model) CheckPrice(tier string) error {
 	if m.Price == nil || m.Price.Long == nil {
 		return nil
 	}
-	if l := m.Price.Long; l.Over <= 0 || l.In <= 0 || l.Out <= 0 {
-		return fmt.Errorf("tier %q: price.long needs over, in and out above zero", tier)
+	if l := m.Price.Long; l.Over <= 0 || l.In <= 0 || l.Out <= 0 || l.CacheRead <= 0 || l.CacheWrite <= 0 {
+		return fmt.Errorf("tier %q: price.long needs over, in, out, cache_read and cache_write above zero", tier)
 	}
 	return nil
 }
