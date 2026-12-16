@@ -273,6 +273,13 @@ func stopBrowser(b *sessionBrowser) {
 		_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
 		<-b.done
 	}
+	// Chromium's helper processes share the group and can outlive the main
+	// one, still writing to the profile; kill them and wait until they are gone.
+	pgid := b.cmd.Process.Pid
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	for i := 0; i < 100 && syscall.Kill(-pgid, 0) == nil; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // closeBrowser ends the session's browser, if it runs.
