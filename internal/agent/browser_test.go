@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,5 +193,21 @@ func TestNoBrowserErrorNamesPaths(t *testing.T) {
 	res := s.runBrowser(context.Background())
 	if !strings.Contains(res.Error, root) || !strings.Contains(res.Error, playwrightDefault) {
 		t.Fatalf("error = %q, want the searched paths", res.Error)
+	}
+}
+
+func TestStopBrowserKillsHelpersThatOutliveTheMainProcess(t *testing.T) {
+	// The main process exits on SIGTERM while a helper in its group ignores it.
+	cmd := exec.Command("sh", "-c", `(trap '' TERM; exec sleep 300) & trap 'exit 0' TERM; while :; do sleep 0.1; done`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	b := &sessionBrowser{cmd: cmd, done: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(b.done) }()
+	time.Sleep(300 * time.Millisecond)
+	stopBrowser(b)
+	if err := syscall.Kill(-cmd.Process.Pid, 0); err == nil {
+		t.Fatal("processes of the browser's group are still running after stopBrowser")
 	}
 }
