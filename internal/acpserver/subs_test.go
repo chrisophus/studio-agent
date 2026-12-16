@@ -298,3 +298,40 @@ func TestClosingTheParentStopsAContinuedSubAgentTurn(t *testing.T) {
 		t.Errorf("the sub-agent's directory changed after the close:\n%s\n--\n%s", before, after)
 	}
 }
+
+func TestListShowsSubAgentsOnlyWithTheCapability(t *testing.T) {
+	for _, caps := range []bool{false, true} {
+		conn, _, _, sess, _ := subSetup(t, caps,
+			fakellm.Step{Commands: []string{`studio-agent sub "look"`}},
+			fakellm.Step{Text: "sub reply"},
+			fakellm.Step{Text: "parent done"},
+		)
+		prompt(t, conn, sess.SessionId, "go")
+		list, err := conn.ListSessions(context.Background(), acp.ListSessionsRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := 2; caps == false && len(list.Sessions) != want {
+			t.Errorf("without the capability the list has %d sessions, want %d", len(list.Sessions), want)
+		}
+		if caps && len(list.Sessions) != 1 {
+			t.Errorf("with the capability the list has %d sessions, want 1", len(list.Sessions))
+		}
+	}
+}
+
+func TestClosingASubAgentByItsOwnIdForgetsIt(t *testing.T) {
+	conn, _, _, sess, _ := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent sub "look"`}},
+		fakellm.Step{Text: "sub reply"},
+		fakellm.Step{Text: "parent done"},
+	)
+	prompt(t, conn, sess.SessionId, "go")
+	sub := acp.SessionId(listSubs(t, conn, sess.SessionId)[0].SessionId)
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: sub}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn, sess.SessionId); len(got) != 0 {
+		t.Errorf("a closed sub-agent is still listed: %+v", got)
+	}
+}

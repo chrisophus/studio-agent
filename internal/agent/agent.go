@@ -357,6 +357,8 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
+	// A fork of a sub-agent has no one to ask either.
+	s.refuseUnasked = s.Meta.Parent != ""
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
 	}

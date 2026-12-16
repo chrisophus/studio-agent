@@ -467,6 +467,9 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 // listed too; LoadSession says why it cannot be opened. Newest change first.
 func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	resp := acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}
+	s.mu.Lock()
+	hideSubs := s.subSessions
+	s.mu.Unlock()
 	root := filepath.Join(agent.Home(), "sessions")
 	entries, _ := os.ReadDir(root)
 	type item struct {
@@ -476,7 +479,7 @@ func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp
 	var items []item
 	for _, e := range entries {
 		sum, err := agent.Peek(filepath.Join(root, e.Name()))
-		if err != nil || sum.Meta.Parent != "" || (p.Cwd != nil && *p.Cwd != sum.Meta.Cwd) {
+		if err != nil || (hideSubs && sum.Meta.Parent != "") || (p.Cwd != nil && *p.Cwd != sum.Meta.Cwd) {
 			continue
 		}
 		info := acp.SessionInfo{SessionId: acp.SessionId(sum.Meta.ID), Cwd: sum.Meta.Cwd}
@@ -539,6 +542,7 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 		sess.Close()
 	}
 	s.dropSubs(ctx, p.SessionId)
+	s.forgetSub(p.SessionId)
 	return acp.CloseSessionResponse{}, nil
 }
 
@@ -560,6 +564,7 @@ func (s *server) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) 
 		sess.Close()
 	}
 	s.dropSubs(ctx, p.SessionId)
+	s.forgetSub(p.SessionId)
 	return acp.DeleteSessionResponse{}, os.RemoveAll(dir)
 }
 
@@ -766,6 +771,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	s.prompted[p.SessionId] = true
 	info := s.subOf[p.SessionId]
 	s.mu.Unlock()
+	askable := info == nil && sess.Meta.Parent == ""
 	if first && info == nil {
 		s.sendCommands(context.WithoutCancel(ctx), p.SessionId, sess)
 	}
@@ -773,7 +779,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, info == nil)
+	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
 	if info != nil {
 		// A turn continued in a sub-agent: the parent is not told, but pays.
 		info.setState("running")

@@ -130,6 +130,26 @@ func (s *server) dropSubs(ctx context.Context, parent acp.SessionId) {
 	}
 }
 
+// forgetSub removes a sub-agent that was closed or deleted by its own id from
+// the lists, so it is no longer listed or treated as registered.
+func (s *server) forgetSub(id acp.SessionId) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info := s.subOf[id]
+	if info == nil {
+		return
+	}
+	delete(s.subOf, id)
+	delete(s.prompted, id)
+	kept := s.subs[info.parent][:0:0]
+	for _, i := range s.subs[info.parent] {
+		if i != info {
+			kept = append(kept, i)
+		}
+	}
+	s.subs[info.parent] = kept
+}
+
 type subHost struct{ s *server }
 
 // SubStart registers a sub-agent before its first turn and returns what that
