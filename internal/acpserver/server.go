@@ -672,7 +672,18 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 		err = sess.SetEffort(value)
 	}
 	if err != nil {
-		return acp.SetSessionConfigOptionResponse{}, invalid("%v", err)
+		note := ""
+		if trimmed.Cost > 0 {
+			note = fmt.Sprintf(" (the trim before it cost $%.4f", trimmed.Cost)
+			if trimmed.By != "" {
+				note += ", and the conversation was trimmed"
+			}
+			note += ")"
+		}
+		if ctx.Err() != nil {
+			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("the model change was cancelled%s: %w", note, err)
+		}
+		return acp.SetSessionConfigOptionResponse{}, invalid("%v%s", err, note)
 	}
 	s.sendConfigOptions(ctx, r.SessionId, sess)
 	if r.ConfigId == optionModel {
