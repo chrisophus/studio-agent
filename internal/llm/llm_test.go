@@ -541,3 +541,18 @@ func TestHaikuLongPromptCost(t *testing.T) {
 	o := Model{Model: "claude-opus-5-5"}.PriceOf()
 	near(Usage{In: 200_000, Out: 1000}.Cost(o), (200_000*4+1000*20)/1e6)
 }
+
+func TestCheckPriceLong(t *testing.T) {
+	bad := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{In: 5, Out: 10}}}
+	if bad.CheckPrice("x") == nil {
+		t.Error("long price without over accepted")
+	}
+	ok := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{Over: 10, In: 5, Out: 10}}}
+	if err := ok.CheckPrice("x"); err != nil {
+		t.Error(err)
+	}
+	u := Usage{In: 11}
+	if got := ok.PriceOf().For(u).In; got != 5 {
+		t.Errorf("For in = %v", got)
+	}
+}

@@ -111,11 +111,30 @@ func (u Usage) CacheReadShare() float64 {
 	return float64(u.CacheRead) / float64(in)
 }
 
+// For is the rates a request with usage u pays: the long-prompt rates when
+// its prompt is over the limit, else p itself.
+func (p Price) For(u Usage) Price {
+	if l := p.Long; l != nil && u.In+u.CacheRead+u.CacheWrite > l.Over {
+		return Price{In: l.In, Out: l.Out, CacheRead: l.CacheRead, CacheWrite: l.CacheWrite, CacheWrite1h: l.CacheWrite1h}
+	}
+	return p
+}
+
+// CheckPrice refuses a configured long-prompt price without a positive
+// limit or without input and output rates.
+func (m Model) CheckPrice(tier string) error {
+	if m.Price == nil || m.Price.Long == nil {
+		return nil
+	}
+	if l := m.Price.Long; l.Over <= 0 || l.In <= 0 || l.Out <= 0 {
+		return fmt.Errorf("tier %q: price.long needs over, in and out above zero", tier)
+	}
+	return nil
+}
+
 // Cost is the price of u in dollars.
 func (u Usage) Cost(p Price) float64 {
-	if l := p.Long; l != nil && u.In+u.CacheRead+u.CacheWrite > l.Over {
-		p = Price{In: l.In, Out: l.Out, CacheRead: l.CacheRead, CacheWrite: l.CacheWrite}
-	}
+	p = p.For(u)
 	return (float64(u.In)*p.In + float64(u.Out)*p.Out +
 		float64(u.CacheRead)*p.CacheRead + float64(u.CacheWrite)*p.CacheWrite) / 1e6
 }
