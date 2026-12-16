@@ -253,6 +253,9 @@ func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 		}
 		if outcome == "adopted" {
 			p := s.client.Model().PriceOf()
+			if reply != nil {
+				p = p.For(reply.Usage)
+			}
 			f["price_cache_write"], f["price_cache_read"] = p.CacheWrite, p.CacheRead
 		}
 	}
@@ -265,6 +268,7 @@ func (s *Session) editEvent(outcome string, e editStat, reply *llm.Reply) {
 // the smaller context has paid that back. It is "" when the edit removed
 // nothing that can be measured.
 func editPayoff(e editStat, reply *llm.Reply, p llm.Price) string {
+	p = p.For(reply.Usage)
 	removed := e.contextBefore + e.resultsTokens - reply.Context()
 	if removed <= 0 {
 		return ""

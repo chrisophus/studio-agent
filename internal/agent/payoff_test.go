@@ -25,3 +25,13 @@ func TestEditPayoffLine(t *testing.T) {
 		t.Errorf("an edit that removed nothing said %q", got)
 	}
 }
+
+func TestEditPayoffUsesLongRates(t *testing.T) {
+	price := llm.Price{CacheWrite: 1, CacheRead: 0.1, Long: &llm.LongPrice{Over: 100000, In: 5, Out: 10, CacheRead: 0.5, CacheWrite: 5}}
+	reply := &llm.Reply{Usage: llm.Usage{CacheWrite: 17000, CacheRead: 100000}}
+	got := editPayoff(editStat{contextBefore: 200000, resultsTokens: 2000}, reply, price)
+	// 17000*(5-0.5)/1e6 = $0.0765 at the long rates ($0.0153 at the short).
+	if !strings.Contains(got, "$0.076") {
+		t.Errorf("payoff line %q does not use the long rates", got)
+	}
+}

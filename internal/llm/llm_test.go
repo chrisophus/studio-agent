@@ -514,3 +514,49 @@ func TestPostKeepsCompleteReplyAfterCancel(t *testing.T) {
 		t.Errorf("err = %v lost = %+v, want the reply kept", err, lost)
 	}
 }
+
+func TestHaikuLongPromptCost(t *testing.T) {
+	p := Model{Model: "claude-haiku-5-5"}.PriceOf()
+	near := func(got, want float64) {
+		t.Helper()
+		if d := got - want; d > 1e-9 || d < -1e-9 {
+			t.Errorf("cost = %v, want %v", got, want)
+		}
+	}
+	short := Usage{In: 50_000, Out: 1000, CacheRead: 50_000}
+	long := Usage{In: 50_001, Out: 1000, CacheRead: 50_000}
+	near(short.Cost(p), (50_000*0.10+1000*0.50+50_000*0.01)/1e6)
+	near(long.Cost(p), (50_001*0.50+1000*2.50+50_000*0.05)/1e6)
+	w := Usage{CacheWrite: 100_001, Out: 10}
+	near(w.Cost(p), (100_001*0.625+10*2.50)/1e6)
+	// summed usage would be priced wrongly; per-reply sum is what counts
+	sum := short
+	sum.Add(long)
+	if sum.Cost(p) == short.Cost(p)+long.Cost(p) {
+		t.Error("expected summed usage to differ from per-reply sum")
+	}
+	h := Model{Model: "claude-haiku-5-5", CacheTTL: "1h"}.PriceOf()
+	near(Usage{CacheWrite: 1000}.Cost(h), 1000*0.20/1e6)
+	near(Usage{CacheWrite: 100_001}.Cost(h), 100_001*1.00/1e6)
+	o := Model{Model: "claude-opus-5-5"}.PriceOf()
+	near(Usage{In: 200_000, Out: 1000}.Cost(o), (200_000*4+1000*20)/1e6)
+}
+
+func TestCheckPriceLong(t *testing.T) {
+	bad := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{In: 5, Out: 10}}}
+	if bad.CheckPrice("x") == nil {
+		t.Error("long price without over accepted")
+	}
+	ok := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{Over: 10, In: 5, Out: 10, CacheRead: 1, CacheWrite: 6}}}
+	if err := ok.CheckPrice("x"); err != nil {
+		t.Error(err)
+	}
+	noCache := Model{Price: &Price{In: 1, Out: 2, Long: &LongPrice{Over: 10, In: 5, Out: 10}}}
+	if noCache.CheckPrice("x") == nil {
+		t.Error("long price without cache rates accepted")
+	}
+	u := Usage{In: 11}
+	if got := ok.PriceOf().For(u).In; got != 5 {
+		t.Errorf("For in = %v", got)
+	}
+}

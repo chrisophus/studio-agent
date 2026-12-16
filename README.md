@@ -161,7 +161,12 @@ environment variable and never stored in the file.
 Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
-know; `cache_write_1h` sets the one-hour cache write price), `headers`,
+know; `cache_write_1h` sets the one-hour cache write price; `long` is optional
+and gives the rates for a request whose prompt, input plus cache-read plus
+cache-write tokens, is over `long.over` tokens: `over`, `in`, `out`,
+`cache_read`, `cache_write` and `cache_write_1h`; the whole request, output
+included, pays them (a config `long` needs `over`, `in`, `out`, `cache_read` and `cache_write` above zero, or the config is refused). Without `long` there is one rate. The built-in
+`claude-haiku-5-5` price has one at 100,000 tokens), `headers`,
 `extra` (merged into every request body), and `cache_ttl`.
 
 `base_url_env` names an environment variable that holds the tier's address,
@@ -331,6 +336,23 @@ studio-agent acp --sandbox                    # run the model's commands inside 
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
 thought chunks, and each bash call is a `tool_call` of kind `execute`.
+`session/new`, `session/load` and `session/resume` answer with two session config
+options, and `session/set_config_option` changes them between prompts: `model`
+(one value per configured tier, named `<tier>: <model id>`; `auto` is not
+offered) and `effort` (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
+Setting `model` moves the session to that tier, keeping the conversation and
+dropping earlier reasoning blocks (they belong to the other model); the tier
+event has reason `driver`. The choice sticks: an `auto` session the driver has
+moved no longer escalates to the strong tier by itself (`tier_pinned` in
+`meta.json`). Setting `effort` overrides the tier's for the
+session, on every tier it later moves to, until set back to `default` (the
+tier's own, or none). Both are saved in `meta.json` and kept by a loaded or
+resumed session; an effort change is logged as an `effort` event. The reply
+holds all options with their values, and a `config_option_update` follows it
+(and follows a tier move the agent makes itself, as `auto` does); a model
+change also sends a new `usage_update`. An unknown option or value is refused
+as invalid params, and so is any change while a prompt runs. `ask`, `search`
+and `sub` keep their own tiers.
 `session/load` of a session working on a prompt is refused and changes nothing;
 `session/close` and `session/delete` on one cancel the prompt, wait for it to
 end, then close or delete. `session/list` reads only each session's `meta.json`
@@ -1107,8 +1129,8 @@ rejects it (or press the option's number).
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
-| `/help`, `/quit` | show this list and the slash commands in a box; leave. Both work even while connecting or with no session |
-| `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
+| `/help`, `/quit` | show this list and the TUI's own commands in a box (plus one line with the number of skills); leave. Both work even while connecting or with no session |
+| `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box; a command matches when what follows `/` is contained anywhere in its name (case ignored), names that start with it first. The list sits above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
 
 A message typed while the session is still starting, or after it failed to start, stays in the input box and a note says why it was not sent.
 
@@ -1120,7 +1142,7 @@ its timeout passes, the model gets the output so far and the job's id, and is
 told when it exits. With no free job slot the command stays in the foreground.
 
 While background jobs run, a dim line under the input box names them
-(`jobs: job 1: sleep 120 · job 2: make test`); it is gone when none run. The
+(`job 1: sleep 120`, or `jobs: 1: sleep 120 · 2: make test` for several); it is gone when none run. The
 TUI asks the agent every 2 seconds (`_studio-agent/jobs`, below).
 
 Quitting (`/quit`, `ctrl+c` or `ctrl+d` when idle) stops the session's jobs, so

@@ -425,12 +425,3 @@ func (s *Session) computeContext() ContextInfo {
 	}
 	return info
 }
-
-// Usage is the session's use and cost as a usage update reports it.
-func (s *Session) Usage() SessionUsage {
-	u := SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Turns: s.Meta.Turn}
-	if s.client != nil {
-		u.Limit = int64(s.contextLimit())
-	}
-	return u
-}

@@ -63,6 +63,21 @@ type Price struct {
 	// CacheWrite1h is the cache write price with a one-hour cache. Zero
 	// means twice In.
 	CacheWrite1h float64 `json:"cache_write_1h,omitempty"`
+	// Long, when set, holds the rates for a reply whose prompt is over
+	// Long.Over tokens.
+	Long *LongPrice `json:"long,omitempty"`
+}
+
+// LongPrice is the rates for a request whose prompt (input plus cache read
+// plus cache write tokens) is over Over tokens. The whole request, output
+// included, pays them.
+type LongPrice struct {
+	Over         int64   `json:"over"`
+	In           float64 `json:"in"`
+	Out          float64 `json:"out"`
+	CacheRead    float64 `json:"cache_read"`
+	CacheWrite   float64 `json:"cache_write"`
+	CacheWrite1h float64 `json:"cache_write_1h,omitempty"`
 }
 
 // Usage counts tokens. In is input that was neither read from nor written to
@@ -96,8 +111,30 @@ func (u Usage) CacheReadShare() float64 {
 	return float64(u.CacheRead) / float64(in)
 }
 
+// For is the rates a request with usage u pays: the long-prompt rates when
+// its prompt is over the limit, else p itself.
+func (p Price) For(u Usage) Price {
+	if l := p.Long; l != nil && u.In+u.CacheRead+u.CacheWrite > l.Over {
+		return Price{In: l.In, Out: l.Out, CacheRead: l.CacheRead, CacheWrite: l.CacheWrite, CacheWrite1h: l.CacheWrite1h}
+	}
+	return p
+}
+
+// CheckPrice refuses a configured long-prompt price without a positive
+// limit or without input, output, cache-read and cache-write rates.
+func (m Model) CheckPrice(tier string) error {
+	if m.Price == nil || m.Price.Long == nil {
+		return nil
+	}
+	if l := m.Price.Long; l.Over <= 0 || l.In <= 0 || l.Out <= 0 || l.CacheRead <= 0 || l.CacheWrite <= 0 {
+		return fmt.Errorf("tier %q: price.long needs over, in, out, cache_read and cache_write above zero", tier)
+	}
+	return nil
+}
+
 // Cost is the price of u in dollars.
 func (u Usage) Cost(p Price) float64 {
+	p = p.For(u)
 	return (float64(u.In)*p.In + float64(u.Out)*p.Out +
 		float64(u.CacheRead)*p.CacheRead + float64(u.CacheWrite)*p.CacheWrite) / 1e6
 }
@@ -108,11 +145,12 @@ var knownPrices = []struct {
 	prefix string
 	p      Price
 }{
-	{"claude-opus-5-5", Price{4, 20, 0.20, 5, 8}},
-	{"claude-sonnet-5-5", Price{2, 10, 0.10, 2.5, 4}},
-	{"claude-haiku-5-5", Price{0.10, 0.50, 0.01, 0.125, 0.20}},
-	{"claude-fable-5-2", Price{8, 40, 0.20, 10, 16}},
-	{"gpt-6-luna", Price{0.10, 0.50, 0.01, 0, 0}},
+	{"claude-opus-5-5", Price{In: 4, Out: 20, CacheRead: 0.20, CacheWrite: 5, CacheWrite1h: 8}},
+	{"claude-sonnet-5-5", Price{In: 2, Out: 10, CacheRead: 0.10, CacheWrite: 2.5, CacheWrite1h: 4}},
+	{"claude-haiku-5-5", Price{In: 0.10, Out: 0.50, CacheRead: 0.01, CacheWrite: 0.125, CacheWrite1h: 0.20,
+		Long: &LongPrice{Over: 100_000, In: 0.50, Out: 2.50, CacheRead: 0.05, CacheWrite: 0.625, CacheWrite1h: 1.00}}},
+	{"claude-fable-5-2", Price{In: 8, Out: 40, CacheRead: 0.20, CacheWrite: 10, CacheWrite1h: 16}},
+	{"gpt-6-luna", Price{In: 0.10, Out: 0.50, CacheRead: 0.01}},
 }
 
 // knownWindows are the context windows, in tokens, of models whose window is
@@ -148,13 +186,21 @@ func (m Model) Window() int {
 func (m Model) PriceOf() Price {
 	p := m.basePrice()
 	if m.CacheTTL == "1h" {
-		if p.CacheWrite1h != 0 {
-			p.CacheWrite = p.CacheWrite1h
-		} else {
-			p.CacheWrite = 2 * p.In
+		p.CacheWrite = write1h(p.CacheWrite, p.CacheWrite1h, p.In)
+		if l := p.Long; l != nil {
+			c := *l
+			c.CacheWrite = write1h(c.CacheWrite, c.CacheWrite1h, c.In)
+			p.Long = &c
 		}
 	}
 	return p
+}
+
+func write1h(w, w1h, in float64) float64 {
+	if w1h != 0 {
+		return w1h
+	}
+	return 2 * in
 }
 
 func (m Model) basePrice() Price {
