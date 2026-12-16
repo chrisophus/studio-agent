@@ -165,6 +165,10 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 		summary, by, cost, err = s.summarize(ctx, s.messages[:cut], note)
 		res.Cost = cost
 		if ctx.Err() != nil {
+			if byDriver {
+				f["error"], f["messages_after"], f["cost"] = ctx.Err().Error(), len(s.messages), cost
+				s.event("compact", f)
+			}
 			res.Err = ctx.Err()
 			return res, false
 		}

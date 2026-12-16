@@ -611,6 +611,8 @@ func selfName() string {
 
 // save writes the conversation and the session's numbers.
 func (s *Session) save() error {
+	// Published first: the in-memory state has changed even if the write fails.
+	s.publishContext()
 	var buf bytes.Buffer
 	buf.WriteString("[\n")
 	for i, m := range s.messages {
@@ -624,7 +626,6 @@ func (s *Session) save() error {
 		return err
 	}
 	s.written = buf.Bytes()
-	s.publishContext()
 	meta, err := json.MarshalIndent(s.Meta, "", "  ")
 	if err != nil {
 		return err

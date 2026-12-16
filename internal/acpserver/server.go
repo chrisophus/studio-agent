@@ -587,6 +587,9 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 	}()
 	r := sess.Compact(ctx, note)
 	if r.Err != nil {
+		if r.Cost > 0 {
+			return nil, fmt.Errorf("compaction failed (the attempt cost $%.4f): %w", r.Cost, r.Err)
+		}
 		return nil, fmt.Errorf("compaction failed: %w", r.Err)
 	}
 	out := map[string]any{"before": r.Before, "after": r.After}
