@@ -161,7 +161,12 @@ environment variable and never stored in the file.
 Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks), `stream` (`"off"`
 asks a chat completions proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
-know; `cache_write_1h` sets the one-hour cache write price), `headers`,
+know; `cache_write_1h` sets the one-hour cache write price; `long` is optional
+and gives the rates for a request whose prompt, input plus cache-read plus
+cache-write tokens, is over `long.over` tokens: `over`, `in`, `out`,
+`cache_read`, `cache_write` and `cache_write_1h`; the whole request, output
+included, pays them (a config `long` needs `over`, `in`, `out`, `cache_read` and `cache_write` above zero, or the config is refused). Without `long` there is one rate. The built-in
+`claude-haiku-5-5` price has one at 100,000 tokens), `headers`,
 `extra` (merged into every request body), and `cache_ttl`.
 
 `base_url_env` names an environment variable that holds the tier's address,
