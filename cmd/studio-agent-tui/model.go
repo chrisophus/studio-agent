@@ -272,7 +272,7 @@ func (m *model) promptCmd(sid acp.SessionId, text string, steer bool) tea.Cmd {
 			return nil // the running turn took it; that turn's end is what matters
 		}
 		if sid != m.sid {
-			return subTurnDoneMsg{sid, err}
+			return subTurnDoneMsg{sid, resp.StopReason, err}
 		}
 		return turnDoneMsg{resp, err}
 	}
@@ -380,12 +380,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case subTurnDoneMsg:
-		if sb := m.subByID(msg.sid); sb != nil && msg.err != nil {
-			sb.tr.add(entry{kind: kindError, text: errText(msg.err)})
-			if m.viewing == sb {
-				m.refresh()
-			}
-		}
+		m.turnEnded(msg)
 		return m, nil
 
 	case runningJobsMsg:
@@ -763,6 +758,9 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		}
 		sb.tr.add(entry{kind: kindUser, text: label})
 		sb.state = "running"
+		if !steer {
+			sb.pending++
+		}
 		m.vp.GotoBottom()
 		m.refresh()
 		m.layout()

@@ -213,3 +213,37 @@ func TestNoSubAgentsWithoutTheMethod(t *testing.T) {
 		t.Errorf("no note:\n%s", text(m, &m.tr))
 	}
 }
+
+func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
+	m, f := subRig(t, true)
+	f.subs = `{"subs":[{"sessionId":"s1","task":"read the docs","state":"done","turns":4,"costUSD":0.03},
+{"sessionId":"s2","task":"write the tests","state":"done","turns":1,"costUSD":0}]}`
+	m.Update(m.fetchSubs()())
+	ends := func() int { return strings.Count(text(m, &m.tr), "agent 1 done") }
+	if ends() != 1 {
+		t.Fatalf("setup: %d end lines", ends())
+	}
+	runCmd(typeLine(m, "/agents 1"))
+	sb := m.viewing
+	m.input.SetValue("go on")
+	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter}) // a new turn; not run yet: the turn is still going
+	if sb.pending != 1 {
+		t.Fatalf("pending %d", sb.pending)
+	}
+	m.Update(m.fetchSubs()()) // a stale poll: still "done"
+	if ends() != 1 || sb.state != "running" || !strings.Contains(m.statusLine(), "working") {
+		t.Errorf("stale poll changed the state: %q, %d end lines, %q", sb.state, ends(), m.statusLine())
+	}
+	runCmd(typeLine(m, "and this"))
+	if len(f.prompts) != 1 || string(f.prompts[0].Meta["steer"]) != "true" {
+		t.Errorf("second enter was not a steer: %+v", f.prompts)
+	}
+	m.Update(cmd()) // the turn returns
+	if sb.state != "done" || ends() != 2 {
+		t.Errorf("after the turn: %q, %d end lines", sb.state, ends())
+	}
+	m.Update(m.fetchSubs()())
+	if ends() != 2 {
+		t.Errorf("end line repeated: %d", ends())
+	}
+}

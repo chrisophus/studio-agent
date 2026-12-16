@@ -41,6 +41,9 @@ type sub struct {
 	tr    transcript
 	// announced is set once the start line is in main's transcript.
 	announced bool
+	// pending is the prompts (not steers) the TUI sent that have not returned.
+	// While it is above zero the sub-agent is running, whatever a poll says.
+	pending int
 }
 
 // subState is the model's part that concerns sub-agents.
@@ -58,8 +61,9 @@ type (
 	subsMsg struct{ list []subJSON }
 	// subTurnDoneMsg ends a prompt sent to a sub-agent.
 	subTurnDoneMsg struct {
-		sid acp.SessionId
-		err error
+		sid  acp.SessionId
+		stop acp.StopReason
+		err  error
 	}
 )
 
@@ -154,12 +158,50 @@ func (m *model) applySubs(list []subJSON) {
 			s.announced = true
 			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
 		}
-		wasRunning := s.state == "running"
-		s.state, s.turns, s.cost = j.State, j.Turns, j.CostUSD
-		if wasRunning && j.State != "running" {
-			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d %s · %d %s · %s",
-				s.n, endWord(j.State), s.turns, plural(s.turns, "turn", "turns"), costText(s.cost))})
+		s.turns, s.cost = j.Turns, j.CostUSD
+		if s.pending > 0 {
+			continue // our own turn is still running: a poll may predate it
 		}
+		wasRunning := s.state == "running"
+		s.state = j.State
+		if wasRunning && j.State != "running" {
+			m.endLine(s)
+		}
+	}
+	m.layout()
+}
+
+// endLine marks a sub-agent's end in main's transcript.
+func (m *model) endLine(s *sub) {
+	m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d %s · %d %s · %s",
+		s.n, endWord(s.state), s.turns, plural(s.turns, "turn", "turns"), costText(s.cost))})
+}
+
+// turnEnded takes the end of a turn the TUI started in a sub-agent.
+func (m *model) turnEnded(msg subTurnDoneMsg) {
+	s := m.subByID(msg.sid)
+	if s == nil {
+		return
+	}
+	if s.pending > 0 {
+		s.pending--
+	}
+	if msg.err != nil {
+		s.tr.add(entry{kind: kindError, text: errText(msg.err)})
+	}
+	if s.pending == 0 {
+		switch {
+		case msg.err != nil:
+			s.state = "failed"
+		case msg.stop == acp.StopReasonCancelled:
+			s.state = "cancelled"
+		default:
+			s.state = "done"
+		}
+		m.endLine(s)
+	}
+	if m.viewing == s {
+		m.refresh()
 	}
 	m.layout()
 }
