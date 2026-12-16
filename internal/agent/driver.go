@@ -104,7 +104,7 @@ func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *
 		return s.save()
 	}
 	if s.Meta.Setup == nil {
-		return fmt.Errorf("this session was saved without the setup its prompt is built from, so its model cannot change")
+		s.Meta.Setup = s.rebuiltSetup()
 	}
 	if cur, ok := s.cfg.Tiers[s.Meta.Tier]; ok && wireFormat(cur.API) != wireFormat(s.cfg.Tiers[tier].API) {
 		return fmt.Errorf("the %s tier speaks another API than the %s tier, so the conversation cannot move to it", tier, s.Meta.Tier)
@@ -146,4 +146,21 @@ func (s *Session) trimForHandover(ctx context.Context) CompactResult {
 	defer func() { s.handover = false }()
 	res, _ := s.compact(ctx, Events{}, "", true, "model_change")
 	return res
+}
+
+// rebuiltSetup stands in for the setup of a session written before it was
+// kept: the instruction files are read again from the session's directory and
+// the skills are the ones it stored. What the session was started with
+// (Options.Instructions, NoHelpers) was not kept and is lost; a session that
+// had either moves to the new model without it.
+func (s *Session) rebuiltSetup() *Setup {
+	setup := &Setup{}
+	setup.Project, _ = instructionFiles(s.Meta.Cwd)
+	if sp := skillsPrompt(s.Meta.Skills, len(s.Meta.Skills)); sp != "" {
+		if setup.Project != "" {
+			setup.Project += "\n\n"
+		}
+		setup.Project += sp
+	}
+	return setup
 }
