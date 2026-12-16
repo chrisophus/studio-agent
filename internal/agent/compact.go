@@ -105,22 +105,74 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		return false
 	}
 	s.compactTried = s.Meta.Turn + 1
+	_, changed := s.compact(ctx, ev, "", false)
+	return changed
+}
+
+// CompactResult is what a compaction asked for by a driver did. Sizes are
+// estimated tokens.
+type CompactResult struct {
+	Before, After int64
+	// By is the model that wrote the note: "main" or "cheap".
+	By      string
+	Cost    float64
+	Skipped string
+	Err     error
+}
+
+// Compact compacts the conversation now, whatever the context level, as
+// compactIfDue does. note, when not empty, is added to what the summarizing
+// model is told to keep. The caller makes sure no prompt runs on the session.
+// Unlike the automatic one it does not fall back to cutting command results:
+// without older turns it is skipped, and when the notes fail it is an error.
+func (s *Session) Compact(ctx context.Context, note string) CompactResult {
+	if s.client == nil {
+		return CompactResult{Skipped: "nothing to compact"}
+	}
+	res, _ := s.compact(ctx, Events{}, note, true)
+	return res
+}
+
+// compact is the compaction itself. byDriver makes it run at any level, with
+// note added to the summary instruction, and marks its event.
+func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver bool) (res CompactResult, changed bool) {
+	limit := s.contextLimit()
 	before := s.Meta.Context
 	bytesBefore := totalBytes(s.messages)
+	if before == 0 {
+		before = int64(bytesBefore / 4)
+	}
 	// Tokens are estimated from bytes at the conversation's own rate.
 	perByte := float64(before) / float64(max(bytesBefore, 1))
 	// The kept turns may take nine tenths of the warning level: the rest is
 	// for the note.
 	cut, turnsKept := compactCut(s.messages, int(0.9*s.cfg.WarnFraction()*float64(limit)/perByte))
 	f := map[string]any{"context_before": before, "limit": limit, "messages_before": len(s.messages)}
+	res.Before = before
+	res.After = before
+	if byDriver {
+		f["by_driver"] = true
+		if cut == 0 {
+			res.Skipped = "nothing to compact"
+			return res, false
+		}
+	}
 	pct := int(float64(before) / float64(limit) * 100)
 
 	var cost float64
 	summary, by, err := "", "", error(nil)
 	if cut > 0 {
-		summary, by, cost, err = s.summarize(ctx, s.messages[:cut])
+		summary, by, cost, err = s.summarize(ctx, s.messages[:cut], note)
+		res.Cost = cost
 		if ctx.Err() != nil {
-			return false
+			res.Err = ctx.Err()
+			return res, false
+		}
+		if err != nil && byDriver {
+			f["error"], f["messages_after"], f["cost"] = err.Error(), len(s.messages), cost
+			s.event("compact", f)
+			res.Err = err
+			return res, false
 		}
 	}
 	var messages []json.RawMessage
@@ -171,7 +223,7 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 			if ev.Thought != nil {
 				ev.Thought(fmt.Sprintf("The context is at %d of %d tokens (%d%%), but %s and no command result is long enough to shorten.\n", before, limit, pct, why))
 			}
-			return false
+			return res, false
 		}
 		messages = s.client.StripThinking(short, first)
 		f["messages_removed"], f["bytes_saved"] = 0, saved
@@ -179,9 +231,11 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 			before, limit, pct, why, compactKeepBytes, saved)
 	}
 	s.messages = messages
+	s.Meta.Compactions++
 	after := int64(float64(before) * float64(totalBytes(messages)) / float64(max(bytesBefore, 1)))
 	f["messages_after"], f["context_after"], f["cost"] = len(messages), after, cost
 	s.Meta.Context = after
+	res.After, res.By = after, by
 	if float64(after) < s.cfg.WarnFraction()*float64(limit) {
 		s.warned = false
 	}
@@ -190,7 +244,7 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 		ev.Thought(thought)
 	}
 	_ = s.save()
-	return true
+	return res, true
 }
 
 // summarize writes the note that replaces messages. The loop's own model is
@@ -199,9 +253,13 @@ func (s *Session) compactIfDue(ctx context.Context, ev Events) bool {
 // are offered). If that fails, the cheap tier is asked for the same note. It
 // says which model wrote it. What each call cost is charged to the ledger, a
 // failed one too; the error is the last one when both fail.
-func (s *Session) summarize(ctx context.Context, messages []json.RawMessage) (note, by string, cost float64, err error) {
+func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, keep string) (note, by string, cost float64, err error) {
 	text := summaryInput(s.client.History(messages))
-	note, c, err := s.noteFrom(ctx, s.client, text)
+	system := summarySystem
+	if keep != "" {
+		system += "\n\nKeep in particular: " + keep
+	}
+	note, c, err := s.noteFrom(ctx, s.client, system, text)
 	cost += c
 	if err == nil {
 		return note, "main", cost, nil
@@ -213,7 +271,7 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage) (no
 	if cerr != nil {
 		return "", "", cost, fmt.Errorf("%v; the cheap tier: %v", err, cerr)
 	}
-	note, c, cerr = s.noteFrom(ctx, cheap, text)
+	note, c, cerr = s.noteFrom(ctx, cheap, system, text)
 	cost += c
 	if cerr != nil {
 		return "", "", cost, fmt.Errorf("%v; the cheap tier: %v", err, cerr)
@@ -222,8 +280,8 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage) (no
 }
 
 // noteFrom asks one client for the note on text, with no tools.
-func (s *Session) noteFrom(ctx context.Context, c llm.Client, text string) (string, float64, error) {
-	reply, err := c.Send(ctx, summarySystem, []json.RawMessage{c.UserMessage(text, nil)}, false, llm.Events{})
+func (s *Session) noteFrom(ctx context.Context, c llm.Client, system, text string) (string, float64, error) {
+	reply, err := c.Send(ctx, system, []json.RawMessage{c.UserMessage(text, nil)}, false, llm.Events{})
 	if err != nil {
 		charge(s.Dir, "compact", c.Model().Model, llm.Usage{}, 0, err, nil)
 		return "", 0, err
@@ -262,4 +320,90 @@ func summaryInput(parts []llm.Part) string {
 		text = "[the earlier part is left out]\n" + strings.ToValidUTF8(text[len(text)-maxSummaryInput:], "")
 	}
 	return text
+}
+
+// ContextPart is one share of the transcript: its bytes, and tokens scaled so
+// that the parts sum to the context in use.
+type ContextPart struct {
+	Bytes  int   `json:"bytes"`
+	Tokens int64 `json:"tokens"`
+}
+
+// ContextInfo is what the context holds, as _studio-agent/context answers.
+type ContextInfo struct {
+	Used        int64                  `json:"used"`
+	Limit       int64                  `json:"limit"`
+	Window      int64                  `json:"window"`
+	WarnAt      int64                  `json:"warnAt"`
+	CompactAt   int64                  `json:"compactAt"`
+	Messages    int                    `json:"messages"`
+	Compactions int                    `json:"compactions"`
+	Parts       map[string]ContextPart `json:"parts"`
+}
+
+// Context says what the conversation holds, without a model call.
+func (s *Session) Context() ContextInfo {
+	info := ContextInfo{Used: s.Meta.Context, Messages: len(s.messages), Compactions: s.Meta.Compactions,
+		Parts: map[string]ContextPart{}}
+	var bytes = map[string]int{"system": len(s.Meta.System), "user": 0, "assistant": 0, "toolOutput": 0, "reasoning": 0}
+	if s.client != nil {
+		limit := s.contextLimit()
+		info.Limit, info.Window = int64(limit), int64(s.client.Model().Window())
+		info.WarnAt = int64(s.cfg.WarnFraction() * float64(limit))
+		info.CompactAt = int64(s.cfg.CompactFraction() * float64(limit))
+		for _, p := range s.client.History(s.messages) {
+			switch p.Kind {
+			case llm.PartUser, llm.PartNote:
+				bytes["user"] += len(p.Text)
+			case llm.PartText:
+				bytes["assistant"] += len(p.Text)
+			case llm.PartCall:
+				bytes["assistant"] += len(p.Call.Command)
+			case llm.PartResult:
+				bytes["toolOutput"] += len(p.Text)
+			case llm.PartThought:
+				bytes["reasoning"] += len(p.Text)
+			}
+		}
+	}
+	// Tokens by largest remainder, so that they sum to used.
+	names := []string{"system", "user", "assistant", "toolOutput", "reasoning"}
+	total := 0
+	for _, n := range names {
+		total += bytes[n]
+	}
+	tok := map[string]int64{}
+	rem := map[string]float64{}
+	var sum int64
+	for _, n := range names {
+		if total > 0 {
+			exact := float64(info.Used) * float64(bytes[n]) / float64(total)
+			tok[n] = int64(exact)
+			rem[n] = exact - float64(tok[n])
+			sum += tok[n]
+		}
+	}
+	for ; total > 0 && sum < info.Used; sum++ {
+		best := names[0]
+		for _, n := range names {
+			if rem[n] > rem[best] {
+				best = n
+			}
+		}
+		tok[best]++
+		rem[best] = -1
+	}
+	for _, n := range names {
+		info.Parts[n] = ContextPart{Bytes: bytes[n], Tokens: tok[n]}
+	}
+	return info
+}
+
+// Usage is the session's use and cost as a usage update reports it.
+func (s *Session) Usage() SessionUsage {
+	u := SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Turns: s.Meta.Turn}
+	if s.client != nil {
+		u.Limit = int64(s.contextLimit())
+	}
+	return u
 }

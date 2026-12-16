@@ -355,7 +355,9 @@ After each model call a `usage_update` carries the session's running cost
 (`cost`, in USD, helpers included) and `used`, the conversation's size in
 tokens; `size` is the session's context limit (see "The context limit"), and `_meta` has
 `turns` and the session's token `usage`. The prompt response `_meta` keeps its
-numbers. What the model reads does not change. A client shows these only if it
+numbers. What the model reads does not change. A driver can also ask what the
+context holds and compact it (`_studio-agent/context` and `_studio-agent/compact`,
+see "The context limit"). A client shows these only if it
 renders tool call content updates and `usage_update`; this was not checked in
 any particular client (Toad included), so say so in an issue if one does not.
 A failed streamed try is retried; its text and reasoning are held back for up to
@@ -555,6 +557,31 @@ last model call reported:
    results to their first and last 2 kB, oldest first and only as far as needed
    to get below the warning level, and says so. ACP clients get a thought chunk
    whenever it compacts.
+
+**Asking and compacting from a driver.** Two ACP extension methods, declared
+in `initialize`'s `_meta` as `"context": true` and `"compact": true`, let a
+driver look at the context and compact it at once. Neither changes when
+automatic compaction happens.
+
+- `_studio-agent/context`, params `{"sessionId"}`, answers from the session as it
+  stands, with no model call: `used` (what the last model call reported, 0
+  before the first), `limit`, `window` (the model's known window, 0 when
+  unknown), `warnAt`, `compactAt` (all tokens), `messages`, `compactions` (how
+  many this session has had), and `parts`: for `system` (system prompt and
+  instructions), `user`, `assistant`, `toolOutput` and `reasoning`, its
+  `bytes` in the transcript and `tokens`, an estimate scaled so the parts sum
+  to `used`.
+- `_studio-agent/compact`, params `{"sessionId", "note"}` (`note` optional),
+  compacts now, whatever the level, as above and keeping the same last turns.
+  `note` is added to the summarizing model's instruction as "Keep in
+  particular: <note>". It answers `{"before", "after", "by", "costUSD"}`
+  (estimated tokens; `by` is the model that wrote the note) and a
+  `usage_update` follows with the new size. The event has `"by_driver": true`
+  and the cost is charged as an automatic compaction's is. It is refused while
+  a prompt runs on the session, and answers `{"before": n, "after": n,
+  "skipped": "nothing to compact"}` when there is nothing before the kept turns.
+  Unlike the automatic one it never falls back to cutting command results: if
+  the note cannot be written, it is an error and the conversation is unchanged.
 
 `compact_warn` must be above 0 and below `compact_at`, which is at most 1.
 Each warning and compaction is an event in the event log (below), and the cost

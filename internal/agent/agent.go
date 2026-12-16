@@ -87,6 +87,8 @@ type Meta struct {
 	Cost    float64   `json:"cost"`
 	// Context is the conversation's size in tokens after the last reply.
 	Context int64 `json:"context"`
+	// Compactions is how many times the conversation has been compacted.
+	Compactions int `json:"compactions,omitempty"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
 	// Setup is kept by a session started with tier "auto": until the first
