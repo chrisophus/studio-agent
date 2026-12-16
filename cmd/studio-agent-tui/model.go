@@ -17,6 +17,15 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
+// errText is what to show for an error from a request to the agent: only the
+// message of a JSON-RPC error (not its code or data), anything else as is.
+func errText(err error) string {
+	if re, ok := err.(*acp.RequestError); ok && re.Message != "" {
+		return re.Message
+	}
+	return err.Error()
+}
+
 // conn is the part of the ACP connection the program uses.
 type conn interface {
 	Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error)
@@ -204,7 +213,7 @@ func (m *model) connect() tea.Cmd {
 			ProtocolVersion: acp.ProtocolVersionNumber,
 			ClientInfo:      &acp.Implementation{Name: "studio-agent-tui", Version: "dev"},
 		}); err != nil {
-			return connectedMsg{err: fmt.Errorf("initialize: %w", err)}
+			return connectedMsg{err: fmt.Errorf("initialize: %s", errText(err))}
 		}
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
@@ -292,8 +301,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectedMsg:
 		m.connecting = false
 		if msg.err != nil {
-			m.connErr = msg.err.Error()
-			m.tr.add(entry{kind: kindError, text: "could not start a session: " + msg.err.Error()})
+			m.connErr = errText(msg.err)
+			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
 		} else {
 			m.sid = msg.sid
 			m.sessionCwd = msg.cwd
@@ -348,7 +357,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case backgroundMsg:
 		switch {
 		case msg.err != nil:
-			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + msg.err.Error()})
+			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + errText(msg.err)})
 		case msg.count == 0:
 			m.tr.add(entry{kind: kindNote, text: "no command is running in the foreground"})
 		default:
@@ -362,7 +371,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tr.settle()
 		switch {
 		case msg.err != nil:
-			m.tr.add(entry{kind: kindError, text: msg.err.Error()})
+			m.tr.add(entry{kind: kindError, text: errText(msg.err)})
 		case msg.resp.StopReason == acp.StopReasonCancelled:
 			m.tr.add(entry{kind: kindNote, text: "stopped"})
 		case msg.resp.StopReason == acp.StopReasonMaxTokens:
