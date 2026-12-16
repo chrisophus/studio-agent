@@ -212,3 +212,22 @@ func TestConfigOptionRefusals(t *testing.T) {
 	}
 	<-done
 }
+
+func TestModelChangeReportsTrim(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "one"})
+	cheap := fakellm.New(t)
+	conn, _ := connectWith(t, optionsConfig(t, strong, cheap))
+	sess := newSession(t, conn, t.TempDir(), nil)
+	runPrompt(t, conn, sess.SessionId)
+	resp, err := setOption(conn, sess.SessionId, "model", "cheap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trim map[string]any
+	if err := json.Unmarshal(resp.Meta["trim"], &trim); err != nil || trim["skipped"] == nil {
+		t.Errorf("_meta.trim = %s, %v", resp.Meta["trim"], err)
+	}
+	if strong.Requests() != 1 {
+		t.Errorf("strong requests = %d", strong.Requests())
+	}
+}

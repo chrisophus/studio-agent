@@ -207,6 +207,8 @@ type Session struct {
 	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
 	// failed attempt is not repeated before the next reply.
 	compactTried int
+	// handover makes the summarizing instruction ask for a hand-over note.
+	handover bool
 }
 
 // Result is how a prompt ended.

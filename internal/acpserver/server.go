@@ -628,11 +628,16 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 		s.mu.Unlock()
 	}()
 	value := string(r.Value)
+	var trimmed agent.CompactResult
 	if r.ConfigId == optionModel {
 		if _, ok := s.cfg.Tiers[value]; !ok {
 			return acp.SetSessionConfigOptionResponse{}, invalid("no model %q for the model option", value)
 		}
-		err = sess.SetTier(value)
+		trim := true
+		if raw, ok := r.Meta["trim"]; ok {
+			_ = json.Unmarshal(raw, &trim)
+		}
+		trimmed, err = sess.SetTier(ctx, value, trim)
 	} else {
 		err = sess.SetEffort(value)
 	}
@@ -643,7 +648,22 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 	if r.ConfigId == optionModel {
 		s.sendUsage(ctx, r.SessionId, sess)
 	}
-	return acp.SetSessionConfigOptionResponse{ConfigOptions: s.configOptions(sess)}, nil
+	resp := acp.SetSessionConfigOptionResponse{ConfigOptions: s.configOptions(sess)}
+	if r.ConfigId == optionModel {
+		var t map[string]any
+		switch {
+		case trimmed.Err != nil:
+			t = map[string]any{"error": trimmed.Err.Error()}
+		case trimmed.Skipped != "":
+			t = map[string]any{"skipped": trimmed.Skipped}
+		case trimmed.By != "":
+			t = map[string]any{"before": trimmed.Before, "after": trimmed.After, "by": trimmed.By, "costUSD": trimmed.Cost}
+		}
+		if t != nil {
+			resp.Meta = meta(map[string]any{"trim": t})
+		}
+	}
+	return resp, nil
 }
 
 // sendUsage sends a usage update for the session's current model.

@@ -525,3 +525,77 @@ func prompt(s *Session) error {
 	_, err := s.Prompt(context.Background(), "go", nil, Events{})
 	return err
 }
+
+// tierMoveSession is a session with ten turns behind it and a context of
+// `used` tokens, on the strong tier; the strong model's script continues
+// with extra.
+func tierMoveSession(t *testing.T, used int, extra []fakellm.Step, cheap *fakellm.Model) (*Session, *fakellm.Model) {
+	t.Helper()
+	script := append(driverScript(10), fakellm.Step{Text: "done", Usage: ctxUsage(used)})
+	f := fakellm.New(t, append(script, extra...)...)
+	s := limitSession(t, f, cheap)
+	s.cfg.ContextLimit = 100000
+	if err := prompt(s); err != nil {
+		t.Fatal(err)
+	}
+	return s, f
+}
+
+func TestSetTierTrimsWithHandoverNote(t *testing.T) {
+	cheap := fakellm.New(t, fakellm.Step{Text: "ok"})
+	s, f := tierMoveSession(t, 25000, []fakellm.Step{{Text: "NOTES-FOR-HANDOVER", Usage: &fakellm.Usage{In: 500, Out: 20}}}, cheap)
+	before := len(s.messages)
+	reqs := f.Requests()
+	r, err := s.SetTier(context.Background(), "cheap", true)
+	if err != nil || r.Err != nil || r.By != "main" || r.After >= r.Before || r.Cost <= 0 {
+		t.Fatalf("result = %+v, %v", r, err)
+	}
+	if f.Requests() != reqs+1 || !strings.Contains(f.System(reqs), "Another model takes over this conversation next. Write what it needs to continue without asking again") {
+		t.Errorf("summarizing request: %d requests, system %q", f.Requests(), f.System(reqs))
+	}
+	if len(s.messages) >= before || s.Meta.Tier != "cheap" {
+		t.Errorf("messages %d of %d, tier %s", len(s.messages), before, s.Meta.Tier)
+	}
+	if err := prompt(s); err != nil {
+		t.Fatal(err)
+	}
+	if m := cheap.Messages(0); !strings.Contains(m[0], "NOTES-FOR-HANDOVER") {
+		t.Errorf("first message to the cheap model: %s", m[0])
+	}
+	events, _ := ReadEvents(s.Dir)
+	found := false
+	for _, e := range events {
+		if e.Type == "compact" && e.ByDriver && e.Reason == "model_change" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no model_change compact event")
+	}
+}
+
+func TestSetTierDoesNotTrimUnderLevelOrWhenOptedOut(t *testing.T) {
+	for name, c := range map[string]struct {
+		used int
+		trim bool
+		want string
+	}{"under": {15000, true, "under"}, "opted out": {25000, false, "turned off"}} {
+		t.Run(name, func(t *testing.T) {
+			s, f := tierMoveSession(t, c.used, nil, fakellm.New(t))
+			before, reqs := len(s.messages), f.Requests()
+			r, err := s.SetTier(context.Background(), "cheap", c.trim)
+			if err != nil || !strings.Contains(r.Skipped, c.want) || f.Requests() != reqs || len(s.messages) != before || s.Meta.Tier != "cheap" {
+				t.Errorf("result = %+v, %v; requests %d of %d", r, err, f.Requests(), reqs)
+			}
+		})
+	}
+}
+
+func TestSetTierMovesWhenBothNotesFail(t *testing.T) {
+	s, _ := tierMoveSession(t, 25000, nil, fakellm.New(t))
+	before := len(s.messages)
+	r, err := s.SetTier(context.Background(), "cheap", true)
+	if err != nil || r.Err == nil || s.Meta.Tier != "cheap" || len(s.messages) != before {
+		t.Errorf("result = %+v, %v; messages %d of %d", r, err, len(s.messages), before)
+	}
+}

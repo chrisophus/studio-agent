@@ -342,7 +342,16 @@ options, and `session/set_config_option` changes them between prompts: `model`
 offered) and `effort` (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
 Setting `model` moves the session to that tier, keeping the conversation and
 dropping earlier reasoning blocks (they belong to the other model); the tier
-event has reason `driver`. The choice sticks: an `auto` session the driver has
+event has reason `driver`. Before it moves, the outgoing model trims the
+conversation like `_studio-agent/compact` does (same kept turns, the cheap tier
+as fallback), with a note written for a hand-over to another model, when the
+context is over 20,000 tokens and there are turns before the kept ones; the
+compact event has `"reason": "model_change"`, is charged as a driver's, and a
+`usage_update` follows with the new size. `_meta.trim: false` on the request
+moves without trimming. The response's `_meta.trim` is `{"before", "after",
+"by", "costUSD"}`, `{"skipped": "<why>"}` or `{"error": "<why>"}`; a failed trim
+(both models failed to write the note) leaves the conversation as it was and the
+move still happens. An `effort` change never trims. The choice sticks: an `auto` session the driver has
 moved no longer escalates to the strong tier by itself (`tier_pinned` in
 `meta.json`). Setting `effort` overrides the tier's for the
 session, on every tier it later moves to, until set back to `default` (the

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -71,7 +72,24 @@ const ReasonDriver = "driver"
 
 // SetTier moves the session to a tier at a driver's request. The conversation
 // is kept; reasoning blocks are dropped, as they belong to the other model.
-func (s *Session) SetTier(tier string) error {
+//
+// Unless trim is false, the outgoing model first compacts the conversation
+// (as Compact does, with a note written for a hand-over) when the context is
+// over TrimOver tokens and there are turns before the kept ones. The result
+// says what happened; a failed trim (Err) does not stop the move.
+func (s *Session) SetTier(ctx context.Context, tier string, trim bool) (CompactResult, error) {
+	var res CompactResult
+	err := s.setTierTrim(ctx, tier, trim, &res)
+	return res, err
+}
+
+// TrimOver is the context size in tokens above which a model change trims.
+const TrimOver = 20000
+
+// handoverNote is added to the summarizing instruction of a trim.
+const handoverNote = "Another model takes over this conversation next. Write what it needs to continue without asking again: the task, decisions and their reasons, what was done and verified, what is still open, and exact file paths, commands and names."
+
+func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *CompactResult) error {
 	if _, ok := s.cfg.Tiers[tier]; !ok {
 		return fmt.Errorf("no tier %q (have %s)", tier, strings.Join(s.cfg.TierNames(), ", "))
 	}
@@ -90,6 +108,17 @@ func (s *Session) SetTier(tier string) error {
 		return fmt.Errorf("the %s tier speaks another API than the %s tier, so the conversation cannot move to it", tier, s.Meta.Tier)
 	}
 	from := s.Meta.Tier
+	switch {
+	case s.client == nil:
+	case !trim:
+		res.Skipped = "turned off"
+	case s.Meta.Context <= TrimOver:
+		res.Skipped = fmt.Sprintf("the context is under %d tokens", TrimOver)
+	default:
+		s.handover = true
+		*res, _ = s.compact(ctx, Events{}, "", true, "model_change")
+		s.handover = false
+	}
 	if err := s.setTier(tier, *s.Meta.Setup); err != nil {
 		return err
 	}

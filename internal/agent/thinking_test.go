@@ -57,7 +57,7 @@ func TestSetTierDropsReasoning(t *testing.T) {
 	if !strings.Contains(strings.Join(strong.Messages(1), ""), `"thinking":"plan"`) {
 		t.Fatal("the first model's reasoning is not in the transcript")
 	}
-	if err := s.SetTier("cheap"); err != nil {
+	if _, err := s.SetTier(context.Background(), "cheap", true); err != nil {
 		t.Fatal(err)
 	}
 	// The published context follows the new model's limit and window.

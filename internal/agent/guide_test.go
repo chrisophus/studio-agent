@@ -506,7 +506,7 @@ func TestDriverTierIsNotEscalated(t *testing.T) {
 	if s.Meta.Tier != "medium" || s.Meta.TierChoice == nil {
 		t.Fatalf("auto did not start on medium: %+v", s.Meta)
 	}
-	if err := s.SetTier("cheap"); err != nil {
+	if _, err := s.SetTier(context.Background(), "cheap", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Prompt(context.Background(), "make it pass", nil, Events{}); err != nil {
