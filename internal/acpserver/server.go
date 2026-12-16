@@ -94,7 +94,7 @@ func (s *server) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 		// session/request_permission.
 		// "steer" tells a driver it may send a session/prompt with _meta.steer to a busy session
 		// (Prompt). A build without the field may refuse such a prompt.
-		Meta: meta(map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "commit": v.Commit, "modified": v.Modified}),
+		Meta: meta(map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "commit": v.Commit, "modified": v.Modified}),
 	}, nil
 }
 
@@ -663,13 +663,56 @@ const BackgroundMethod = "_studio-agent/background"
 // {"jobs": ["job 1: make test", ...]}.
 const JobsMethod = "_studio-agent/jobs"
 
+// ContextMethod is the extension method a client sends to learn what the
+// session's context holds. Params {"sessionId": ...}; the reply is
+// agent.ContextInfo, with no model call.
+const ContextMethod = "_studio-agent/context"
+
+// CompactMethod is the extension method a client sends to compact the
+// session's conversation now. Params {"sessionId": ..., "note": ...} (note
+// optional); the reply is {"before", "after", "by", "costUSD"} and, when there
+// was nothing before the kept turns, "skipped". It is refused while a prompt
+// runs on the session. A usage update follows with the new size.
+const CompactMethod = "_studio-agent/compact"
+
+func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
+	s.mu.Lock()
+	if s.busy[id] {
+		s.mu.Unlock()
+		return nil, invalid("session %s is working on a prompt; compact it between prompts", id)
+	}
+	s.busy[id] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, id)
+		s.mu.Unlock()
+	}()
+	r := sess.Compact(ctx, note)
+	if r.Err != nil {
+		if r.Cost > 0 {
+			return nil, fmt.Errorf("compaction failed (the attempt cost $%.4f): %w", r.Cost, r.Err)
+		}
+		return nil, fmt.Errorf("compaction failed: %w", r.Err)
+	}
+	out := map[string]any{"before": r.Before, "after": r.After}
+	if r.Skipped != "" {
+		out["skipped"] = r.Skipped
+		return out, nil
+	}
+	out["by"], out["costUSD"] = r.By, r.Cost
+	s.sendUsage(context.WithoutCancel(ctx), id, sess)
+	return out, nil
+}
+
 // HandleExtensionMethod serves the agent's own extension methods.
-func (s *server) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod {
+func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
 		SessionId acp.SessionId `json:"sessionId"`
+		Note      string        `json:"note"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, invalid("bad params: %v", err)
@@ -679,6 +722,12 @@ func (s *server) HandleExtensionMethod(_ context.Context, method string, params 
 	s.mu.Unlock()
 	if sess == nil {
 		return nil, invalid("no open session %s", p.SessionId)
+	}
+	switch method {
+	case ContextMethod:
+		return sess.Context(), nil
+	case CompactMethod:
+		return s.compactSession(ctx, p.SessionId, sess, p.Note)
 	}
 	if method == JobsMethod {
 		jobs := sess.RunningJobs()

@@ -60,6 +60,10 @@ func TestSetTierDropsReasoning(t *testing.T) {
 	if err := s.SetTier("cheap"); err != nil {
 		t.Fatal(err)
 	}
+	// The published context follows the new model's limit and window.
+	if got := s.Context(); got.Limit != int64(s.contextLimit()) || got.Window != int64(s.client.Model().Window()) {
+		t.Errorf("context after SetTier = %+v", got)
+	}
 	if _, err := s.Prompt(context.Background(), "again", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}

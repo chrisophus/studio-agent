@@ -421,3 +421,107 @@ func TestStatusLineShowsTierLimit(t *testing.T) {
 		t.Errorf("the tier's own limit should win: %s", m)
 	}
 }
+
+func driverScript(turns int) []fakellm.Step {
+	var script []fakellm.Step
+	for i := 1; i <= turns; i++ {
+		script = append(script, fakellm.Step{Thinking: "plan", Commands: []string{"echo step" + itoa(i)}, Usage: ctxUsage(100 * i)})
+	}
+	return script
+}
+
+func TestContextInfo(t *testing.T) {
+	f := fakellm.New(t, append(driverScript(1), fakellm.Step{Text: "done", Usage: ctxUsage(300)})...)
+	s := limitSession(t, f, fakellm.New(t))
+	info := s.Context()
+	if info.Used != 0 || info.Limit != 1000 || info.WarnAt != 600 || info.CompactAt != 850 || info.Compactions != 0 || len(info.Parts) != 5 {
+		t.Errorf("new session: %+v", info)
+	}
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	info = s.Context()
+	if info.Used != 300 || info.Messages == 0 || info.Window == 0 {
+		t.Errorf("after turns: %+v", info)
+	}
+	var sum int64
+	for _, n := range []string{"system", "user", "assistant", "toolOutput", "reasoning"} {
+		p, ok := info.Parts[n]
+		if !ok {
+			t.Errorf("part %s missing", n)
+		}
+		sum += p.Tokens
+	}
+	if sum != info.Used {
+		t.Errorf("parts sum to %d, want %d: %+v", sum, info.Used, info.Parts)
+	}
+	if info.Parts["system"].Bytes != len(s.Meta.System) || info.Parts["user"].Bytes == 0 || info.Parts["toolOutput"].Bytes == 0 {
+		t.Errorf("parts: %+v", info.Parts)
+	}
+}
+
+func TestCompactByDriver(t *testing.T) {
+	script := driverScript(10)
+	script = append(script,
+		fakellm.Step{Text: "done", Usage: ctxUsage(1100)},
+		fakellm.Step{Text: "NOTES-OF-TEN", Usage: &fakellm.Usage{In: 500, Out: 20}})
+	f := fakellm.New(t, script...)
+	s := limitSession(t, f, fakellm.New(t))
+	// Ten turns in one prompt; the step after the last is the note.
+	s.cfg.ContextLimit = 100000
+	if err := prompt(s); err != nil {
+		t.Fatal(err)
+	}
+	before := len(s.messages)
+	r := s.Compact(context.Background(), "the path /tmp/x")
+	if r.Err != nil || r.Skipped != "" || r.By != "main" || r.Cost <= 0 || r.After >= r.Before {
+		t.Fatalf("result = %+v", r)
+	}
+	if len(s.messages) >= before {
+		t.Errorf("transcript not shorter: %d of %d", len(s.messages), before)
+	}
+	req := f.System(f.Requests() - 1)
+	if !strings.Contains(req, "Keep in particular: the path /tmp/x") {
+		t.Errorf("summarizing request lacks the note: %s", req)
+	}
+	msgs := make([]string, len(s.messages))
+	for i, m := range s.messages {
+		msgs[i] = string(m)
+	}
+	if !strings.Contains(msgs[0], "NOTES-OF-TEN") || !strings.Contains(msgs[1], "echo step6") || strings.Contains(strings.Join(msgs, ""), "echo step5") || !strings.Contains(strings.Join(msgs, ""), "echo step10") {
+		t.Errorf("kept turns wrong: %v", msgs)
+	}
+	toolPairsWhole(t, msgs)
+	if s.Context().Compactions != 1 {
+		t.Errorf("compactions = %d", s.Context().Compactions)
+	}
+	events, _ := ReadEvents(s.Dir)
+	found := false
+	for _, e := range events {
+		if e.Type == "compact" && e.ByDriver && e.SummaryBy == "main" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no by_driver compact event: %v", events)
+	}
+}
+
+func TestCompactSkippedWithFewTurns(t *testing.T) {
+	f := fakellm.New(t, append(driverScript(2), fakellm.Step{Text: "done", Usage: ctxUsage(300)})...)
+	s := limitSession(t, f, fakellm.New(t))
+	s.cfg.ContextLimit = 100000
+	if err := prompt(s); err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.Requests()
+	r := s.Compact(context.Background(), "")
+	if r.Skipped != "nothing to compact" || r.Err != nil || r.Before != r.After || f.Requests() != reqs {
+		t.Errorf("result = %+v", r)
+	}
+}
+
+func prompt(s *Session) error {
+	_, err := s.Prompt(context.Background(), "go", nil, Events{})
+	return err
+}

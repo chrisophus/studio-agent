@@ -90,6 +90,8 @@ type Meta struct {
 	Cost    float64   `json:"cost"`
 	// Context is the conversation's size in tokens after the last reply.
 	Context int64 `json:"context"`
+	// Compactions is how many times the conversation has been compacted.
+	Compactions int `json:"compactions,omitempty"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
 	// Setup is kept by a session started with tier "auto": until the first
@@ -198,6 +200,10 @@ type Session struct {
 	// editCopy is where the conversation before the last edit was saved,
 	// relative to the session directory ("" when it could not be).
 	editCopy string
+	// ctxInfo is what Context answers, published by publishContext under
+	// ctxMu so that it can be read while a prompt runs.
+	ctxMu   sync.Mutex
+	ctxInfo ContextInfo
 	// compactTried is Meta.Turn+1 at the last attempt to compact, so that a
 	// failed attempt is not repeated before the next reply.
 	compactTried int
@@ -492,6 +498,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 		return nil, fmt.Errorf("transcript.json: %w", err)
 	}
 	s.written = raw
+	s.publishContext()
 	return s, nil
 }
 
@@ -614,6 +621,8 @@ func selfName() string {
 
 // save writes the conversation and the session's numbers.
 func (s *Session) save() error {
+	// Published first: the in-memory state has changed even if the write fails.
+	s.publishContext()
 	var buf bytes.Buffer
 	buf.WriteString("[\n")
 	for i, m := range s.messages {
@@ -1225,6 +1234,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		s.publishContext()
 
 		if len(reply.Calls) == 0 {
 			if reply.Stop == llm.StopMaxTokens {
