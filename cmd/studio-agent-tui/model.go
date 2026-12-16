@@ -359,7 +359,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case backgroundMsg:
 		switch {
 		case msg.err != nil:
-			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + msg.err.Error()})
+			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + errText(msg.err)})
 		case msg.count == 0:
 			m.tr.add(entry{kind: kindNote, text: "no command is running in the foreground"})
 		default:

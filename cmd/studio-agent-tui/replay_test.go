@@ -50,3 +50,18 @@ func TestFailedPromptShowsOnlyTheRPCErrorMessage(t *testing.T) {
 		t.Errorf("plain error changed:\n%s", m.vp.View())
 	}
 }
+
+func TestFailedBackgroundShowsOnlyTheRPCErrorMessage(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready = 100, 30, true
+	m.layout()
+	m.Update(connectedMsg{sid: "s"})
+	m.Update(backgroundMsg{err: acp.NewRequestError(-32603, "no such session", map[string]any{"tier": "strong"})})
+	v := m.vp.View()
+	if !strings.Contains(v, "could not move to the background: no such session") {
+		t.Errorf("message missing:\n%s", v)
+	}
+	if strings.Contains(v, `"code"`) || strings.Contains(v, `"data"`) {
+		t.Errorf("raw JSON-RPC error shown:\n%s", v)
+	}
+}
