@@ -71,3 +71,17 @@ func TestConfirmBoxShowsCommandOnce(t *testing.T) {
 		t.Errorf("command appears %d times:\n%s", n, v)
 	}
 }
+
+func TestConfirmBoxClipsOnlyTheCommand(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready = 100, 30, true
+	cmd := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10"
+	m.perm = &permMsg{req: acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{
+		Title: acp.PatchSet("Allow: l1 …"),
+		Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(
+			"This command looks destructive: x.\nWorking directory: /p\n\n" + cmd))}),
+	}}}
+	if v := m.permView(); !strings.Contains(v, "l10") || strings.Contains(v, "more lines") {
+		t.Errorf("a ten-line command is clipped:\n%s", v)
+	}
+}
