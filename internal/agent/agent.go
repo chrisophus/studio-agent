@@ -77,9 +77,12 @@ type SessionUsage struct {
 
 // Meta is what a session remembers besides the conversation.
 type Meta struct {
-	ID      string    `json:"id"`
-	Cwd     string    `json:"cwd"`
-	Tier    string    `json:"tier"`
+	ID   string `json:"id"`
+	Cwd  string `json:"cwd"`
+	Tier string `json:"tier"`
+	// Effort is the effort a driver set for the session, in place of the
+	// tier's; empty for the tier's own.
+	Effort  string    `json:"effort,omitempty"`
 	System  string    `json:"system"`
 	Created time.Time `json:"created"`
 	Turn    int       `json:"turn"`
@@ -94,6 +97,9 @@ type Meta struct {
 	Setup *Setup `json:"setup,omitempty"`
 	// TierChoice is how an "auto" session picked its starting tier.
 	TierChoice *TierChoice `json:"tier_choice,omitempty"`
+	// TierPinned is set when a driver chose the tier (SetTier): the session
+	// then no longer moves to another tier by itself.
+	TierPinned bool `json:"tier_pinned,omitempty"`
 	// Escalated is why an "auto" session moved to the strong tier, when it did.
 	Escalated string `json:"escalated,omitempty"`
 	// Labels say what the session was for (see LabelKeys), so it can be
@@ -320,8 +326,12 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	if o.Tier == config.Auto {
 		s.Meta.Tier, s.Meta.Setup = config.Auto, &setup
-	} else if err := s.setTier(o.Tier, setup); err != nil {
-		return nil, err
+	} else {
+		// Kept so that a driver can move the session to another tier later.
+		s.Meta.Setup = &setup
+		if err := s.setTier(o.Tier, setup); err != nil {
+			return nil, err
+		}
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
@@ -468,7 +478,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 		return nil, err
 	}
 	if s.Meta.Tier != config.Auto {
-		if s.client, err = cfg.Client(s.Meta.Tier); err != nil {
+		if s.client, err = s.newClient(s.Meta.Tier); err != nil {
 			return nil, err
 		}
 	}
@@ -743,6 +753,16 @@ func LedgerTiers(dir string) map[string]float64 {
 		}
 	}
 	return by
+}
+
+// Usage is what the session has used and spent so far, with the context limit
+// of its current model.
+func (s *Session) Usage() SessionUsage {
+	limit := 0
+	if s.client != nil {
+		limit = s.contextLimit()
+	}
+	return SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(limit), Turns: s.Meta.Turn}
 }
 
 // Cost is everything the session has spent, helpers included.

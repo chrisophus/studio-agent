@@ -486,3 +486,41 @@ func TestDefaultCheckThresholds(t *testing.T) {
 		}
 	}
 }
+
+// A model the driver picked stays: the session does not escalate by itself.
+func TestDriverTierIsNotEscalated(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Text: "strong"})
+	medium := fakellm.New(t, fakellm.Step{Text: "Hello."})
+	cheap := fakellm.New(t,
+		fakellm.Step{Commands: []string{"exit 1"}},
+		fakellm.Step{Commands: []string{"exit 1"}},
+		fakellm.Step{Commands: []string{"exit 1"}},
+		fakellm.Step{Text: "gave up"},
+	)
+	s, _ := autoSession(t, medium, strong, func(cfg *config.Config) {
+		cfg.Tiers["cheap"] = llm.Model{API: "anthropic", BaseURL: cheap.URL(), KeyEnv: "TEST_KEY", Model: "claude-haiku-5"}
+	})
+	if _, err := s.Prompt(context.Background(), "say hello", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.Tier != "medium" || s.Meta.TierChoice == nil {
+		t.Fatalf("auto did not start on medium: %+v", s.Meta)
+	}
+	if err := s.SetTier("cheap"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "make it pass", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.Tier != "cheap" || cheap.Requests() != 4 || strong.Requests() != 0 || s.Meta.Escalated != "" {
+		t.Fatalf("tier %s, cheap %d, strong %d requests", s.Meta.Tier, cheap.Requests(), strong.Requests())
+	}
+	// The choice is saved, so it holds after a load.
+	loaded, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Meta.TierPinned || loaded.Meta.Tier != "cheap" {
+		t.Errorf("loaded meta: %+v", loaded.Meta)
+	}
+}
