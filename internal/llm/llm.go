@@ -52,6 +52,11 @@ type Model struct {
 	Headers      map[string]string `json:"headers,omitempty"`
 	// Extra is merged into every request body, for proxy-specific fields.
 	Extra map[string]json.RawMessage `json:"extra,omitempty"`
+
+	// Tier and ConfigPath are set by whoever builds the client, only to
+	// word the error for a tier that sent no key.
+	Tier       string `json:"-"`
+	ConfigPath string `json:"-"`
 }
 
 // Price is dollars per million tokens.
@@ -368,9 +373,40 @@ func (m Model) CanSearch() bool { return m.API == "" || m.API == "anthropic" }
 type APIError struct {
 	Status int
 	Body   string
+	// NoKey is set for a 401 or 403 answered to a tier that sent no key.
+	NoKey string
+}
+
+// noKeyError words a 401 or 403 for a tier without key_env.
+func noKeyError(m Model, e *APIError) *APIError {
+	msg := e.Body
+	var j struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal([]byte(e.Body), &j) == nil && len(j.Error) > 0 {
+		var o struct {
+			Message string `json:"message"`
+		}
+		var str string
+		if json.Unmarshal(j.Error, &o) == nil && o.Message != "" {
+			msg = o.Message
+		} else if json.Unmarshal(j.Error, &str) == nil && str != "" {
+			msg = str
+		}
+	}
+	where := m.ConfigPath
+	if where == "" {
+		where = "the config file"
+	}
+	return &APIError{Status: e.Status, Body: e.Body, NoKey: fmt.Sprintf(
+		"the %s tier (%s) sent no key and the API answered %d: set \"key_env\" on that tier in %s (for the Anthropic API: \"key_env\": \"ANTHROPIC_API_KEY\")\n%s",
+		m.Tier, m.Model, e.Status, where, msg)}
 }
 
 func (e *APIError) Error() string {
+	if e.NoKey != "" {
+		return e.NoKey
+	}
 	b := e.Body
 	if len(b) > 2000 {
 		b = b[:2000] + "…"

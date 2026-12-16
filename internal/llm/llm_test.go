@@ -560,3 +560,42 @@ func TestCheckPriceLong(t *testing.T) {
 		t.Errorf("For in = %v", got)
 	}
 }
+
+func TestNoKeyTierExplainsAuthError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") == "" {
+			w.WriteHeader(401)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"x-api-key header is required"}}`)
+			return
+		}
+		w.WriteHeader(401)
+		_, _ = io.WriteString(w, `{"error":{"message":"invalid x-api-key"}}`)
+	}))
+	defer srv.Close()
+	send := func(m Model) error {
+		m.API, m.BaseURL, m.Model, m.Tier, m.ConfigPath = "anthropic", srv.URL, "claude-haiku-5-5", "cheap", "/cfg.json"
+		c, err := New(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Send(context.Background(), "sys", []json.RawMessage{c.UserMessage("hi", nil)}, true, Events{})
+		return err
+	}
+	err := send(Model{})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{"the cheap tier (claude-haiku-5-5) sent no key and the API answered 401", `"key_env"`, "/cfg.json", "ANTHROPIC_API_KEY", "x-api-key header is required"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "authentication_error") {
+		t.Errorf("error shows the raw body: %q", err)
+	}
+	t.Setenv("TEST_KEY_180", "k")
+	err = send(Model{KeyEnv: "TEST_KEY_180"})
+	if err == nil || !strings.HasPrefix(err.Error(), "model API returned 401: ") {
+		t.Errorf("tier with key_env: %v", err)
+	}
+}

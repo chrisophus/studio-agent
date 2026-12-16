@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
@@ -37,6 +38,7 @@ func (s *Session) newClient(tier string) (llm.Client, error) {
 	if s.Meta.Effort != "" {
 		m.Effort = s.Meta.Effort
 	}
+	m.Tier, m.ConfigPath = tier, config.Path()
 	return llm.New(m)
 }
 

@@ -473,6 +473,7 @@ func (c *Config) Client(tier string) (llm.Client, error) {
 	if !ok {
 		return nil, fmt.Errorf("no tier %q (have %s)", tier, strings.Join(c.TierNames(), ", "))
 	}
+	m.Tier, m.ConfigPath = tier, Path()
 	return llm.New(m)
 }
 
