@@ -446,6 +446,12 @@ func TestCompletionMatchesAnywhereStartsFirst(t *testing.T) {
 	if got := m.input.Value(); got != "/SETUP" {
 		t.Errorf("tab changed typed text to %q", got)
 	}
+	m.input.SetValue("/tup-")
+	m.pick = -1
+	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	if got := m.input.Value(); got != "/setup-x" {
+		t.Errorf("tab on a single middle match gave %q, want /setup-x", got)
+	}
 }
 
 func manyCommands(m *model, n int) {

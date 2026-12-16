@@ -587,7 +587,7 @@ func (m *model) choose(key string, cs []acp.AvailableCommand) {
 			}
 			// Matches can be anywhere in a name, so the common prefix may not
 			// extend what is typed; then keep the typed text.
-			if strings.HasPrefix(strings.ToLower(prefix), strings.ToLower(m.input.Value()[1:])) {
+			if len(cs) == 1 || strings.HasPrefix(strings.ToLower(prefix), strings.ToLower(m.input.Value()[1:])) {
 				m.input.SetValue("/" + prefix)
 			}
 		}
