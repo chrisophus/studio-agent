@@ -86,7 +86,7 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	case "search":
 		res, err = helperSearch(ctx, cfg, dir, req)
 	case "sub":
-		res, err = helperSub(ctx, cfg, dir, req)
+		res, err = helperSub(ctx, cfg, dir, req, nil)
 	case "decide":
 		res, err = helperDecide(ctx, cfg, dir, req)
 	case "mcp_list", "mcp_call", "job_start", "job_list", "job_stop", "job_wait":
@@ -181,7 +181,28 @@ func CheckSubTier(tier, why string) error {
 	return nil
 }
 
-func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
+// SubHost is told of the sub-agents a session starts, so that a driver can
+// watch and steer them.
+type SubHost interface {
+	// SubStart is called with the sub-agent before its first turn. It returns
+	// the context the turn runs in (ending when the sub-agent is cancelled),
+	// the turn's events, and a function called with how the turn ended.
+	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(stop string, err error))
+}
+
+// SetSubHost makes the session tell h of the sub-agents it starts.
+func (s *Session) SetSubHost(h SubHost) { s.subHost = h }
+
+// ChargeSub records in the ledger of the session in parentDir what a turn of a
+// sub-agent cost.
+func ChargeSub(parentDir string, sub *Session, u llm.Usage, cost float64) {
+	charge(parentDir, "sub", sub.Meta.Tier, u, cost, nil, map[string]any{"tier": sub.Meta.Tier})
+}
+
+// subTaskChars is how much of the task a sub_start event keeps.
+const subTaskChars = 200
+
+func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRequest, parent *Session) (HelperResult, error) {
 	tier := strings.TrimSpace(req.Tier)
 	if tier == "" {
 		tier = config.Medium
@@ -197,15 +218,41 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	if err := checkSubCwd(dir, cwd); err != nil {
 		return HelperResult{}, err
 	}
-	s, err := New(cfg, Options{Cwd: cwd, Tier: tier, NoHelpers: true,
-		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."})
+	opts := Options{Cwd: cwd, Tier: tier, NoHelpers: true,
+		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."}
+	if parent != nil {
+		opts.Parent = parent.Meta.ID
+	}
+	s, err := New(cfg, opts)
 	if err != nil {
 		return HelperResult{}, err
 	}
 	// A sub-agent has no one to ask: with the gate on in the config, a flagged
 	// command counts as declined, so `studio-agent sub` is no way round it.
 	s.refuseUnasked = true
-	res, err := s.Prompt(ctx, req.Text, nil, Events{})
+	ev := Events{}
+	var done func(string, error)
+	if parent != nil {
+		task := req.Text
+		if len(task) > subTaskChars {
+			task = CutBytes(task, subTaskChars)
+		}
+		parent.event("sub_start", map[string]any{"session": s.Meta.ID, "tier": tier, "task": task})
+		if parent.subHost != nil {
+			ctx, ev, done = parent.subHost.SubStart(ctx, parent, s, req.Text, tier)
+		}
+	}
+	res, err := s.Prompt(ctx, req.Text, nil, ev)
+	if parent != nil {
+		stop := res.Stop
+		if err != nil {
+			stop = "error"
+		}
+		parent.event("sub_end", map[string]any{"session": s.Meta.ID, "stop": stop, "turns": s.Meta.Turn, "cost": s.Cost()})
+		if done != nil {
+			done(res.Stop, err)
+		}
+	}
 	// The parent pays for the sub-agent whether or not it finished.
 	// Record the tier that ran, which for auto is the one the decision model picked.
 	ran := s.Meta.Tier
@@ -367,9 +414,22 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 		} else if req.Kind == "about" {
 			res = HelperResult{Stdout: s.about()}
 		} else {
-			res = RunHelper(ctx, s.cfg, s.Dir, req)
+			if req.Kind == "sub" {
+				res = s.runSub(ctx, req)
+			} else {
+				res = RunHelper(ctx, s.cfg, s.Dir, req)
+			}
 		}
 	}
 	b, _ := json.Marshal(res)
 	_, _ = conn.Write(append(b, '\n'))
+}
+
+// runSub is RunHelper for a sub-agent started from this session.
+func (s *Session) runSub(ctx context.Context, req HelperRequest) HelperResult {
+	res, err := helperSub(ctx, s.cfg, s.Dir, req, s)
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
 }

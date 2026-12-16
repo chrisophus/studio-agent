@@ -1,0 +1,149 @@
+package acpserver
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// A sub-agent runs inside the agent's process as a session of its own. When
+// the driver asked for it (initialize, _meta.subSessions) the server keeps
+// each one in its session map under its own id while the parent is open, so
+// the driver can watch, steer and continue it.
+
+// subInfo is one sub-agent of an open session.
+type subInfo struct {
+	id        acp.SessionId
+	parent    acp.SessionId
+	parentDir string
+	task      string
+	tier      string
+	started   time.Time
+
+	mu    sync.Mutex
+	state string
+	turns int
+	cost  float64
+}
+
+func (i *subInfo) setState(st string) {
+	i.mu.Lock()
+	i.state = st
+	i.mu.Unlock()
+}
+
+// watch wraps a Usage callback to keep the turns and cost the list shows.
+func (i *subInfo) watch(next func(agent.SessionUsage)) func(agent.SessionUsage) {
+	return func(u agent.SessionUsage) {
+		i.mu.Lock()
+		i.turns, i.cost = u.Turns, u.Cost
+		i.mu.Unlock()
+		if next != nil {
+			next(u)
+		}
+	}
+}
+
+// finish records how a turn ended.
+func (i *subInfo) finish(stop string, err error) {
+	st := "done"
+	switch {
+	case err != nil:
+		st = "failed"
+	case stop == "cancelled":
+		st = "cancelled"
+	case stop != llm.StopEnd:
+		st = "failed"
+	}
+	i.setState(st)
+}
+
+type subJSON struct {
+	SessionId string  `json:"sessionId"`
+	Task      string  `json:"task"`
+	Tier      string  `json:"tier"`
+	State     string  `json:"state"`
+	Turns     int     `json:"turns"`
+	CostUSD   float64 `json:"costUSD"`
+	StartedAt string  `json:"startedAt"`
+}
+
+func (s *server) listSubs(parent acp.SessionId) []subJSON {
+	s.mu.Lock()
+	infos := append([]*subInfo(nil), s.subs[parent]...)
+	s.mu.Unlock()
+	out := []subJSON{}
+	for _, i := range infos {
+		i.mu.Lock()
+		out = append(out, subJSON{string(i.id), i.task, i.tier, i.state, i.turns, i.cost, i.started.UTC().Format(time.RFC3339)})
+		i.mu.Unlock()
+	}
+	return out
+}
+
+// attach makes sess tell the server of its sub-agents, when the driver asked.
+func (s *server) attach(sess *agent.Session) {
+	s.mu.Lock()
+	on := s.subSessions
+	s.mu.Unlock()
+	if on {
+		sess.SetSubHost(subHost{s})
+	}
+}
+
+// dropSubs forgets the sub-agents of a session that was closed or deleted.
+func (s *server) dropSubs(parent acp.SessionId) {
+	s.mu.Lock()
+	infos := s.subs[parent]
+	delete(s.subs, parent)
+	var open []*agent.Session
+	for _, i := range infos {
+		if sess := s.sessions[i.id]; sess != nil {
+			open = append(open, sess)
+		}
+		delete(s.sessions, i.id)
+		delete(s.subOf, i.id)
+		delete(s.prompted, i.id)
+	}
+	s.mu.Unlock()
+	for _, sess := range open {
+		sess.Close()
+	}
+}
+
+type subHost struct{ s *server }
+
+// SubStart registers a sub-agent before its first turn and returns what that
+// turn runs with.
+func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task, tier string) (context.Context, agent.Events, func(string, error)) {
+	s := h.s
+	id := acp.SessionId(sub.Meta.ID)
+	if len(task) > 200 {
+		task = agent.CutBytes(task, 200)
+	}
+	info := &subInfo{id: id, parent: acp.SessionId(parent.Meta.ID), parentDir: parent.Dir, task: task, tier: tier, started: time.Now(), state: "running"}
+	pctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.sessions[id] = sub
+	s.subOf[id] = info
+	s.subs[info.parent] = append(s.subs[info.parent], info)
+	s.busy[id] = true
+	s.cancels[id] = cancel
+	s.prompted[id] = true
+	s.mu.Unlock()
+	ev := s.eventsFor(pctx, id, sub, time.Time{}, false)
+	ev.Usage = info.watch(ev.Usage)
+	return pctx, ev, func(stop string, err error) {
+		info.finish(stop, err)
+		s.mu.Lock()
+		delete(s.busy, id)
+		delete(s.cancels, id)
+		s.mu.Unlock()
+		cancel()
+	}
+}

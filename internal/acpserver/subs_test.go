@@ -1,0 +1,251 @@
+package acpserver
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// idRecorder counts the updates it gets under each session id.
+type idRecorder struct {
+	recorder
+	idMu sync.Mutex
+	ids  map[acp.SessionId]int
+}
+
+func (r *idRecorder) SessionUpdate(ctx context.Context, n acp.SessionNotification) error {
+	r.idMu.Lock()
+	if r.ids == nil {
+		r.ids = map[acp.SessionId]int{}
+	}
+	if n.Update.AvailableCommandsUpdate == nil {
+		r.ids[n.SessionId]++
+	}
+	r.idMu.Unlock()
+	return r.recorder.SessionUpdate(ctx, n)
+}
+
+func (r *idRecorder) count(id acp.SessionId) int {
+	r.idMu.Lock()
+	defer r.idMu.Unlock()
+	return r.ids[id]
+}
+
+func (r *idRecorder) others(id acp.SessionId) []acp.SessionId {
+	r.idMu.Lock()
+	defer r.idMu.Unlock()
+	var out []acp.SessionId
+	for k := range r.ids {
+		if k != id {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// realBinary puts a studio-agent built from this repository on PATH, so that
+// commands the model runs can start helpers.
+func realBinary(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "studio-agent"), "../../cmd/studio-agent").CombinedOutput()
+	if err != nil {
+		t.Fatalf("building studio-agent: %v\n%s", err, out)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(agent.SetExecutable(func() (string, error) { return filepath.Join(bin, "studio-agent"), nil }))
+	t.Setenv("STUDIO_AGENT_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+}
+
+func subSetup(t *testing.T, caps bool, script ...fakellm.Step) (*acp.ClientSideConnection, *idRecorder, *fakellm.Model, acp.NewSessionResponse, string) {
+	t.Helper()
+	realBinary(t)
+	f := fakellm.New(t, script...)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+		"medium": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	rec := &idRecorder{}
+	var c acp.ClientCapabilities
+	if caps {
+		c.Meta = meta(map[string]any{"subSessions": true})
+	}
+	conn := connectCaps(t, cfg, rec, c)
+	cwd := t.TempDir()
+	return conn, rec, f, newSession(t, conn, cwd, nil), cwd
+}
+
+type subRow struct {
+	SessionId string  `json:"sessionId"`
+	Task      string  `json:"task"`
+	Tier      string  `json:"tier"`
+	State     string  `json:"state"`
+	Turns     int     `json:"turns"`
+	CostUSD   float64 `json:"costUSD"`
+	StartedAt string  `json:"startedAt"`
+}
+
+func listSubs(t *testing.T, conn *acp.ClientSideConnection, parent acp.SessionId) []subRow {
+	t.Helper()
+	raw, err := conn.CallExtension(context.Background(), SubsMethod, map[string]any{"sessionId": parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Subs []subRow }
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Subs
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for " + what)
+		}
+	}
+}
+
+const subWait = "touch started; while [ ! -f go ]; do sleep 0.05; done"
+
+func promptAsync(conn *acp.ClientSideConnection, id acp.SessionId, text string) chan error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
+		done <- err
+	}()
+	return done
+}
+
+func TestSubAgentIsASession(t *testing.T) {
+	conn, rec, f, sess, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent sub "look around"`}},
+		fakellm.Step{Commands: []string{subWait}},
+		fakellm.Step{Text: "sub reply"},
+		fakellm.Step{Text: "parent done"},
+		fakellm.Step{Text: "continued reply"},
+	)
+	parent := sess.SessionId
+	done := promptAsync(conn, parent, "go")
+	waitFor(t, "the sub-agent's command", func() bool { _, err := os.Stat(filepath.Join(cwd, "started")); return err == nil })
+	subs := listSubs(t, conn, parent)
+	if len(subs) != 1 || subs[0].State != "running" || subs[0].Task != "look around" || subs[0].Tier != "medium" {
+		t.Fatalf("subs while running: %+v", subs)
+	}
+	sub := acp.SessionId(subs[0].SessionId)
+	if sub == parent {
+		t.Fatal("sub-agent has its parent's id")
+	}
+	waitFor(t, "updates under the sub-agent's id", func() bool { return rec.count(sub) > 0 })
+	list, err := conn.ListSessions(context.Background(), acp.ListSessionsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list.Sessions {
+		if s.SessionId == sub {
+			t.Error("session/list shows the sub-agent")
+		}
+	}
+	// A steer reaches the sub-agent's next model call.
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: sub, Prompt: []acp.ContentBlock{acp.TextBlock("turn left")}, Meta: meta(map[string]any{"steer": true})}); err != nil {
+		t.Fatalf("steer: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if msgs := f.Messages(2); !strings.Contains(msgs[len(msgs)-1], "turn left") {
+		t.Errorf("the sub-agent's next call lacks the steer: %v", msgs)
+	}
+	subs = listSubs(t, conn, parent)
+	if len(subs) != 1 || subs[0].State != "done" || subs[0].Turns < 1 || subs[0].CostUSD <= 0 {
+		t.Fatalf("subs after: %+v", subs)
+	}
+	data, err := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(sub), "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m agent.Meta
+	if err := json.Unmarshal(data, &m); err != nil || m.Parent != string(parent) {
+		t.Errorf("meta.json parent = %q (%v)", m.Parent, err)
+	}
+	events, _ := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(parent), agent.EventsFile))
+	if !strings.Contains(string(events), `"type":"sub_start"`) || !strings.Contains(string(events), `"type":"sub_end"`) {
+		t.Errorf("parent's events lack sub_start/sub_end: %s", events)
+	}
+
+	// A prompt to the ended sub-agent runs a turn; the parent pays, is not told.
+	dir := filepath.Join(agent.Home(), "sessions", string(parent))
+	before, parentUpdates := agent.LedgerCost(dir), rec.count(parent)
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: sub, Prompt: []acp.ContentBlock{acp.TextBlock("one more thing")}}); err != nil {
+		t.Fatal(err)
+	}
+	if after := agent.LedgerCost(dir); after <= before {
+		t.Errorf("parent's ledger did not grow: %v -> %v", before, after)
+	}
+	if rec.count(parent) != parentUpdates {
+		t.Error("the parent got updates from the sub-agent's new turn")
+	}
+	if got := listSubs(t, conn, parent); got[0].State != "done" {
+		t.Errorf("state after continued turn: %+v", got)
+	}
+}
+
+func TestSubAgentCancel(t *testing.T) {
+	conn, _, f, sess, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent sub "wait"`}},
+		fakellm.Step{Commands: []string{subWait}},
+		fakellm.Step{Text: "parent done"},
+	)
+	parent := sess.SessionId
+	done := promptAsync(conn, parent, "go")
+	waitFor(t, "the sub-agent's command", func() bool { _, err := os.Stat(filepath.Join(cwd, "started")); return err == nil })
+	sub := acp.SessionId(listSubs(t, conn, parent)[0].SessionId)
+	if err := conn.Cancel(context.Background(), acp.CancelNotification{SessionId: sub}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.Messages(2)
+	if !strings.Contains(msgs[len(msgs)-1], "did not finish") {
+		t.Errorf("parent's command result: %v", msgs)
+	}
+	if got := listSubs(t, conn, parent); got[0].State != "cancelled" {
+		t.Errorf("state: %+v", got)
+	}
+}
+
+func TestSubAgentInvisibleWithoutCapability(t *testing.T) {
+	conn, rec, _, sess, _ := subSetup(t, false,
+		fakellm.Step{Commands: []string{`studio-agent sub "look around"`}},
+		fakellm.Step{Text: "sub reply"},
+		fakellm.Step{Text: "parent done"},
+	)
+	prompt(t, conn, sess.SessionId, "go")
+	if o := rec.others(sess.SessionId); len(o) > 0 {
+		t.Errorf("updates under other session ids: %v", o)
+	}
+	if got := listSubs(t, conn, sess.SessionId); len(got) != 0 {
+		t.Errorf("subs: %+v", got)
+	}
+}
