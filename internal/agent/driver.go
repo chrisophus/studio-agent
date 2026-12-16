@@ -107,6 +107,11 @@ func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *
 	if cur, ok := s.cfg.Tiers[s.Meta.Tier]; ok && wireFormat(cur.API) != wireFormat(s.cfg.Tiers[tier].API) {
 		return fmt.Errorf("the %s tier speaks another API than the %s tier, so the conversation cannot move to it", tier, s.Meta.Tier)
 	}
+	// Fail before the trim, which costs money and cannot be undone, when
+	// the new tier's client cannot be built.
+	if _, err := s.newClient(tier); err != nil {
+		return err
+	}
 	from := s.Meta.Tier
 	switch {
 	case s.client == nil:
@@ -115,9 +120,11 @@ func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *
 	case s.Meta.Context <= TrimOver:
 		res.Skipped = fmt.Sprintf("the context is under %d tokens", TrimOver)
 	default:
-		s.handover = true
-		*res, _ = s.compact(ctx, Events{}, "", true, "model_change")
-		s.handover = false
+		*res = s.trimForHandover(ctx)
+		// A cancelled request does not move the session.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 	if err := s.setTier(tier, *s.Meta.Setup); err != nil {
 		return err
@@ -128,4 +135,13 @@ func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *
 	}
 	s.event("tier", map[string]any{"tier": tier, "from": from, "reason": ReasonDriver})
 	return s.save()
+}
+
+// trimForHandover compacts the conversation with a note written for the
+// model that takes over.
+func (s *Session) trimForHandover(ctx context.Context) CompactResult {
+	s.handover = true
+	defer func() { s.handover = false }()
+	res, _ := s.compact(ctx, Events{}, "", true, "model_change")
+	return res
 }

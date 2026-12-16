@@ -349,7 +349,7 @@ context is over 20,000 tokens and there are turns before the kept ones; the
 compact event has `"reason": "model_change"`, is charged as a driver's, and a
 `usage_update` follows with the new size. `_meta.trim: false` on the request
 moves without trimming. The response's `_meta.trim` is `{"before", "after",
-"by", "costUSD"}`, `{"skipped": "<why>"}` or `{"error": "<why>"}`; a failed trim
+"by", "costUSD"}`, `{"skipped": "<why>"}` or `{"error": "<why>"}` (with `costUSD` when the attempt cost something); a failed trim
 (both models failed to write the note) leaves the conversation as it was and the
 move still happens. An `effort` change never trims. The choice sticks: an `auto` session the driver has
 moved no longer escalates to the strong tier by itself (`tier_pinned` in

@@ -663,7 +663,9 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 		}
 		trim := true
 		if raw, ok := r.Meta["trim"]; ok {
-			_ = json.Unmarshal(raw, &trim)
+			if json.Unmarshal(raw, &trim) != nil {
+				return acp.SetSessionConfigOptionResponse{}, invalid("_meta.trim must be true or false")
+			}
 		}
 		trimmed, err = sess.SetTier(ctx, value, trim)
 	} else {
@@ -682,6 +684,9 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 		switch {
 		case trimmed.Err != nil:
 			t = map[string]any{"error": trimmed.Err.Error()}
+			if trimmed.Cost > 0 {
+				t["costUSD"] = trimmed.Cost
+			}
 		case trimmed.Skipped != "":
 			t = map[string]any{"skipped": trimmed.Skipped}
 		case trimmed.By != "":
