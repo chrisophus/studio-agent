@@ -237,6 +237,10 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%) and %s: the oldest command results were cut to their first and last %d bytes instead (%d bytes saved).\n",
 			before, limit, pct, why, compactKeepBytes, saved)
 	}
+	// Compaction loses the older turns for good unless they are kept.
+	if rel := s.saveConversation(s.messages, fmt.Sprintf("-compact%d", s.Meta.Compactions+1)); rel != "" {
+		f["saved"] = rel
+	}
 	s.messages = messages
 	s.Meta.Compactions++
 	after := int64(float64(before) * float64(totalBytes(messages)) / float64(max(bytesBefore, 1)))
