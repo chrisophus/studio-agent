@@ -85,6 +85,10 @@ func TestSessionBrowserOutlivesSandboxedCommands(t *testing.T) {
 	if findBrowser(os.Getenv("PATH")) == "" || !onPath("curl", os.Getenv("PATH")) {
 		t.Skip("no curl on PATH")
 	}
+	// A real Chromium can be slow to start on a loaded CI runner.
+	old := browserStartWait
+	browserStartWait = 90 * time.Second
+	t.Cleanup(func() { browserStartWait = old })
 	home := sandboxed(t, Sandbox{})
 	proj := filepath.Join(home, "proj")
 	mustWrite(t, filepath.Join(proj, "a.txt"), "x")
@@ -100,7 +104,7 @@ func TestSessionBrowserOutlivesSandboxedCommands(t *testing.T) {
 			t.Errorf("waiting for the session to close (and its browser to exit) took over 45s; browser.log:\n%s", log)
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	url, _, err := s.ensureBrowser(ctx)
 	if err != nil {
