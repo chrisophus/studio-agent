@@ -655,6 +655,21 @@ automatic compaction happens.
   Unlike the automatic one it never falls back to cutting command results: if
   the note cannot be written, it is an error and the conversation is unchanged.
 
+**Idle and topic compaction.** Before the first model call of a prompt, when
+the decision model is set up, the session looks at how long ago the last
+model call ended and what the new request is about. The prompt cache lives
+5 minutes (1 hour with `cache_ttl`), so after a longer pause the next call
+pays for the whole context again, and that is the cheap moment to shrink it.
+One question goes to the decision model (is the request a continuation of the
+recent messages?; event `idle_compact` with `p_related`). A request about
+something else compacts keeping the last 2 turns, at 20k tokens or more
+(cache cold) or 30k or more (cache warm). A related request after a cold
+cache compacts, keeping 6 turns, at 60k or more. When the decision model
+fails, a cold cache compacts at 100k or more. The new request is given to the
+summary as what to keep, the compact event has `reason` `topic` or `idle`,
+and the conversation is saved first like any compaction. Set
+`"no_idle_compact": true` to turn it off.
+
 `compact_warn` must be above 0 and below `compact_at`, which is at most 1.
 Each warning and compaction is an event in the event log (below), and the cost
 of the summary is in the ledger like any helper's.

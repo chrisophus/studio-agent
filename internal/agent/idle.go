@@ -1,0 +1,146 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/decide"
+	"github.com/chrisophus/studio-agent/internal/llm"
+)
+
+// What compactIdle does, in tokens of context and in time.
+const (
+	// idleMin: below this nothing is worth a summary call.
+	idleMin = 20_000
+	// idleWarmMin: a warm cache is only given up for a topic change above this.
+	idleWarmMin = 30_000
+	// idleRelatedMin: a cold cache and a related request compact above this.
+	idleRelatedMin = 60_000
+	// idleFailOpen: when the decision model fails, a cold cache above this compacts.
+	idleFailOpen = 100_000
+	// idleUnrelated: the request continues the work when p is at least this.
+	idleUnrelated = 0.3
+	// idleMargin: the cache counts as cold this long before its TTL ends,
+	// as the prompt then takes a moment to reach the API.
+	idleMargin = 30 * time.Second
+	// idleKeepTurns: turns kept when the request is about something else.
+	idleKeepTurns = 2
+)
+
+const relatedQuestion = "The text has a new request from a user and, after it, the last things the user said in the conversation so far. " +
+	"Does the new request continue the same work as those earlier messages (the same task, files, bug or topic, a follow-up, a correction, or a question about it)? " +
+	"Answer no when it is about something different."
+
+// cacheTTL is how long the prompt cache of the session's tier lives.
+func (s *Session) cacheTTL() time.Duration {
+	if s.client != nil && s.client.Model().CacheTTL == "1h" {
+		return time.Hour
+	}
+	return 5 * time.Minute
+}
+
+// compactIdle runs before the first model call of a prompt. A cache that has
+// gone cold makes the next call pay the whole context again, so that is the
+// cheapest moment to shrink it; and a request about something else does not
+// need the old work in the context at all. Cold cache and a related request:
+// compact above idleRelatedMin. Unrelated request: compact keeping the last
+// idleKeepTurns turns, above idleMin (cold) or idleWarmMin (warm). When the
+// decision model fails, only a cold cache above idleFailOpen compacts.
+// The request is passed to the summary as what to keep.
+func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
+	if s.cfg.NoIdleCompact || s.client == nil || s.Meta.LastCallAt.IsZero() || s.Meta.Context < idleMin {
+		return
+	}
+	cold := time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin
+	size := s.Meta.Context
+	if !cold && size < idleWarmMin {
+		return
+	}
+	p, known := -1.0, false
+	if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
+		p, known = s.related(ctx, text), true
+		if p < 0 {
+			known = false
+		}
+	}
+	var reason string
+	keep := 0
+	switch {
+	case known && p < idleUnrelated:
+		reason, keep = "topic", idleKeepTurns
+	case known && cold && size >= idleRelatedMin:
+		reason = "idle"
+	case !known && cold && size >= idleFailOpen:
+		reason = "idle"
+	default:
+		return
+	}
+	s.idleKeep = keep
+	defer func() { s.idleKeep = 0 }()
+	note := "The user's next request is: " + cut(text, 2000) + "\nKeep what is needed for it."
+	res, changed := s.compact(ctx, ev, note, true, reason)
+	fields := map[string]any{"reason": reason, "cold": cold, "context": size, "changed": changed}
+	if known {
+		fields["p_related"] = p
+	}
+	if res.Err != nil {
+		fields["error"] = res.Err.Error()
+	}
+	s.event("idle_compact", fields)
+}
+
+// related is the decision model's probability that text continues the recent
+// conversation, or -1 when it could not tell.
+func (s *Session) related(ctx context.Context, text string) float64 {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	input := "New request:\n" + cut(text, 2000) + "\n\nEarlier messages from the user, oldest first:\n" + recentUserText(s.messages, 4, 600)
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, input, []decide.Question{{Name: "continues", Ask: relatedQuestion}})
+	if err != nil {
+		s.ledger("idle", llm.Usage{}, 0, err)
+		return -1
+	}
+	s.ledger("idle", llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, nil)
+	p, ok := probs["continues"]
+	if !ok {
+		return -1
+	}
+	return p
+}
+
+// recentUserText is the last n messages in which the user wrote text (not
+// tool results), each cut to max bytes.
+func recentUserText(messages []json.RawMessage, n, max int) string {
+	var out []string
+	for i := len(messages) - 1; i >= 0 && len(out) < n; i-- {
+		var m struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(messages[i], &m) != nil || m.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(m.Content, &text) != nil {
+			var blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(m.Content, &blocks) != nil {
+				continue
+			}
+			for _, b := range blocks {
+				if b.Type == "text" {
+					text += b.Text + "\n"
+				}
+			}
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			out = append([]string{fmt.Sprintf("- %s", cut(text, max))}, out...)
+		}
+	}
+	return strings.Join(out, "\n")
+}
