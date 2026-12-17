@@ -453,6 +453,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case tea.MouseMsg:
+		// The wheel scrolls the conversation; clicks do nothing.
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
+
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -539,6 +545,16 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab", "up", "down":
 		if cs := m.completions(); len(cs) > 0 {
 			m.choose(k.String(), cs)
+			return m, nil
+		}
+		// With one line typed the arrows have no cursor to move: they scroll
+		// the conversation. In a longer input they stay with the cursor.
+		if k.String() != "tab" && !strings.Contains(m.input.Value(), "\n") {
+			if k.String() == "up" {
+				m.vp.ScrollUp(1)
+			} else {
+				m.vp.ScrollDown(1)
+			}
 			return m, nil
 		}
 	}
@@ -949,7 +965,8 @@ var helpKeys = [][2]string{
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
 	{"ctrl+o", "all / last lines of command output"},
-	{"pgup/pgdn", "scroll"},
+	{"pgup/pgdn", "scroll a page"},
+	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
 	{"/help", "show this list"},
 	{"/quit or ctrl+c", "leave"},
 }

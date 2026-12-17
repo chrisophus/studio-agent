@@ -100,7 +100,7 @@ func run() error {
 		return err
 	}
 	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier})
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	cl.send = p.Send
 	go func() {
 		<-connection.Done()
