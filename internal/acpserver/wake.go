@@ -1,6 +1,7 @@
 package acpserver
 
 import (
+	"log/slog"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -33,8 +34,10 @@ func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
 				s.waking[id] = true
 				s.mu.Unlock()
 				// The notice rides in with the prompt (see Session.Prompt).
-				_, _ = s.Prompt(s.ctx, acp.PromptRequest{SessionId: id,
-					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}})
+				if _, err := s.Prompt(s.ctx, acp.PromptRequest{SessionId: id,
+					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}}); err != nil {
+					slog.Warn("the turn for a background job's news failed", "session", id, "err", err)
+				}
 				s.mu.Lock()
 				delete(s.waking, id)
 				s.mu.Unlock()

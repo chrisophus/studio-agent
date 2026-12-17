@@ -32,7 +32,7 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 	}
 	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 4; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("no turn started when the job ended; %d model requests", f.Requests())
+			t.Fatalf("no turn started when the job ended; %d model requests; first reply seen:\n%s", f.Requests(), strings.Join(f.Messages(f.Requests()-1), "\n"))
 		}
 	}
 	last := strings.Join(f.Messages(3), "\n")
