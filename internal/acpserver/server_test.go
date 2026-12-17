@@ -31,6 +31,18 @@ type recorder struct {
 	started []string
 	ended   []acp.ToolCallStatus
 	updates []acp.SessionUpdate
+	woken   []bool
+}
+
+// HandleExtensionMethod records the server's woken-turn notices.
+func (r *recorder) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	var p struct{ Running bool }
+	if method == WokenTurnMethod && json.Unmarshal(params, &p) == nil {
+		r.mu.Lock()
+		r.woken = append(r.woken, p.Running)
+		r.mu.Unlock()
+	}
+	return nil, nil
 }
 
 func (r *recorder) SessionUpdate(_ context.Context, n acp.SessionNotification) error {

@@ -940,6 +940,11 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			// Registered with busy, so a cancel cannot fall between them.
 			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
 			s.mu.Unlock()
+			if woke {
+				// Tell the client a turn it did not ask for has begun.
+				s.notifyWoken(p.SessionId, true)
+				defer s.notifyWoken(p.SessionId, false)
+			}
 			break
 		}
 		if woke {

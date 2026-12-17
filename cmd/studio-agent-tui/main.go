@@ -102,6 +102,7 @@ func run() error {
 	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier})
 	guard := &mouseGuard{}
 	m.guard = guard
+	m.reporter = newStatusReporter(os.Stdout)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithFilter(guard.filter))
 	cl.send = p.Send
 	go func() {

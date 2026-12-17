@@ -23,6 +23,17 @@ type wakeKey struct{}
 
 var errWakeBusy = errors.New("a turn is running already")
 
+// WokenTurnMethod is the extension notification the server sends a client
+// when it starts or ends a turn nobody asked for, so the client can show that
+// the agent is working. Its params are {"sessionId": ..., "running": bool}.
+const WokenTurnMethod = "_studio-agent/woken_turn"
+
+// notifyWoken tells the client a woken turn has begun or ended. A client that
+// does not know the method ignores it.
+func (s *server) notifyWoken(id acp.SessionId, running bool) {
+	_ = s.conn.NotifyExtension(s.ctx, WokenTurnMethod, map[string]any{"sessionId": id, "running": running})
+}
+
 // wakeOnJobs starts a turn on sess when a background job has news and no
 // prompt is running. Without it the news waits for the user's next message,
 // and a job that ends while the agent is idle goes unheard. It runs until the

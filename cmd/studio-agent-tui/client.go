@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
@@ -19,6 +20,13 @@ type (
 		reply chan acp.RequestPermissionResponse
 	}
 )
+
+// wokenMsg is the agent starting or ending a turn on its own (a background
+// job woke it).
+type wokenMsg struct {
+	sid     acp.SessionId
+	running bool
+}
 
 // client is what the agent may ask of this side: show updates, ask the user
 // before a destructive command. Everything else (files, terminals) is
@@ -73,4 +81,20 @@ func (c *client) CreateElicitation(context.Context, acp.CreateElicitationRequest
 }
 func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
 	return nil
+}
+
+// HandleExtensionMethod hears of turns the agent starts on its own.
+func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method != "_studio-agent/woken_turn" {
+		return nil, acp.NewMethodNotFound(method)
+	}
+	var p struct {
+		SessionID acp.SessionId `json:"sessionId"`
+		Running   bool          `json:"running"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, err
+	}
+	c.send(wokenMsg{p.SessionID, p.Running})
+	return nil, nil
 }
