@@ -262,6 +262,29 @@ func (s *Session) takeNotices(id int) []string {
 	return out
 }
 
+// HasJobNotices says whether a background job has news the model has not
+// been given. A driver that finds the session idle with news waiting starts a
+// turn, so the model hears of it without the user typing.
+func (s *Session) HasJobNotices() bool {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	for _, n := range js.notices {
+		if !n.delivered {
+			return true
+		}
+	}
+	return false
+}
+
+// JobsChanged is closed when a job next has news.
+func (s *Session) JobsChanged() <-chan struct{} {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	return js.changed
+}
+
 // jobNote is the notices for the next status line, or "".
 func (s *Session) jobNote() string {
 	ns := s.takeNotices(0)

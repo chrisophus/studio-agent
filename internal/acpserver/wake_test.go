@@ -1,0 +1,68 @@
+package acpserver
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+)
+
+// A job that ends while the agent is idle starts a turn of its own, so the
+// model hears about it without the user typing anything.
+func TestFinishedJobWakesAnIdleSession(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'sleep 1; echo built'"}},
+		fakellm.Step{Text: "watching"},
+		fakellm.Step{Text: "it keeps running"}, // the answer to the harness reminder about a running job
+		fakellm.Step{Text: "the job is done"})
+	conn, a, _ := confirmSetup(t, f, nil, choose(optReject))
+	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("start it")}}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 4; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no turn started when the job ended; %d model requests", f.Requests())
+		}
+	}
+	last := strings.Join(f.Messages(3), "\n")
+	if !strings.Contains(last, "Background jobs") || !strings.Contains(last, "exited with code 0") {
+		t.Errorf("the woken turn does not carry the notice:\n%s", last)
+	}
+	seen := func() bool {
+		a.recorder.mu.Lock()
+		defer a.recorder.mu.Unlock()
+		return strings.Contains(a.recorder.text.String(), "the job is done")
+	}
+	for deadline := time.Now().Add(5 * time.Second); !seen(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the client never saw the reply to the woken turn")
+		}
+	}
+}
+
+// The driver does not know a job started a turn, so a message the user types
+// meanwhile steers it rather than failing with "already working".
+func TestPromptDuringAWokenTurnSteers(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'sleep 1; echo built'"}},
+		fakellm.Step{Text: "watching"},
+		fakellm.Step{Text: "it keeps running"},
+		fakellm.Step{Commands: []string{"sleep 4"}}, // the woken turn
+		fakellm.Step{Text: "seen"})
+	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
+	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	prompt(t, conn, id, "start it")
+	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 4; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no turn started when the job ended")
+		}
+	}
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("and then?")}}); err != nil {
+		t.Errorf("a prompt during the woken turn: %v", err)
+	}
+}
