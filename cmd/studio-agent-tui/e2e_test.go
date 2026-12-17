@@ -563,3 +563,21 @@ func TestUserMessageStartsWithPromptMarkAndStatusBarHasBlankLineAbove(t *testing
 		t.Errorf("no blank line above the status bar:\n%s", plain)
 	}
 }
+
+func TestAgentRepliesRenderAsMarkdown(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	m.Update(connectedMsg{sid: "s"})
+	m.tr.add(entry{kind: kindAgent, text: "## Plan\n\n**bold** and `code`\n\n- first\n- second\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"})
+	out := m.render()
+	for _, raw := range []string{"##", "**", "`", "|---"} {
+		if strings.Contains(out, raw) {
+			t.Errorf("markdown marker %q shows in:\n%s", raw, out)
+		}
+	}
+	for _, want := range []string{"Plan", "bold", "code", "first", "second"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q missing from:\n%s", want, out)
+		}
+	}
+}
