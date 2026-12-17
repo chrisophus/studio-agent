@@ -16,8 +16,9 @@ import (
 // is given once the turn has ended.
 var wakeRecheck = time.Second
 
-// wakeKey marks the context of a prompt that a job started; errWakeBusy is
-// what that prompt returns when a turn is running already.
+// wakeKey marks the context of a prompt that a job started and holds its
+// session; errWakeBusy is what that prompt returns when a turn is running
+// already or the session has been closed.
 type wakeKey struct{}
 
 var errWakeBusy = errors.New("a turn is running already")
@@ -40,7 +41,7 @@ func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
 			}
 			if !busy {
 				// The notice rides in with the prompt (see Session.Prompt).
-				_, err := s.Prompt(context.WithValue(s.ctx, wakeKey{}, true), acp.PromptRequest{SessionId: id,
+				_, err := s.Prompt(context.WithValue(s.ctx, wakeKey{}, sess), acp.PromptRequest{SessionId: id,
 					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}})
 				switch {
 				case errors.Is(err, errWakeBusy):

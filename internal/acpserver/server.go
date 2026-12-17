@@ -910,16 +910,25 @@ func usageUpdate(u agent.SessionUsage) acp.SessionUpdate {
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	s.prompts.Add(1)
 	defer s.prompts.Done()
-	sess, err := s.get(p.SessionId)
-	if err != nil {
-		return acp.PromptResponse{}, err
+	// A turn a job started runs on the session the watcher holds, and only
+	// while that session is still open: it never reloads a closed one.
+	wakeSess, woke := ctx.Value(wakeKey{}).(*agent.Session)
+	sess := wakeSess
+	if !woke {
+		var err error
+		if sess, err = s.get(p.SessionId); err != nil {
+			return acp.PromptResponse{}, err
+		}
 	}
 	var steer bool
 	_ = json.Unmarshal(p.Meta["steer"], &steer)
 	var endPrompt func()
-	woke := ctx.Value(wakeKey{}) != nil
 	for {
 		s.mu.Lock()
+		if woke && s.sessions[p.SessionId] != wakeSess {
+			s.mu.Unlock()
+			return acp.PromptResponse{}, errWakeBusy
+		}
 		steer = steer || (!woke && s.waking[p.SessionId])
 		if !s.busy[p.SessionId] {
 			s.busy[p.SessionId] = true
