@@ -103,6 +103,21 @@ func run() error {
 	guard := &mouseGuard{}
 	m.guard = guard
 	m.reporter = newStatusReporter(os.Stdout)
+	if m.reporter != nil {
+		// What to run to continue the session: the same flags, but -resume.
+		flags := []string{"-C", cwd}
+		if *tier != "" {
+			flags = append(flags, "-tier", *tier)
+		}
+		if *bin != "" {
+			flags = append(flags, "-agent", *bin)
+		}
+		if rest := flag.Args(); len(rest) > 0 {
+			flags = append(flags, "--")
+			flags = append(flags, rest...)
+		}
+		m.reporter.resume = newResumeInfo(flags, cwd)
+	}
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithFilter(guard.filter))
 	cl.send = p.Send
 	go func() {
