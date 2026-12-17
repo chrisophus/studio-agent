@@ -59,15 +59,18 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	if !cold && size < idleWarmMin {
 		return
 	}
-	// With nothing to cut on either path the question would be asked for nothing.
-	if c, _ := compactCutKeeping(s.messages, 1<<60, compactKeepTurns); c == 0 {
-		if c, _ = compactCutKeeping(s.messages, 1<<60, idleKeepTurns); c == 0 {
-			return
-		}
+	// The question is only worth asking when a path it decides could compact.
+	canTopic := cutsAny(s.messages, idleKeepTurns)
+	canRelated := cold && size >= idleRelatedMin && cutsAny(s.messages, compactKeepTurns)
+	if !canTopic && !canRelated {
+		return
 	}
 	p, known := -1.0, false
 	if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
 		p, known = s.related(ctx, text), true
+		if ctx.Err() != nil {
+			return
+		}
 		if p < 0 {
 			known = false
 		}
@@ -75,11 +78,11 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	var reason string
 	keep := 0
 	switch {
-	case known && p < idleUnrelated:
+	case known && p < idleUnrelated && canTopic:
 		reason, keep = "topic", idleKeepTurns
-	case known && cold && size >= idleRelatedMin:
+	case known && p >= idleUnrelated && canRelated:
 		reason = "idle"
-	case !known && cold && size >= idleFailOpen:
+	case !known && canRelated && size >= idleFailOpen:
 		reason = "idle"
 	default:
 		return
@@ -96,6 +99,12 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 		fields["error"] = res.Err.Error()
 	}
 	s.event("idle_compact", fields)
+}
+
+// cutsAny says whether compacting and keeping keep turns would cut anything.
+func cutsAny(messages []json.RawMessage, keep int) bool {
+	c, _ := compactCutKeeping(messages, 1<<60, keep)
+	return c > 0
 }
 
 // related is the decision model's probability that text continues the recent

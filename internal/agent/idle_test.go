@@ -137,3 +137,25 @@ func TestCompactIdleSkipsQuestionWithNothingToCut(t *testing.T) {
 		t.Errorf("%d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
 	}
 }
+
+func TestCompactIdleRelatedWithFewTurnsDoesNothing(t *testing.T) {
+	s, f, _ := idleSession(t, 70_000, 10*time.Minute, 0.9)
+	var turns []int
+	for i, m := range s.messages {
+		if strings.Contains(string(m), `"assistant"`) {
+			turns = append(turns, i)
+		}
+	}
+	s.messages = s.messages[turns[len(turns)-4]-1:]
+	reqs := f.Requests()
+	s.compactIdle(context.Background(), "and the lexer too", Events{})
+	events, _ := ReadEvents(s.Dir)
+	for _, e := range events {
+		if e.Type == "idle_compact" {
+			t.Errorf("idle_compact logged: %+v", e)
+		}
+	}
+	if s.Meta.Compactions != 0 || f.Requests() != reqs {
+		t.Errorf("compacted")
+	}
+}
