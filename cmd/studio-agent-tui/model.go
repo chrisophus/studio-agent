@@ -547,9 +547,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.choose(k.String(), cs)
 			return m, nil
 		}
-		// With one line typed the arrows have no cursor to move: they scroll
+		// With one visual row typed (no newline, no soft wrap) the arrows have no cursor to move: they scroll
 		// the conversation. In a longer input they stay with the cursor.
-		if k.String() != "tab" && !strings.Contains(m.input.Value(), "\n") {
+		if k.String() != "tab" && !strings.Contains(m.input.Value(), "\n") && m.input.LineInfo().Height <= 1 {
 			if k.String() == "up" {
 				m.vp.ScrollUp(1)
 			} else {

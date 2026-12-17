@@ -65,7 +65,7 @@ var wheelCut = []string{"\x1b[<65;59;4", "7M\x1b", "[<65;57;48M", "x"}
 
 func TestUnfilteredSplitMouseReportLeaks(t *testing.T) {
 	if got := runSplit(t, wheelCut); !strings.Contains(got, "<") {
-		t.Skipf("this bubbletea version does not leak split reports: %q", got)
+		t.Logf("this bubbletea version does not leak split reports: %q", got)
 	}
 }
 
@@ -91,12 +91,17 @@ func TestMouseGuardLeavesTypingAlone(t *testing.T) {
 	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got == nil {
 		t.Error("esc was dropped with no mouse activity before it")
 	}
-	// Right after a wheel turn an esc is taken for part of the report.
+	// A whole wheel turn does not make the next esc suspect: it must cancel.
 	g.filter(nil, tea.MouseMsg{Type: tea.MouseWheelUp})
-	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got != nil {
-		t.Error("esc right after a wheel turn was kept")
+	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got == nil {
+		t.Error("esc right after a whole wheel turn was dropped")
 	}
-	g.last = time.Now().Add(-time.Second)
+	// Right after a piece of a cut report an esc is taken for part of it.
+	g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[<65;59;4"), Alt: false})
+	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got != nil {
+		t.Error("esc right after a report piece was kept")
+	}
+	g.frag = time.Now().Add(-time.Second)
 	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got == nil {
 		t.Error("esc a second after the wheel was dropped")
 	}

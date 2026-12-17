@@ -14,11 +14,12 @@ import (
 // the message box. mouseGuard is a program filter that drops those pieces.
 //
 // A bare esc comes first when the break falls right after the ESC, and cannot
-// be told from the real key by itself: it is dropped when it follows mouse
-// activity by less than guardWindow. A real esc pressed right after scrolling
-// is lost.
+// be told from the real key by itself: it is dropped only when it follows a
+// piece of a cut report by less than guardWindow. Whole mouse events do not
+// count, so esc right after scrolling still cancels. A real alt+[ is dropped.
 type mouseGuard struct {
 	last    time.Time // the latest mouse event or piece of one
+	frag    time.Time // the latest piece of a cut report
 	pending bool      // the report began and its end has not come
 }
 
@@ -43,13 +44,13 @@ func (g *mouseGuard) filter(_ tea.Model, msg tea.Msg) tea.Msg {
 	case tea.KeyMsg:
 		text := string(k.Runes)
 		switch {
-		case k.Type == tea.KeyEsc && now.Sub(g.last) < guardWindow:
+		case k.Type == tea.KeyEsc && now.Sub(g.frag) < guardWindow:
 			return nil
 		case k.Type == tea.KeyRunes && k.Alt && text == "[":
-			g.last, g.pending = now, true
+			g.last, g.frag, g.pending = now, now, true
 			return nil
 		case k.Type == tea.KeyRunes && !k.Paste && (reportStart.MatchString(text) || g.pending && reportRest.MatchString(text) && text != ""):
-			g.last = now
+			g.last, g.frag = now, now
 			g.pending = !reportEnd.MatchString(text)
 			return nil
 		}
