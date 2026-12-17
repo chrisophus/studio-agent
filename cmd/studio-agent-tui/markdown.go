@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
+	"regexp"
 	"strings"
 
+	"github.com/AlexanderGrooff/mermaid-ascii/pkg/diagram"
+	mermaid "github.com/AlexanderGrooff/mermaid-ascii/pkg/render"
 	"github.com/charmbracelet/glamour"
 	glamouransi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
@@ -54,7 +58,7 @@ func (d *mdRenderer) render(text string, width int) string {
 	if out, ok := d.done[text]; ok {
 		return out
 	}
-	out, err := d.r.Render(text)
+	out, err := d.r.Render(drawMermaid(text, width))
 	if err != nil {
 		return text
 	}
@@ -64,4 +68,53 @@ func (d *mdRenderer) render(text string, width int) string {
 	}
 	d.done[text] = out
 	return out
+}
+
+// mermaidFence matches a closed fenced block of mermaid source.
+var mermaidFence = regexp.MustCompile("(?ms)^[ \t]*```mermaid[ \t]*\n(.*?)\n[ \t]*```[ \t]*$")
+
+// drawMermaid replaces each closed ```mermaid block in text with the diagram
+// drawn in box characters, in a plain code block. A block that does not parse
+// or fit the width stays as the source it was; a block still streaming in (no closing
+// fence yet) is not touched.
+func drawMermaid(text string, width int) string {
+	if !strings.Contains(text, "```mermaid") {
+		return text
+	}
+	return mermaidFence.ReplaceAllStringFunc(text, func(block string) string {
+		src := mermaidFence.FindStringSubmatch(block)[1]
+		drawn, err := mermaidASCII(src, max(width-4, 20))
+		if err != nil || strings.TrimSpace(drawn) == "" {
+			return block
+		}
+		return "```text\n" + drawn + "\n```"
+	})
+}
+
+// mermaidASCII draws one diagram at most width columns wide where it can.
+// The library may panic on input it does not expect; that is an error here.
+func mermaidASCII(src string, width int) (out string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = "", fmt.Errorf("mermaid: %v", r)
+		}
+	}()
+	cfg := diagram.DefaultConfig()
+	cfg.MaxWidth = width
+	drawn, err := mermaid.RenderDiagram(src, cfg)
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(drawn, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " ")
+	}
+	out = strings.Trim(strings.Join(lines, "\n"), "\n")
+	// A drawing the terminal would wrap is unreadable: keep the source then.
+	for _, l := range lines {
+		if lipgloss.Width(l) > width {
+			return "", fmt.Errorf("mermaid: the diagram is %d columns wide, over the %d available", lipgloss.Width(l), width)
+		}
+	}
+	return out, nil
 }
