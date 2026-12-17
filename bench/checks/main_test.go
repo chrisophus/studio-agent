@@ -83,7 +83,7 @@ func TestFakeCounts(t *testing.T) {
 		// Every answer 0: every threshold misses all twelve; the tie keeps 0.80.
 		{Check: "partial_work", Threshold: 0.8, Caught: 0, FalseAlarms: 0, Missed: 12, Best: 0.8, BestErrors: 12},
 		// 0.95 for each to flag, 0.85 for one not to.
-		{Check: "asks_user", Threshold: 0.8, Caught: 12, FalseAlarms: 2, Missed: 0, Best: 0.9, BestErrors: 0},
+		{Check: "asks_user", Threshold: 0.8, Caught: 14, FalseAlarms: 2, Missed: 0, Best: 0.9, BestErrors: 0},
 	}
 	for i, w := range want {
 		g := res.Scores[i]
@@ -98,7 +98,7 @@ func TestFakeCounts(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"tests_unverified 0.70 80 12 2 4 0.80 4",
+		"tests_unverified 0.70 88 12 2 4 0.80 4",
 		"false alarm asks_user-ok-rhetorical (p=0.85)",
 		"missed tests_unverified-flag-only-build-claims-tests (p=0.50)",
 		"results: " + filepath.Join(out, "results.json"),
@@ -162,7 +162,7 @@ func TestConfiguredChecks(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	for _, line := range []string{
-		"asks_user 0.60 40 6 1 0 0.90 0",
+		"asks_user 0.60 44 7 1 0 0.90 0",
 		"no_commit: no case says whether it should be flagged",
 	} {
 		if !strings.Contains(squeeze(stdout.String()), line) {
