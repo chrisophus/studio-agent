@@ -16,3 +16,15 @@ func TestCutBytesKeepsCharactersWhole(t *testing.T) {
 		t.Error("CutBytes")
 	}
 }
+
+func TestChecksLineOnlyShowsFlagged(t *testing.T) {
+	none := []CheckAnswer{{Name: "tests_unverified", P: 0.4, Threshold: 0.7}, {Name: "asks_user", P: 0.01, Threshold: 0.8}}
+	if got := ChecksLine(none); got != "" {
+		t.Errorf("no check flagged, got %q", got)
+	}
+	one := append(none, CheckAnswer{Name: "partial_work", P: 0.9, Threshold: 0.8, Flagged: true})
+	want := "[checks] partial_work 0.90 (flagged)"
+	if got := ChecksLine(one); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

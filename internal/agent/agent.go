@@ -1143,6 +1143,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	// that a second finish always ends it.
 	var cmds []Ran
 	checked := false
+	// held is the reply a finish check flagged; answering is true until the
+	// model runs a tool after the note, so a reply that only answers the check
+	// is logged and held stays the reply the requester sees.
+	held, answering := "", false
 	// jobsTold: a finish with a job still running is told so once per prompt.
 	jobsTold := false
 
@@ -1183,7 +1187,21 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			fallback = nil
 		}
 		call := &modelCall{start: time.Now()}
-		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(ev.Text, ev.Thought, ev.Discard))
+		// After a check's note the reply's text is held back: it may be only
+		// an answer to the check, which the requester must not see.
+		var buf strings.Builder
+		emit, discard := ev.Text, ev.Discard
+		if answering && ev.Text != nil {
+			emit = func(d string) { buf.WriteString(d) }
+			discard = func(int) { buf.Reset() }
+		}
+		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(emit, ev.Thought, discard))
+		// isAnswer: the model marked this reply as only disputing the check.
+		isAnswer := answering && err == nil && len(reply.Calls) == 0 && reply.Stop == llm.StopEnd &&
+			strings.HasPrefix(strings.TrimSpace(reply.Text), CheckWrongMarker)
+		if answering && ev.Text != nil && !isAnswer && buf.Len() > 0 {
+			ev.Text(buf.String())
+		}
 		took := time.Since(call.start)
 		modelTime += took
 		tick()
@@ -1273,6 +1291,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				tick()
 				if note != "" {
 					s.messages = append(s.messages, s.client.UserMessage(note, nil))
+					held, answering = reply.Text, true // answer to the note is held back
 					if err := s.save(); err != nil {
 						return Result{}, err
 					}
@@ -1286,12 +1305,17 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 			s.closeSteering(false)
 			err := s.save()
+			if isAnswer && held != "" {
+				s.event("check_reply", map[string]any{"text": reply.Text})
+				return Result{Text: held, Stop: reply.Stop, Detail: reply.Detail}, err
+			}
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}
 
 		// The calls run at the same time, so their time is the wall time of
 		// the whole batch.
 		t0 := time.Now()
+		answering = false
 		outputs, exits := s.runCalls(ctx, reply.Calls, ev)
 		commandTime += time.Since(t0)
 		s.noteRereads(reply.Calls, exits)

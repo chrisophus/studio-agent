@@ -273,7 +273,12 @@ repository. It answers each check; the defaults are:
 If any answer is at or above its threshold, the prompt does not end: the model
 gets one message naming each flagged check with its probability, saying these
 cheap checks can be wrong, and asking it to fix the problem or say briefly why
-the check is wrong and finish. This happens at most once per prompt, so the
+the check is wrong and finish. The requester sees none of this: the note tells the model that a reply
+which only disputes the check must start with the line `CHECK-WRONG:`. Text
+streamed after the note is held back; a reply with the marker goes to the
+`check_reply` event in the log and the earlier reply stays the one shown and
+returned. Any other reply (a fix, or a corrected statement) is released and is
+the one returned. This happens at most once per prompt, so the
 next finish always ends it. A decision-model error never blocks finishing; it
 is recorded in `ledger.jsonl` and the prompt ends.
 

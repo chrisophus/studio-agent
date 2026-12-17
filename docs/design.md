@@ -29,7 +29,7 @@ Three consequences for this agent:
   line then counts down, and a single note asks the model to leave its work
   where the next turn can continue. The agent does not enforce the limit; the
   driver cancels. The finish checks send the model back once with what was
-  flagged and its probability, and say the check can be wrong.
+  flagged and its probability, and say the check can be wrong. The requester never sees the exchange: a reply marked `CHECK-WRONG:` is only logged.
 
 The numbers in the paper are the authors' own, on task sets of 63 to 600, and
 have not been reproduced here.

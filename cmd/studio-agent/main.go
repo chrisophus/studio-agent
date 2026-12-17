@@ -335,9 +335,13 @@ func printer(asJSON, quiet bool) agent.Events {
 			}
 			show(os.Stderr, "%s\n", out)
 		},
-		Step:   func(f string) { show(os.Stderr, "%s\n", f) },
-		Checks: func(a []agent.CheckAnswer) { show(os.Stderr, "%s\n", agent.ChecksLine(a)) },
-		Tier:   func(c agent.TierChoice) { show(os.Stderr, "%s\n", c) },
+		Step: func(f string) { show(os.Stderr, "%s\n", f) },
+		Checks: func(a []agent.CheckAnswer) {
+			if l := agent.ChecksLine(a); l != "" {
+				show(os.Stderr, "%s\n", l)
+			}
+		},
+		Tier: func(c agent.TierChoice) { show(os.Stderr, "%s\n", c) },
 	}
 }
 
