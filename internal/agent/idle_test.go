@@ -1,0 +1,161 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+)
+
+// idleSession has ten turns behind it, a context of ctx tokens and a last
+// model call ago ago. p is the decision model's answer to "does the request
+// continue the work"; a negative p makes it fail.
+func idleSession(t *testing.T, ctx int64, ago time.Duration, p float64) (*Session, *fakellm.Model, *fakellm.Decisions) {
+	t.Helper()
+	script := append(driverScript(10),
+		fakellm.Step{Text: "done", Usage: ctxUsage(1100)},
+		fakellm.Step{Text: "IDLE-NOTES", Usage: &fakellm.Usage{In: 500, Out: 20}})
+	f := fakellm.New(t, script...)
+	d := fakellm.NewDecisions(t, map[string]float64{"continues": p})
+	if p < 0 {
+		d.Fail(500)
+	}
+	cfg := guidedConfig(t, f, nil, d)
+	cfg.Decision.Checks = []config.Check{}
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "first job", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Meta.Context = ctx
+	s.Meta.LastCallAt = time.Now().Add(-ago)
+	return s, f, d
+}
+
+func TestCompactIdleTable(t *testing.T) {
+	const cold, warm = 10 * time.Minute, time.Minute
+	for _, c := range []struct {
+		name   string
+		ctx    int64
+		ago    time.Duration
+		p      float64
+		reason string // empty: no compaction
+		turns  int
+		asked  bool
+	}{
+		{"cold, other topic", 25_000, cold, 0.1, "topic", 2, true},
+		{"cold, other topic, small", 15_000, cold, 0.1, "", 0, false},
+		{"cold, same topic, big", 70_000, cold, 0.9, "idle", 6, true},
+		{"cold, same topic, middling", 40_000, cold, 0.9, "", 0, true},
+		{"warm, other topic", 35_000, warm, 0.1, "topic", 2, true},
+		{"warm, other topic, small", 25_000, warm, 0.1, "", 0, false},
+		{"warm, same topic", 90_000, warm, 0.9, "", 0, true},
+		{"cold, model down, big", 120_000, cold, -1, "idle", 6, true},
+		{"cold, model down, middling", 80_000, cold, -1, "", 0, true},
+		{"warm, model down", 120_000, warm, -1, "", 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, f, d := idleSession(t, c.ctx, c.ago, c.p)
+			s.cfg.ContextLimit = 1_000_000
+			before, reqs := len(s.messages), f.Requests()
+			s.compactIdle(context.Background(), "now fix the parser", Events{})
+			if inputs, _ := d.Calls(); (len(inputs) > 0) != c.asked {
+				t.Errorf("decision calls = %d, asked want %v", len(inputs), c.asked)
+			}
+			var ev *Event
+			events, _ := ReadEvents(s.Dir)
+			for i := range events {
+				if events[i].Type == "compact" {
+					ev = &events[i]
+				}
+			}
+			if c.reason == "" {
+				if len(s.messages) != before || f.Requests() != reqs || s.Meta.Compactions != 0 {
+					t.Errorf("compacted: %d of %d messages, %d requests", len(s.messages), before, f.Requests()-reqs)
+				}
+				return
+			}
+			if s.Meta.Compactions != 1 || len(s.messages) >= before || ev == nil || ev.Reason != c.reason || ev.TurnsKept != c.turns {
+				t.Fatalf("compactions %d, %d of %d messages, event %+v", s.Meta.Compactions, len(s.messages), before, ev)
+			}
+			if req := f.System(f.Requests() - 1); !strings.Contains(req, "now fix the parser") {
+				t.Errorf("summary request lacks the new request: %s", req)
+			}
+			if _, err := os.Stat(filepath.Join(s.Dir, "edits", leftPad(s.Meta.Turn)+"-compact1.json")); err != nil {
+				t.Errorf("conversation not saved: %v", err)
+			}
+			if s.idleKeep != 0 {
+				t.Errorf("idleKeep left at %d", s.idleKeep)
+			}
+		})
+	}
+}
+
+func TestCompactIdleOffAndFirstPrompt(t *testing.T) {
+	s, f, d := idleSession(t, 90_000, 10*time.Minute, 0.1)
+	s.cfg.NoIdleCompact = true
+	s.compactIdle(context.Background(), "other", Events{})
+	s.cfg.NoIdleCompact = false
+	s.Meta.LastCallAt = time.Time{}
+	s.compactIdle(context.Background(), "other", Events{})
+	if inputs, _ := d.Calls(); len(inputs) != 0 || s.Meta.Compactions != 0 || f.Requests() != 11 {
+		t.Errorf("acted: %d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
+	}
+}
+
+func TestCompactIdleDecisionInputIsUserWords(t *testing.T) {
+	s, _, d := idleSession(t, 25_000, 10*time.Minute, 0.1)
+	s.compactIdle(context.Background(), "now fix the parser", Events{})
+	inputs, _ := d.Calls()
+	if len(inputs) != 1 {
+		t.Fatalf("decision calls = %d", len(inputs))
+	}
+	if !strings.Contains(inputs[0], "first job") || strings.Contains(inputs[0], "[harness]") {
+		t.Errorf("decision input: %s", inputs[0])
+	}
+}
+
+func TestCompactIdleSkipsQuestionWithNothingToCut(t *testing.T) {
+	s, _, d := idleSession(t, 70_000, 10*time.Minute, 0.9)
+	// Keep only the last three turns' messages.
+	var turns []int
+	for i, m := range s.messages {
+		if strings.Contains(string(m), `"assistant"`) {
+			turns = append(turns, i)
+		}
+	}
+	s.messages = s.messages[turns[len(turns)-2]-1:]
+	s.compactIdle(context.Background(), "and the lexer too", Events{})
+	if inputs, _ := d.Calls(); len(inputs) != 0 || s.Meta.Compactions != 0 {
+		t.Errorf("%d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
+	}
+}
+
+func TestCompactIdleRelatedWithFewTurnsDoesNothing(t *testing.T) {
+	s, f, _ := idleSession(t, 70_000, 10*time.Minute, 0.9)
+	var turns []int
+	for i, m := range s.messages {
+		if strings.Contains(string(m), `"assistant"`) {
+			turns = append(turns, i)
+		}
+	}
+	s.messages = s.messages[turns[len(turns)-4]-1:]
+	reqs := f.Requests()
+	s.compactIdle(context.Background(), "and the lexer too", Events{})
+	events, _ := ReadEvents(s.Dir)
+	for _, e := range events {
+		if e.Type == "idle_compact" {
+			t.Errorf("idle_compact logged: %+v", e)
+		}
+	}
+	if s.Meta.Compactions != 0 || f.Requests() != reqs {
+		t.Errorf("compacted")
+	}
+}

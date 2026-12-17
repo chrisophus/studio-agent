@@ -68,6 +68,11 @@ func (s *Session) takeWarning() string {
 // compaction that ends above the warning level runs again before every
 // request.
 func compactCut(messages []json.RawMessage, fit int) (cut, kept int) {
+	return compactCutKeeping(messages, fit, compactKeepTurns)
+}
+
+// compactCutKeeping is compactCut for keep turns instead of compactKeepTurns.
+func compactCutKeeping(messages []json.RawMessage, fit, keep int) (cut, kept int) {
 	var turns []int
 	for i, m := range messages {
 		var probe struct {
@@ -77,10 +82,10 @@ func compactCut(messages []json.RawMessage, fit int) (cut, kept int) {
 			turns = append(turns, i)
 		}
 	}
-	if len(turns) <= compactKeepTurns {
+	if len(turns) <= keep {
 		return 0, 0
 	}
-	for k := compactKeepTurns; ; k-- {
+	for k := keep; ; k-- {
 		c := turns[len(turns)-k]
 		if k == 1 || totalBytes(messages[c:]) < fit {
 			return c, k
@@ -146,7 +151,11 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 	perByte := float64(before) / float64(max(bytesBefore, 1))
 	// The kept turns may take nine tenths of the warning level: the rest is
 	// for the note.
-	cut, turnsKept := compactCut(s.messages, int(0.9*s.cfg.WarnFraction()*float64(limit)/perByte))
+	keep := compactKeepTurns
+	if s.idleKeep > 0 {
+		keep = s.idleKeep
+	}
+	cut, turnsKept := compactCutKeeping(s.messages, int(0.9*s.cfg.WarnFraction()*float64(limit)/perByte), keep)
 	f := map[string]any{"context_before": before, "limit": limit, "messages_before": len(s.messages)}
 	res.Before = before
 	res.After = before

@@ -131,6 +131,9 @@ type Config struct {
 	// carry: never more than the model's window, when that is known. A tier's
 	// own context_limit wins. Default: 300000.
 	ContextLimit int `json:"context_limit,omitempty"`
+	// NoIdleCompact turns off compaction when the prompt cache has gone cold
+	// or the new request is about something else (see agent.compactIdle).
+	NoIdleCompact bool `json:"no_idle_compact,omitempty"`
 	// CompactWarn is the share of the limit at which the model is told to
 	// shorten its transcript (default 0.6); CompactAt the share at which the
 	// framework compacts the conversation itself (default 0.85).

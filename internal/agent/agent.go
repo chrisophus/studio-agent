@@ -92,6 +92,9 @@ type Meta struct {
 	Context int64 `json:"context"`
 	// Compactions is how many times the conversation has been compacted.
 	Compactions int `json:"compactions,omitempty"`
+	// LastCallAt is when the last model call ended: the prompt cache lives
+	// from then (see compactIdle).
+	LastCallAt time.Time `json:"last_call_at,omitempty"`
 	// ActiveMS is the time spent working, not counting waits between prompts.
 	ActiveMS int64 `json:"active_ms"`
 	// Setup is kept by a session started with tier "auto": until the first
@@ -152,6 +155,9 @@ type Session struct {
 	noHelpers string
 	// eventErr is set once writing the event log has failed and been reported.
 	eventErr bool
+	// idleKeep is the number of turns the compaction running now keeps, when
+	// it is not compactKeepTurns.
+	idleKeep int
 	// clk is the time limit of the prompt that is running.
 	clk clock
 	// steers are messages sent while a prompt runs; the loop takes them as
@@ -1132,9 +1138,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	}
 	defer func() { stopHelpers(); s.noHelpers = "" }()
 	// What background jobs said while the agent was idle comes with the prompt.
+	request := text
 	if note := s.jobNote(); note != "" {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 	}
+	s.compactIdle(ctx, request, ev)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
@@ -1259,6 +1267,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.lastUsage = reply.Usage
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
+		s.Meta.LastCallAt = time.Now()
 		s.watchContext()
 		if ev.Usage != nil {
 			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn})
