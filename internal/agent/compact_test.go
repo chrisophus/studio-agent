@@ -584,6 +584,17 @@ func TestSetTierTrimsWithHandoverNote(t *testing.T) {
 	}
 }
 
+func TestSetTierMovesASessionSavedWithoutSetup(t *testing.T) {
+	s, _ := tierMoveSession(t, 15000, nil, fakellm.New(t))
+	s.Meta.Setup = nil // a session written before the setup was kept
+	if _, err := s.SetTier(context.Background(), "cheap", true); err != nil || s.Meta.Tier != "cheap" {
+		t.Fatalf("tier %s, err %v", s.Meta.Tier, err)
+	}
+	if s.Meta.Setup == nil || !strings.Contains(s.Meta.System, "Tool: bash") {
+		t.Errorf("setup %v, system prompt not rebuilt", s.Meta.Setup)
+	}
+}
+
 func TestSetTierDoesNotTrimUnderLevelOrWhenOptedOut(t *testing.T) {
 	for name, c := range map[string]struct {
 		used int

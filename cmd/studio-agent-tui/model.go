@@ -110,7 +110,13 @@ type model struct {
 	connErr    string
 	busy       bool
 	cancelling bool
-	expanded   bool
+	// busySince, streamed and workGen drive the "13s · ↓ 411 tokens" readout:
+	// when the turn began, how many bytes of reply and reasoning have streamed
+	// in since, and which one-second tick chain is current.
+	busySince time.Time
+	streamed  int
+	workGen   int
+	expanded  bool
 	// perm is the question the agent is waiting on, if any.
 	perm *permMsg
 	// quitJobs is the running jobs quitting would stop, while the user is asked.
@@ -177,8 +183,41 @@ var jobsPoll = 2 * time.Second
 
 type (
 	jobsTickMsg    struct{}
+	workTickMsg    struct{ gen int }
 	runningJobsMsg struct{ jobs []string }
 )
+
+// workTick redraws the status line each second while a turn runs.
+func workTick(gen int) tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return workTickMsg{gen} })
+}
+
+// startWork begins the readout of a turn that has just started and returns
+// the command that keeps it ticking.
+func (m *model) startWork() tea.Cmd {
+	m.busySince, m.streamed = time.Now(), 0
+	m.workGen++
+	return workTick(m.workGen)
+}
+
+// workText is the readout of a running turn: the time so far and the tokens
+// that have streamed in, estimated from their text at four bytes to a token
+// (the agent reports real counts only when a call ends).
+func workText(elapsed time.Duration, streamed int) string {
+	secs := int(elapsed.Seconds())
+	t := fmt.Sprintf("%ds", secs)
+	if secs >= 60 {
+		t = fmt.Sprintf("%dm %02ds", secs/60, secs%60)
+	}
+	if n := streamed / 4; n > 0 {
+		if n >= 1000 {
+			t += fmt.Sprintf(" · ↓ %.1fk tokens", float64(n)/1000)
+		} else {
+			t += fmt.Sprintf(" · ↓ %d tokens", n)
+		}
+	}
+	return t
+}
 
 func jobsTick() tea.Cmd {
 	return tea.Tick(jobsPoll, func(time.Time) tea.Msg { return jobsTickMsg{} })
@@ -367,6 +406,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sess.apply(c.ConfigOptions)
 			return m, nil
 		}
+		if m.busy && !m.connecting {
+			switch {
+			case msg.u.AgentMessageChunk != nil:
+				m.streamed += len(blockText(msg.u.AgentMessageChunk.Content))
+			case msg.u.AgentThoughtChunk != nil:
+				m.streamed += len(blockText(msg.u.AgentThoughtChunk.Content))
+			}
+		}
 		m.tr.apply(msg.u)
 		if m.connecting {
 			// A resumed session replays its history before it is ready.
@@ -383,6 +430,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.layout()
 		return m, nil
+
+	case workTickMsg:
+		if !m.busy || msg.gen != m.workGen {
+			return m, nil
+		}
+		return m, workTick(m.workGen)
 
 	case jobsTickMsg:
 		if m.sid == "" || m.conn == nil {
@@ -862,10 +915,14 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		label += "  (steer)"
 	}
 	m.tr.add(entry{kind: kindUser, text: label})
+	var tick tea.Cmd
+	if !m.busy {
+		tick = m.startWork()
+	}
 	m.busy = true
 	m.vp.GotoBottom()
 	m.refresh()
-	return m, m.promptCmd(m.sid, text, steer)
+	return m, tea.Batch(tick, m.promptCmd(m.sid, text, steer))
 }
 
 // permKey answers the agent's question: the number of an option, or the
@@ -1072,7 +1129,7 @@ func (m *model) statusLine() string {
 		case m.perm != nil:
 			parts = append(parts, "waiting for you")
 		case m.busy:
-			parts = append(parts, "working (esc stops · ctrl+b backgrounds commands)")
+			parts = append(parts, "working ("+workText(time.Since(m.busySince), m.streamed)+" · esc stops · ctrl+b backgrounds commands)")
 		default:
 			parts = append(parts, "ready")
 		}
