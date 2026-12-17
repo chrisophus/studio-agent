@@ -40,6 +40,7 @@ func idleSession(t *testing.T, ctx int64, ago time.Duration, p float64) (*Sessio
 }
 
 func TestCompactIdleTable(t *testing.T) {
+	coldSummaries(t)
 	const cold, warm = 10 * time.Minute, time.Minute
 	for _, c := range []struct {
 		name   string

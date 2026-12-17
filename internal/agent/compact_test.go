@@ -96,6 +96,7 @@ func toolPairsWhole(t *testing.T, msgs []string) {
 func itoa(i int) string { return strconv.Itoa(i) }
 
 func TestCompactionKeepsLastTurnsAndPairs(t *testing.T) {
+	coldSummaries(t)
 	var script []fakellm.Step
 	for i := 1; i <= 8; i++ {
 		cmd := "echo step" + itoa(i)
@@ -222,6 +223,7 @@ func TestCompactionFallbackShortensOldResults(t *testing.T) {
 }
 
 func TestCompactionSummaryFailureFallsBack(t *testing.T) {
+	coldSummaries(t)
 	big := "head -c 20000 /dev/zero | tr '\\0' x"
 	var script []fakellm.Step
 	for i := 0; i < 7; i++ {
@@ -250,6 +252,7 @@ func TestCompactionSummaryFailureFallsBack(t *testing.T) {
 }
 
 func TestCompactionCheapTierWritesNoteWhenMainFails(t *testing.T) {
+	coldSummaries(t)
 	var script []fakellm.Step
 	for i := 1; i <= 8; i++ {
 		cmd := "echo step" + itoa(i)
@@ -461,6 +464,7 @@ func TestContextInfo(t *testing.T) {
 }
 
 func TestCompactByDriver(t *testing.T) {
+	coldSummaries(t)
 	script := driverScript(10)
 	script = append(script,
 		fakellm.Step{Text: "done", Usage: ctxUsage(1100)},
@@ -547,6 +551,7 @@ func tierMoveSession(t *testing.T, used int, extra []fakellm.Step, cheap *fakell
 }
 
 func TestSetTierTrimsWithHandoverNote(t *testing.T) {
+	coldSummaries(t)
 	cheap := fakellm.New(t, fakellm.Step{Text: "ok"})
 	s, f := tierMoveSession(t, 25000, []fakellm.Step{{Text: "NOTES-FOR-HANDOVER", Usage: &fakellm.Usage{In: 500, Out: 20}}}, cheap)
 	before := len(s.messages)
@@ -622,4 +627,12 @@ func leftPad(n int) string {
 		s = "0" + s
 	}
 	return s
+}
+
+// coldSummaries makes the test's compactions send the stand-alone summary
+// request, as they do when the prompt cache is cold.
+func coldSummaries(t *testing.T) {
+	t.Helper()
+	warmSummary = false
+	t.Cleanup(func() { warmSummary = true })
 }

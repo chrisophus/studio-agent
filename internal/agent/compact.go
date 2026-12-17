@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -15,6 +18,9 @@ import (
 // shorten its transcript. A call at or above the compaction share makes the
 // framework replace everything before the last few turns with a summary
 // before the next request.
+
+// compactedNote opens the message that stands in for the compacted turns.
+const compactedNote = "[harness] The conversation before this point was compacted to save context. These notes stand in for it:\n\n"
 
 const (
 	// compactKeepTurns is how many of the latest turns compaction leaves as
@@ -174,7 +180,7 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 	var cost float64
 	summary, by, err := "", "", error(nil)
 	if cut > 0 {
-		summary, by, cost, err = s.summarize(ctx, s.messages[:cut], note)
+		summary, by, cost, err = s.summarize(ctx, s.messages[:cut], note, turnsKept)
 		res.Cost = cost
 		if ctx.Err() != nil {
 			if byDriver {
@@ -273,7 +279,7 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 // are offered). If that fails, the cheap tier is asked for the same note. It
 // says which model wrote it. What each call cost is charged to the ledger, a
 // failed one too; the error is the last one when both fail.
-func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, keep string) (note, by string, cost float64, err error) {
+func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, keep string, turnsKept int) (note, by string, cost float64, err error) {
 	text := summaryInput(s.client.History(messages))
 	system := summarySystem
 	if keep != "" {
@@ -282,7 +288,15 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, kee
 	if s.handover {
 		system += "\n\n" + handoverNote
 	}
-	note, c, err := s.noteFrom(ctx, s.client, system, text)
+	if n, c, ok := s.warmNote(ctx, system, turnsKept); ok {
+		return n, "main", c, nil
+	} else {
+		cost += c
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", cost, err
+	}
+	note, c, err := s.noteFrom(llm.NoCache(ctx), s.client, system, text)
 	cost += c
 	if err == nil {
 		return note, "main", cost, nil
@@ -294,12 +308,79 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, kee
 	if cerr != nil {
 		return "", "", cost, fmt.Errorf("%v; the cheap tier: %v", err, cerr)
 	}
-	note, c, cerr = s.noteFrom(ctx, cheap, system, text)
+	note, c, cerr = s.noteFrom(llm.NoCache(ctx), cheap, system, text)
 	cost += c
 	if cerr != nil {
 		return "", "", cost, fmt.Errorf("%v; the cheap tier: %v", err, cerr)
 	}
 	return note, "cheap", cost, nil
+}
+
+// warmSummary lets summarize ask for the notes in the conversation's own
+// request (see warmNote). Tests that look at the stand-alone summary request
+// turn it off.
+var warmSummary = true
+
+// anthropicAPI reports whether api names Anthropic; an empty one does.
+func anthropicAPI(api string) bool { return api == "" || api == "anthropic" }
+
+// printOf identifies the model and the messages a request sends, to tell
+// whether the prompt cache of the last call still holds them.
+func (s *Session) printOf(msgs []json.RawMessage) string {
+	h := sha256.New()
+	h.Write([]byte(s.client.Model().Model + "\x00"))
+	for _, m := range msgs {
+		h.Write(m)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// warmNote asks for the notes as the next message of the conversation, in the
+// same request the last call made: same system prompt, tools and messages,
+// then the instruction. While the prompt cache is warm the model reads the
+// whole history from it at a tenth of the input price; the separate request
+// summarize otherwise makes shares no prefix with the conversation and pays
+// for all of it. The cache mark stays where the last call left it, so
+// nothing is written for a request that will not be repeated. ok is false
+// when the cache may be cold, the API has no such cache, or the reply is not
+// usable; cost is then what a failed attempt cost.
+func (s *Session) warmNote(ctx context.Context, instruction string, turnsKept int) (note string, cost float64, ok bool) {
+	if !warmSummary || s.client == nil || !anthropicAPI(s.client.Model().API) || s.Meta.LastCallAt.IsZero() || len(s.messages) == 0 ||
+		time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin {
+		return "", 0, false
+	}
+	// The last call ended at the message before the last reply of the model.
+	prefix := 0
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		var m struct {
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(s.messages[i], &m) == nil && m.Role == "assistant" {
+			prefix = i
+			break
+		}
+	}
+	// The cache is this model's, for exactly the messages the last call sent.
+	if prefix == 0 || s.warmPrint != s.printOf(s.messages[:prefix]) {
+		return "", 0, false
+	}
+	ask := "[harness] Stop here and do not run any command. " + instruction +
+		"\n\nThe conversation to compact is everything above this message." +
+		fmt.Sprintf(" The last %d turns stay in the conversation word for word, so give them little room.", turnsKept)
+	msgs := append(append([]json.RawMessage(nil), s.messages...), s.client.UserMessage(ask, nil))
+	reply, err := s.client.Send(llm.CachePrefix(ctx, prefix), s.Meta.System, msgs, true, llm.Events{})
+	if err != nil {
+		charge(s.Dir, "compact", s.client.Model().Model, llm.Usage{}, 0, err, map[string]any{"warm": true})
+		return "", 0, false
+	}
+	cost = reply.Usage.Cost(s.client.Model().PriceOf())
+	charge(s.Dir, "compact", s.client.Model().Model, reply.Usage, cost, nil, map[string]any{"warm": true})
+	out := strings.TrimSpace(reply.Text)
+	if reply.Stop != llm.StopEnd || out == "" || len(reply.Calls) > 0 {
+		return "", cost, false
+	}
+	return compactedNote + out, cost, true
 }
 
 // noteFrom asks one client for the note on text, with no tools.
@@ -315,7 +396,7 @@ func (s *Session) noteFrom(ctx context.Context, c llm.Client, system, text strin
 	if reply.Stop != llm.StopEnd || out == "" {
 		return "", cost, fmt.Errorf("the note came back unusable (stop %q, %d bytes)", reply.Stop, len(out))
 	}
-	return "[harness] The conversation before this point was compacted to save context. These notes stand in for it:\n\n" + out, cost, nil
+	return compactedNote + out, cost, nil
 }
 
 // summaryInput lays the conversation out as text for the summary request.

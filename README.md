@@ -635,6 +635,15 @@ last model call reported:
    to get below the warning level, and says so. ACP clients get a thought chunk
    whenever it compacts.
 
+   **What the summary costs.** While the prompt cache is still warm (the last
+   call is younger than the cache lifetime, less 30 seconds), the main model
+   writes the notes as one more message of the conversation's own request, with
+   the same system prompt, tools and messages, so it reads the history from the
+   cache at a tenth of the input price; its `compact` ledger row has
+   `"warm": true` and a `cache_read` above zero. Otherwise it is a stand-alone
+   request, which is sent with no cache marks at all, because a request made
+   once should not pay the extra price of writing a cache.
+
 **Asking and compacting from a driver.** Two ACP extension methods, declared
 in `initialize`'s `_meta` as `"context": true` and `"compact": true`, let a
 driver look at the context and compact it at once. Neither changes when

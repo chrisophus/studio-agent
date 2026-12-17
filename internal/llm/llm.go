@@ -462,3 +462,25 @@ func parseBashInput(raw []byte) (cmd string, timeout int, bad string) {
 	}
 	return *in.Command, timeout, ""
 }
+
+type cacheKey struct{}
+
+type cacheMode struct {
+	off    bool
+	prefix int
+}
+
+// NoCache makes the Anthropic client send the request with no cache marks: a
+// call whose prefix nothing will read again should not pay the 25% premium
+// that writing the cache costs.
+func NoCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cacheKey{}, cacheMode{off: true})
+}
+
+// CachePrefix makes the Anthropic client mark the cache at the end of the
+// first n messages, not at the end of the last one, and so read the prefix an
+// earlier request left in the cache without writing the messages that follow
+// it. The system prompt keeps its mark.
+func CachePrefix(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, cacheKey{}, cacheMode{prefix: n})
+}
