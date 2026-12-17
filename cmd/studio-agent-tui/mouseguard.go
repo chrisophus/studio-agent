@@ -14,9 +14,11 @@ import (
 // the message box. mouseGuard is a program filter that drops those pieces.
 //
 // A bare esc comes first when the break falls right after the ESC, and cannot
-// be told from the real key by itself: it is dropped only when it follows a
-// piece of a cut report by less than guardWindow. Whole mouse events do not
-// count, so esc right after scrolling still cancels. A real alt+[ is dropped.
+// be told from the real key by itself. It is dropped when it follows a piece of
+// a cut report by less than guardWindow; and one that comes first is kept, but
+// the model waits escDelay before acting on it and drops it if a piece came in
+// between (see model.escConfirm). Whole mouse events do not count, so esc right
+// after scrolling still cancels. A real alt+[ is dropped.
 type mouseGuard struct {
 	last    time.Time // the latest mouse event or piece of one
 	frag    time.Time // the latest piece of a cut report

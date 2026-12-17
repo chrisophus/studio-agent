@@ -93,6 +93,7 @@ var (
 const toolTail = 8
 
 type model struct {
+	guard      *mouseGuard // set by main; esc waits a moment for it to rule out a cut mouse report
 	md         mdRenderer
 	conn       conn
 	opts       options
@@ -453,6 +454,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case escConfirm:
+		if m.guard != nil && m.guard.frag.After(msg.since) {
+			return m, nil // the esc began a mouse report
+		}
+		return m.stop()
 	case tea.MouseMsg:
 		// The wheel scrolls the conversation; clicks do nothing.
 		var cmd tea.Cmd
@@ -508,12 +514,13 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.tryQuit()
 		}
 	case "esc":
-		if m.viewing != nil {
-			m.cancelSub()
-			return m, nil
+		if m.guard == nil {
+			return m.stop()
 		}
-		m.cancel()
-		return m, nil
+		// A mouse report cut right after its ESC reads as a bare esc, and the
+		// rest of it follows at once: wait for that before stopping anything.
+		since := time.Now()
+		return m, tea.Tick(escDelay, func(time.Time) tea.Msg { return escConfirm{since} })
 	case "ctrl+o":
 		m.expanded = !m.expanded
 		m.refresh()
@@ -563,6 +570,22 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.pick = -1
 	m.layout()
 	return m, cmd
+}
+
+// escDelay is how long a bare esc waits for the rest of a cut mouse report.
+const escDelay = 50 * time.Millisecond
+
+// escConfirm ends that wait.
+type escConfirm struct{ since time.Time }
+
+// stop is what esc does: stop the turn, or the sub-agent being viewed.
+func (m *model) stop() (tea.Model, tea.Cmd) {
+	if m.viewing != nil {
+		m.cancelSub()
+		return m, nil
+	}
+	m.cancel()
+	return m, nil
 }
 
 // tryQuit leaves, unless background jobs are running: quitting stops them, so

@@ -106,3 +106,26 @@ func TestMouseGuardLeavesTypingAlone(t *testing.T) {
 		t.Error("esc a second after the wheel was dropped")
 	}
 }
+
+// A report cut right after its ESC shows up as a bare esc first; the model
+// waits for the rest before it stops the turn.
+func TestEscWaitsForACutMouseReport(t *testing.T) {
+	m, _ := cfgRig(t, true)
+	g := &mouseGuard{}
+	m.guard = g
+	m.busy = true
+	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd == nil || m.cancelling {
+		t.Fatalf("esc stopped the turn at once (cmd=%v cancelling=%v)", cmd != nil, m.cancelling)
+	}
+	since := time.Now()
+	g.frag = since.Add(time.Millisecond) // the rest of the report arrived
+	m.Update(escConfirm{since})
+	if m.cancelling {
+		t.Error("an esc that began a mouse report stopped the turn")
+	}
+	m.Update(escConfirm{since: since.Add(time.Second)}) // a lone esc
+	if !m.cancelling {
+		t.Error("a lone esc did not stop the turn")
+	}
+}
