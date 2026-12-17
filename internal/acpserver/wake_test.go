@@ -10,6 +10,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
@@ -25,6 +26,7 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 		fakellm.Step{Text: "the job is done"})
 	conn, a, _ := confirmSetup(t, f, nil, choose(optReject))
 	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	t.Cleanup(func() { closeAndWait(t, conn, id, false) })
 	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("start it")}}); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +68,7 @@ func TestPromptDuringAWokenTurnSteers(t *testing.T) {
 		fakellm.Step{Text: "seen"})
 	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
 	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	t.Cleanup(func() { closeAndWait(t, conn, id, true) })
 	prompt(t, conn, id, "start it")
 	jobStarted(t, f)
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {
@@ -88,5 +91,34 @@ func jobStarted(t *testing.T, f *fakellm.Model) {
 	out := strings.Join(f.Messages(1), "\n")
 	if !strings.Contains(out, "job 1") {
 		t.Fatalf("the job did not start:\n%s", out)
+	}
+}
+
+// closeAndWait ends the session and waits for it, woken turn included, so
+// nothing writes to the session directory once the test's directories go.
+// With cancel, the running turn is cancelled first.
+func closeAndWait(t *testing.T, conn *acp.ClientSideConnection, id acp.SessionId, cancel bool) {
+	t.Helper()
+	if cancel {
+		_ = conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id})
+	}
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id}); err != nil {
+		t.Errorf("closing the session: %v", err)
+		return
+	}
+	dir := filepath.Join(agent.Home(), "sessions", string(id))
+	snapshot := func() string {
+		var b strings.Builder
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			fi, _ := e.Info()
+			b.WriteString(e.Name() + " " + fi.ModTime().String() + "\n")
+		}
+		return b.String()
+	}
+	before := snapshot()
+	time.Sleep(300 * time.Millisecond)
+	if after := snapshot(); after != before {
+		t.Errorf("the session directory changed after the close:\n%s\n--\n%s", before, after)
 	}
 }

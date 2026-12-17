@@ -12,6 +12,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	withoutInstalledBinary()
 	os.Setenv("HOME", home)
 	code := m.Run()
 	os.RemoveAll(home)
