@@ -917,15 +917,26 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	var steer bool
 	_ = json.Unmarshal(p.Meta["steer"], &steer)
 	var endPrompt func()
+	woke := ctx.Value(wakeKey{}) != nil
 	for {
 		s.mu.Lock()
-		steer = steer || s.waking[p.SessionId]
+		steer = steer || (!woke && s.waking[p.SessionId])
 		if !s.busy[p.SessionId] {
 			s.busy[p.SessionId] = true
+			// A turn a job started is marked with the claim itself, so the
+			// mark never outlives it or covers a turn the user started.
+			if woke {
+				s.waking[p.SessionId] = true
+			}
 			// Registered with busy, so a cancel cannot fall between them.
 			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
 			s.mu.Unlock()
 			break
+		}
+		if woke {
+			// The user's turn is running: it will take the notice.
+			s.mu.Unlock()
+			return acp.PromptResponse{}, errWakeBusy
 		}
 		if !steer {
 			s.mu.Unlock()
@@ -952,6 +963,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	defer func() {
 		s.mu.Lock()
 		delete(s.busy, p.SessionId)
+		delete(s.waking, p.SessionId)
 		s.mu.Unlock()
 	}()
 	defer endPrompt()

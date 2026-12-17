@@ -1,6 +1,8 @@
 package acpserver
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -14,11 +16,18 @@ import (
 // is given once the turn has ended.
 var wakeRecheck = time.Second
 
+// wakeKey marks the context of a prompt that a job started; errWakeBusy is
+// what that prompt returns when a turn is running already.
+type wakeKey struct{}
+
+var errWakeBusy = errors.New("a turn is running already")
+
 // wakeOnJobs starts a turn on sess when a background job has news and no
 // prompt is running. Without it the news waits for the user's next message,
 // and a job that ends while the agent is idle goes unheard. It runs until the
 // session is closed or the server ends.
 func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
+	fails := 0
 	for {
 		changed := sess.JobsChanged()
 		if sess.HasJobNotices() {
@@ -30,24 +39,30 @@ func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
 				return
 			}
 			if !busy {
-				s.mu.Lock()
-				s.waking[id] = true
-				s.mu.Unlock()
 				// The notice rides in with the prompt (see Session.Prompt).
-				if _, err := s.Prompt(s.ctx, acp.PromptRequest{SessionId: id,
-					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}}); err != nil {
-					slog.Warn("the turn for a background job's news failed", "session", id, "err", err)
+				_, err := s.Prompt(context.WithValue(s.ctx, wakeKey{}, true), acp.PromptRequest{SessionId: id,
+					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}})
+				switch {
+				case errors.Is(err, errWakeBusy):
+				case err != nil || sess.HasJobNotices():
+					// The turn did not take the news (it failed or was
+					// cancelled): wait longer each time instead of asking the
+					// model again every second.
+					if err != nil {
+						slog.Warn("the turn for a background job's news failed", "session", id, "err", err)
+					}
+					fails++
+				default:
+					fails = 0
 				}
-				s.mu.Lock()
-				delete(s.waking, id)
-				s.mu.Unlock()
 			}
 		}
+		wait := wakeRecheck << min(fails, 5)
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-changed:
-		case <-time.After(wakeRecheck):
+		case <-time.After(wait):
 			s.mu.Lock()
 			open := s.sessions[id] == sess
 			s.mu.Unlock()
