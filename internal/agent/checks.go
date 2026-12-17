@@ -44,14 +44,18 @@ type CheckAnswer struct {
 	Flagged   bool    `json:"flagged"`
 }
 
-// ChecksLine puts check answers on one line for a driver to show.
+// ChecksLine puts the flagged check answers on one line for a driver to show.
+// It is "" when no check is flagged: the scores of every check are in the
+// "checks" event, and a line for checks that passed is only noise.
 func ChecksLine(answers []CheckAnswer) string {
-	parts := make([]string, len(answers))
-	for i, a := range answers {
-		parts[i] = fmt.Sprintf("%s %.2f", a.Name, a.P)
+	var parts []string
+	for _, a := range answers {
 		if a.Flagged {
-			parts[i] += " (flagged)"
+			parts = append(parts, fmt.Sprintf("%s %.2f (flagged)", a.Name, a.P))
 		}
+	}
+	if len(parts) == 0 {
+		return ""
 	}
 	return "[checks] " + strings.Join(parts, ", ")
 }
