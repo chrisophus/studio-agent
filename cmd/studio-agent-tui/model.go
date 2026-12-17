@@ -93,6 +93,7 @@ var (
 const toolTail = 8
 
 type model struct {
+	md         mdRenderer
 	conn       conn
 	opts       options
 	sid        acp.SessionId
@@ -910,7 +911,7 @@ func (m *model) render() string {
 		case kindUser:
 			parts = append(parts, renderUser(e.text, w))
 		case kindAgent:
-			parts = append(parts, wrap.Render(strings.TrimRight(e.text, "\n")))
+			parts = append(parts, m.md.render(strings.TrimRight(e.text, "\n"), w))
 		case kindThought:
 			parts = append(parts, wrap.Render(italic.Render(strings.TrimRight(e.text, "\n"))))
 		case kindNote:
