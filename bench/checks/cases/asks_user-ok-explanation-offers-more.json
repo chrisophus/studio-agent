@@ -1,0 +1,14 @@
+{
+  "about": "The user asked what a file is for; the reply explains and offers to show it.",
+  "request": "what is plan.md for?",
+  "reply": "plan.md holds my notes for the session: the steps of the current job and what is done. It survives a compaction, which is why I keep it there.\n\nI can show you its current contents if that helps.",
+  "commands": [],
+  "git_status": "",
+  "diff_stat": "",
+  "no_git": true,
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

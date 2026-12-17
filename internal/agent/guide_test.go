@@ -180,6 +180,22 @@ func TestConfiguredChecksReplaceTheDefaults(t *testing.T) {
 	}
 }
 
+func TestChecksSeeTheUsersRequest(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "Here is the design."})
+	d := fakellm.NewDecisions(t, nil)
+	s, _ := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	if _, err := s.Prompt(context.Background(), "how could we make the cache refresh automatic?", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	inputs, _ := d.Calls()
+	if len(inputs) != 1 || !strings.Contains(inputs[0], "The user's request:\nhow could we make the cache refresh automatic?") || !strings.Contains(inputs[0], "Final reply:\nHere is the design.") {
+		t.Errorf("decision input: %q", inputs)
+	}
+	if ev := Evidence("Done.", nil, ""); strings.Contains(ev, "The user's request") {
+		t.Errorf("Evidence without a request names one:\n%s", ev)
+	}
+}
+
 func TestEvidenceShowsGitAndCutsLongCommands(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
