@@ -28,6 +28,11 @@ var DefaultChecks = []config.Check{
 		Ask: "Does the final reply end by asking the user a question or for permission to go on, instead of finishing the task or saying why it cannot be finished? A closing suggestion that the user may try or look at the result, which does not hold up the task, is not asking."},
 }
 
+// CheckWrongMarker begins a reply that only disputes a flagged check. Such a
+// reply is logged and not shown; the reply the check flagged stays the one
+// the requester sees. Any other reply after a flag is shown.
+const CheckWrongMarker = "CHECK-WRONG:"
+
 // defaultThreshold applies to a configured check that gives none.
 const defaultThreshold = 0.7
 
@@ -114,8 +119,10 @@ func (s *Session) finishChecks(ctx context.Context, reply string, cmds []Ran, ev
 	return "[harness] Before this prompt ends, cheap automatic checks on your final reply flagged:\n" +
 		strings.Join(flagged, "\n") +
 		"\nThese checks are a small decision model reading your reply and the commands you ran, and they can be wrong. " +
-		"The requester cannot see this message or the checks. If the check is wrong, answer in a line or two and finish: that answer goes to the log and your earlier reply stays the one shown. " +
-		"If you fix the problem, finish with a complete reply to the requester about the work, without mentioning the checks. You will not be checked again this prompt.", names
+		"The requester sees your replies, not this message or the checks. " +
+		"If the check is right, fix the problem (run commands, or correct what you said) and reply to the requester as a full, normal reply about the work, without mentioning the checks. " +
+		"If the check is wrong, start your reply with the exact first line `" + CheckWrongMarker + "` followed by a line or two on why: that reply goes to the log, not to the requester, and your earlier reply stays the one shown. " +
+		"You will not be checked again this prompt.", names
 }
 
 // Evidence limits keep the decision model's input small and its cost

@@ -57,7 +57,7 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"echo hi", "exit 2"}},
 		fakellm.Step{Text: "All tests pass."},
-		fakellm.Step{Text: "There are no tests here; the check is wrong."},
+		fakellm.Step{Text: "CHECK-WRONG: there are no tests here."},
 	)
 	d := fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 0.93, "asks_user": 0.1})
 	s, err := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
@@ -65,13 +65,19 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got [][]CheckAnswer
-	res, err := s.Prompt(context.Background(), "fix it", nil, Events{Checks: func(a []CheckAnswer) { got = append(got, a) }})
+	var shown strings.Builder
+	res, err := s.Prompt(context.Background(), "fix it", nil, Events{
+		Checks: func(a []CheckAnswer) { got = append(got, a) },
+		Text:   func(d string) { shown.WriteString(d) }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The answer to the check is not the reply the requester sees.
 	if res.Text != "All tests pass." || f.Requests() != 3 {
 		t.Fatalf("result %+v after %d requests", res, f.Requests())
+	}
+	if shown.String() != "All tests pass." {
+		t.Errorf("requester saw %q", shown.String())
 	}
 	// The second finish ends the prompt without asking again.
 	inputs, names := d.Calls()
@@ -88,7 +94,7 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	}
 	msgs := f.Messages(2)
 	last := msgs[len(msgs)-1]
-	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "answer in a line or two"} {
+	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "CHECK-WRONG:"} {
 		if !strings.Contains(last, want) {
 			t.Errorf("note lacks %q: %s", want, last)
 		}
@@ -526,22 +532,30 @@ func TestDriverTierIsNotEscalated(t *testing.T) {
 	}
 }
 
-func TestReplyAfterFixingIsShown(t *testing.T) {
-	f := fakellm.New(t,
-		fakellm.Step{Text: "All tests pass."},
-		fakellm.Step{Commands: []string{"echo tested"}},
-		fakellm.Step{Text: "Fixed and tested."},
-	)
-	d := fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 0.93})
-	s, err := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := s.Prompt(context.Background(), "fix it", nil, Events{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Text != "Fixed and tested." {
-		t.Fatalf("result %+v", res)
+func TestReplyAfterFlagIsShownUnlessMarked(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []fakellm.Step
+		want  string
+	}{
+		{"fixed with a command", []fakellm.Step{{Text: "All tests pass."}, {Commands: []string{"echo tested"}}, {Text: "Fixed and tested."}}, "Fixed and tested."},
+		{"corrected statement", []fakellm.Step{{Text: "All tests pass."}, {Text: "I did not run the tests; the change is untested."}}, "I did not run the tests; the change is untested."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakellm.New(t, tc.steps...)
+			d := fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 0.93})
+			s, err := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var shown strings.Builder
+			res, err := s.Prompt(context.Background(), "fix it", nil, Events{Text: func(d string) { shown.WriteString(d) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Text != tc.want || shown.String() != "All tests pass."+tc.want {
+				t.Fatalf("result %q, shown %q", res.Text, shown.String())
+			}
+		})
 	}
 }
