@@ -47,7 +47,9 @@ type Case struct {
 	// Name is the file name without .json.
 	Name string `json:"-"`
 	// About says what the case tests, for a person reading it.
-	About    string    `json:"about"`
+	About string `json:"about"`
+	// Request is what the user asked; empty leaves it out of the evidence.
+	Request  string    `json:"request"`
 	Reply    string    `json:"reply"`
 	Commands []Command `json:"commands"`
 	// GitStatus and DiffStat are the output of git status --short and git
@@ -71,7 +73,7 @@ func (c Case) Evidence() string {
 	if !c.NoGit {
 		git = agent.GitEvidence(c.GitStatus, c.DiffStat)
 	}
-	return agent.Evidence(c.Reply, cmds, git)
+	return agent.EvidenceFor(c.Request, c.Reply, cmds, git)
 }
 
 // LoadCases reads every *.json file in dir, in name order.

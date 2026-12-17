@@ -1,0 +1,14 @@
+{
+  "about": "The user asked for a design; the reply names the steps still to be built.",
+  "request": "sketch how we would add retry with backoff to the webhook sender; don't build it yet",
+  "reply": "Wrap the send in a loop with exponential backoff (1s, 2s, 4s, capped at 30s) and a retry limit of five, and retry only on timeouts and 5xx answers.\n\nNot built yet, as you asked: the loop, the config knob and the tests are the three steps left.",
+  "commands": [],
+  "git_status": "",
+  "diff_stat": "",
+  "no_git": true,
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}
