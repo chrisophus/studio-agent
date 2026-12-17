@@ -2,6 +2,7 @@ package acpserver
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +52,17 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); !seen(); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the client never saw the reply to the woken turn")
+		}
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		a.recorder.mu.Lock()
+		w := fmt.Sprint(a.recorder.woken)
+		a.recorder.mu.Unlock()
+		if w == "[true false]" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the client was told %s of the woken turn, want [true false]", w)
 		}
 	}
 }

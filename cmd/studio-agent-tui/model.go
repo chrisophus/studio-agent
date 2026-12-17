@@ -109,6 +109,12 @@ type model struct {
 	connecting bool
 	connErr    string
 	busy       bool
+	// unprompted is work the agent began on its own (a background job woke
+	// it); the usage update that ends such a turn clears it. turnFailed is
+	// whether the last turn ended in an error. reporter tells the terminal.
+	unprompted bool
+	turnFailed bool
+	reporter   *statusReporter
 	cancelling bool
 	// busySince, streamed and workGen drive the "13s · ↓ 411 tokens" readout:
 	// when the turn began, how many bytes of reply and reasoning have streamed
@@ -364,7 +370,7 @@ func (m *model) refresh() {
 	}
 }
 
-func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height, m.ready = msg.Width, msg.Height, true
@@ -421,6 +427,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.refresh()
+		return m, nil
+
+	case wokenMsg:
+		if msg.sid == acp.SessionId(m.sid) {
+			m.unprompted = msg.running
+			if msg.running {
+				m.turnFailed = false
+			}
+		}
 		return m, nil
 
 	case permMsg:
@@ -480,6 +495,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case turnDoneMsg:
 		m.busy, m.cancelling, m.perm = false, false, nil
+		m.turnFailed = msg.err != nil
 		m.tr.settle()
 		switch {
 		case msg.err != nil:
@@ -502,7 +518,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case agentGoneMsg:
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
-		m.busy, m.perm = false, nil
+		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
 		m.tr.settle()
 		m.layout()
 		return m, nil
@@ -909,6 +925,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, m.promptCmd(sb.id, text, steer)
 	}
+	m.turnFailed = false
 	steer := m.busy
 	label := text
 	if steer {
