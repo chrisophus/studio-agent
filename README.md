@@ -852,8 +852,16 @@ lines and its log. The model gets it in the next status line while it works;
 `studio-agent job wait [id] [-timeout 600]` returns as soon as one comes, so
 the model can start a server and wait until it is ready; and notices that come
 while the agent is idle come with the next prompt, under a driver that keeps
-the agent running between prompts. Nothing wakes an idle agent by itself: ACP
-has no way for an agent to start a turn. Without a decision
+the agent running between prompts. Under `studio-agent acp` an idle session
+is woken: when a job has news the model has not been given and no prompt is
+running, the server runs a turn (`[harness] A background job has news.`) that
+carries the notice, and rechecks every second, so news that came during a turn
+is given once it ends. A turn that fails or does not take the news is retried
+with a longer wait each time. A prompt the user sends meanwhile steers that
+turn. A woken turn can itself start jobs, so an agent that reacts to each job
+by starting another keeps running and spending without the user; there is no
+limit on that today (only the cap of eight jobs at once). Other drivers do not
+wake an idle agent. Without a decision
 model only exits are notices. Each judgment is a `job_watch` line in the
 ledger.
 

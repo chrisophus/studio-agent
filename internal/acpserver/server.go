@@ -37,6 +37,12 @@ type server struct {
 	// prompted holds the sessions whose commands were (re)sent for their first
 	// prompt, or at load, in this process.
 	prompted map[acp.SessionId]bool
+	// ctx lives as long as Serve; the turns jobs start run under it.
+	ctx context.Context
+	// waking holds the sessions running a turn that a job started. The
+	// driver does not know of it, so a prompt it sends meanwhile steers
+	// that turn instead of being refused.
+	waking map[acp.SessionId]bool
 	// prompts counts the running Prompt calls; Serve waits for them.
 	prompts sync.WaitGroup
 	// subSessions is set when the driver asked for sub-agents as sessions.
@@ -49,7 +55,7 @@ type server struct {
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -197,6 +203,7 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	s.sessions[id] = sess
 	s.mu.Unlock()
 	s.attach(sess)
+	go s.wakeOnJobs(id, sess)
 	resp := map[string]any{"sessionDir": sess.Dir}
 	if on, model := sess.Confirming(); on {
 		resp["confirm"] = map[string]any{"mode": config.ConfirmDestructive, "decisionModel": model}
@@ -331,6 +338,7 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 		return nil, invalid("no session %s: %v", id, err)
 	}
 	s.sessions[id] = sess
+	go s.wakeOnJobs(id, sess)
 	if s.subSessions {
 		sess.SetSubHost(subHost{s})
 	}
@@ -462,6 +470,7 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	s.sessions[id] = fork
 	s.mu.Unlock()
 	s.attach(fork)
+	go s.wakeOnJobs(id, fork)
 	return acp.UnstableForkSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": fork.Dir})}, nil
 }
 
@@ -901,21 +910,42 @@ func usageUpdate(u agent.SessionUsage) acp.SessionUpdate {
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	s.prompts.Add(1)
 	defer s.prompts.Done()
-	sess, err := s.get(p.SessionId)
-	if err != nil {
-		return acp.PromptResponse{}, err
+	// A turn a job started runs on the session the watcher holds, and only
+	// while that session is still open: it never reloads a closed one.
+	wakeSess, woke := ctx.Value(wakeKey{}).(*agent.Session)
+	sess := wakeSess
+	if !woke {
+		var err error
+		if sess, err = s.get(p.SessionId); err != nil {
+			return acp.PromptResponse{}, err
+		}
 	}
 	var steer bool
 	_ = json.Unmarshal(p.Meta["steer"], &steer)
 	var endPrompt func()
 	for {
 		s.mu.Lock()
+		if woke && s.sessions[p.SessionId] != wakeSess {
+			s.mu.Unlock()
+			return acp.PromptResponse{}, errWakeBusy
+		}
+		steer = steer || (!woke && s.waking[p.SessionId])
 		if !s.busy[p.SessionId] {
 			s.busy[p.SessionId] = true
+			// A turn a job started is marked with the claim itself, so the
+			// mark never outlives it or covers a turn the user started.
+			if woke {
+				s.waking[p.SessionId] = true
+			}
 			// Registered with busy, so a cancel cannot fall between them.
 			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
 			s.mu.Unlock()
 			break
+		}
+		if woke {
+			// The user's turn is running: it will take the notice.
+			s.mu.Unlock()
+			return acp.PromptResponse{}, errWakeBusy
 		}
 		if !steer {
 			s.mu.Unlock()
@@ -942,6 +972,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	defer func() {
 		s.mu.Lock()
 		delete(s.busy, p.SessionId)
+		delete(s.waking, p.SessionId)
 		s.mu.Unlock()
 	}()
 	defer endPrompt()

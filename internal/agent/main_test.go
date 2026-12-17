@@ -19,6 +19,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	withoutInstalledBinary()
 	os.Setenv("HOME", home) // no skills from the developer's ~/.claude/skills
 	code := m.Run()
 	os.RemoveAll(dir)
