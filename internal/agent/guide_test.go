@@ -87,7 +87,7 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	}
 	msgs := f.Messages(2)
 	last := msgs[len(msgs)-1]
-	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "say briefly why the check is wrong"} {
+	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "one short sentence that says why"} {
 		if !strings.Contains(last, want) {
 			t.Errorf("note lacks %q: %s", want, last)
 		}
@@ -170,6 +170,22 @@ func TestConfiguredChecksReplaceTheDefaults(t *testing.T) {
 	}
 	if inputs, _ := d.Calls(); len(inputs) != 0 || f.Requests() != 1 {
 		t.Errorf("%d decision calls with checks off", len(inputs))
+	}
+}
+
+func TestChecksSeeTheUsersRequest(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "Here is the design."})
+	d := fakellm.NewDecisions(t, nil)
+	s, _ := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	if _, err := s.Prompt(context.Background(), "how could we make the cache refresh automatic?", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	inputs, _ := d.Calls()
+	if len(inputs) != 1 || !strings.Contains(inputs[0], "The user's request:\nhow could we make the cache refresh automatic?") || !strings.Contains(inputs[0], "Final reply:\nHere is the design.") {
+		t.Errorf("decision input: %q", inputs)
+	}
+	if ev := Evidence("Done.", nil, ""); strings.Contains(ev, "The user's request") {
+		t.Errorf("Evidence without a request names one:\n%s", ev)
 	}
 }
 

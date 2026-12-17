@@ -1276,7 +1276,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 			if !checked && reply.Stop == llm.StopEnd {
 				checked = true
-				note, names := s.finishChecks(ctx, reply.Text, cmds, ev)
+				note, names := s.finishChecks(ctx, text, reply.Text, cmds, ev)
 				flagged = append(flagged, names...)
 				tick()
 				if note != "" {
