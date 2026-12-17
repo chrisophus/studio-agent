@@ -109,3 +109,31 @@ func TestCompactIdleOffAndFirstPrompt(t *testing.T) {
 		t.Errorf("acted: %d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
 	}
 }
+
+func TestCompactIdleDecisionInputIsUserWords(t *testing.T) {
+	s, _, d := idleSession(t, 25_000, 10*time.Minute, 0.1)
+	s.compactIdle(context.Background(), "now fix the parser", Events{})
+	inputs, _ := d.Calls()
+	if len(inputs) != 1 {
+		t.Fatalf("decision calls = %d", len(inputs))
+	}
+	if !strings.Contains(inputs[0], "first job") || strings.Contains(inputs[0], "[harness]") {
+		t.Errorf("decision input: %s", inputs[0])
+	}
+}
+
+func TestCompactIdleSkipsQuestionWithNothingToCut(t *testing.T) {
+	s, _, d := idleSession(t, 70_000, 10*time.Minute, 0.9)
+	// Keep only the last three turns' messages.
+	var turns []int
+	for i, m := range s.messages {
+		if strings.Contains(string(m), `"assistant"`) {
+			turns = append(turns, i)
+		}
+	}
+	s.messages = s.messages[turns[len(turns)-2]-1:]
+	s.compactIdle(context.Background(), "and the lexer too", Events{})
+	if inputs, _ := d.Calls(); len(inputs) != 0 || s.Meta.Compactions != 0 {
+		t.Errorf("%d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
+	}
+}

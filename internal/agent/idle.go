@@ -59,6 +59,12 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	if !cold && size < idleWarmMin {
 		return
 	}
+	// With nothing to cut on either path the question would be asked for nothing.
+	if c, _ := compactCutKeeping(s.messages, 1<<60, compactKeepTurns); c == 0 {
+		if c, _ = compactCutKeeping(s.messages, 1<<60, idleKeepTurns); c == 0 {
+			return
+		}
+	}
 	p, known := -1.0, false
 	if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
 		p, known = s.related(ctx, text), true
@@ -95,7 +101,7 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 // related is the decision model's probability that text continues the recent
 // conversation, or -1 when it could not tell.
 func (s *Session) related(ctx context.Context, text string) float64 {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	input := "New request:\n" + cut(text, 2000) + "\n\nEarlier messages from the user, oldest first:\n" + recentUserText(s.messages, 4, 600)
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, input, []decide.Question{{Name: "continues", Ask: relatedQuestion}})
@@ -111,8 +117,8 @@ func (s *Session) related(ctx context.Context, text string) float64 {
 	return p
 }
 
-// recentUserText is the last n messages in which the user wrote text (not
-// tool results), each cut to max bytes.
+// recentUserText is the last n prompts of the user (messages that start a
+// turn, not tool results), without harness notes, each cut to max bytes.
 func recentUserText(messages []json.RawMessage, n, max int) string {
 	var out []string
 	for i := len(messages) - 1; i >= 0 && len(out) < n; i-- {
@@ -132,11 +138,24 @@ func recentUserText(messages []json.RawMessage, n, max int) string {
 			if json.Unmarshal(m.Content, &blocks) != nil {
 				continue
 			}
+			isResult := false
 			for _, b := range blocks {
+				if b.Type == "tool_result" {
+					isResult = true
+				}
 				if b.Type == "text" {
 					text += b.Text + "\n"
 				}
 			}
+			if isResult {
+				continue
+			}
+		}
+		if strings.HasPrefix(text, "[harness]") {
+			continue
+		}
+		if k := strings.Index(text, "\n[harness]"); k >= 0 {
+			text = text[:k]
 		}
 		if text = strings.TrimSpace(text); text != "" {
 			out = append([]string{fmt.Sprintf("- %s", cut(text, max))}, out...)

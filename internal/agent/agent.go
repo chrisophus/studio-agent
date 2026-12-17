@@ -1138,10 +1138,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	}
 	defer func() { stopHelpers(); s.noHelpers = "" }()
 	// What background jobs said while the agent was idle comes with the prompt.
+	request := text
 	if note := s.jobNote(); note != "" {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 	}
-	s.compactIdle(ctx, text, ev)
+	s.compactIdle(ctx, request, ev)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
