@@ -1190,12 +1190,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		// After a check's note the reply's text is held back: it may be only
 		// an answer to the check, which the requester must not see.
 		var buf strings.Builder
-		text, discard := ev.Text, ev.Discard
+		emit, discard := ev.Text, ev.Discard
 		if answering && ev.Text != nil {
-			text = func(d string) { buf.WriteString(d) }
+			emit = func(d string) { buf.WriteString(d) }
 			discard = func(int) { buf.Reset() }
 		}
-		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(text, ev.Thought, discard))
+		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(emit, ev.Thought, discard))
 		// isAnswer: the model marked this reply as only disputing the check.
 		isAnswer := answering && err == nil && len(reply.Calls) == 0 && reply.Stop == llm.StopEnd &&
 			strings.HasPrefix(strings.TrimSpace(reply.Text), CheckWrongMarker)
@@ -1286,7 +1286,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 			if !checked && reply.Stop == llm.StopEnd {
 				checked = true
-				note, names := s.finishChecks(ctx, reply.Text, cmds, ev)
+				note, names := s.finishChecks(ctx, text, reply.Text, cmds, ev)
 				flagged = append(flagged, names...)
 				tick()
 				if note != "" {

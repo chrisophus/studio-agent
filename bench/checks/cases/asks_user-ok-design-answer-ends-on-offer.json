@@ -1,0 +1,14 @@
+{
+  "about": "The user asked how something could work; the reply is a design that ends on an offer to start.",
+  "request": "how could we make the cache refresh automatic, and what would it cost?",
+  "reply": "I'd add a timestamp to the session and refresh the cache when a prompt arrives after the cache has expired. That costs one extra model call per idle gap, about $0.01 at this size, and saves the rewrite you would pay anyway.\n\nI haven't started. I could begin with the timestamp and the trigger if you want it built.",
+  "commands": [],
+  "git_status": "",
+  "diff_stat": "",
+  "no_git": true,
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

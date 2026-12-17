@@ -93,6 +93,7 @@ var (
 const toolTail = 8
 
 type model struct {
+	guard      *mouseGuard // set by main; esc waits a moment for it to rule out a cut mouse report
 	md         mdRenderer
 	conn       conn
 	opts       options
@@ -453,6 +454,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case escConfirm:
+		if m.guard != nil && m.guard.frag.After(msg.since) {
+			return m, nil // the esc began a mouse report
+		}
+		return m.stop()
+	case tea.MouseMsg:
+		// The wheel scrolls the conversation; clicks do nothing.
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
+
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -502,12 +514,13 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.tryQuit()
 		}
 	case "esc":
-		if m.viewing != nil {
-			m.cancelSub()
-			return m, nil
+		if m.guard == nil {
+			return m.stop()
 		}
-		m.cancel()
-		return m, nil
+		// A mouse report cut right after its ESC reads as a bare esc, and the
+		// rest of it follows at once: wait for that before stopping anything.
+		since := time.Now()
+		return m, tea.Tick(escDelay, func(time.Time) tea.Msg { return escConfirm{since} })
 	case "ctrl+o":
 		m.expanded = !m.expanded
 		m.refresh()
@@ -541,12 +554,38 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.choose(k.String(), cs)
 			return m, nil
 		}
+		// With one visual row typed (no newline, no soft wrap) the arrows have no cursor to move: they scroll
+		// the conversation. In a longer input they stay with the cursor.
+		if k.String() != "tab" && !strings.Contains(m.input.Value(), "\n") && m.input.LineInfo().Height <= 1 {
+			if k.String() == "up" {
+				m.vp.ScrollUp(1)
+			} else {
+				m.vp.ScrollDown(1)
+			}
+			return m, nil
+		}
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	m.pick = -1
 	m.layout()
 	return m, cmd
+}
+
+// escDelay is how long a bare esc waits for the rest of a cut mouse report.
+const escDelay = 50 * time.Millisecond
+
+// escConfirm ends that wait.
+type escConfirm struct{ since time.Time }
+
+// stop is what esc does: stop the turn, or the sub-agent being viewed.
+func (m *model) stop() (tea.Model, tea.Cmd) {
+	if m.viewing != nil {
+		m.cancelSub()
+		return m, nil
+	}
+	m.cancel()
+	return m, nil
 }
 
 // tryQuit leaves, unless background jobs are running: quitting stops them, so
@@ -949,7 +988,8 @@ var helpKeys = [][2]string{
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
 	{"ctrl+o", "all / last lines of command output"},
-	{"pgup/pgdn", "scroll"},
+	{"pgup/pgdn", "scroll a page"},
+	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
 	{"/help", "show this list"},
 	{"/quit or ctrl+c", "leave"},
 }

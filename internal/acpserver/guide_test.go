@@ -50,7 +50,7 @@ func TestAutoTierAndChecksShowAsThoughts(t *testing.T) {
 	defer rec.mu.Unlock()
 	lines := strings.Split(strings.TrimSpace(rec.thought.String()), "\n")
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "[tier] medium") ||
-		!strings.HasPrefix(lines[1], "[checks] tests_unverified 0.95 (flagged), partial_work 0.00") {
+		lines[1] != "[checks] tests_unverified 0.95 (flagged)" {
 		t.Errorf("thoughts: %q", lines)
 	}
 }

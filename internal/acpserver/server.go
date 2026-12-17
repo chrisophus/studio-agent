@@ -1064,7 +1064,11 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 		Confirm: func(ctx context.Context, r agent.ConfirmRequest) agent.ConfirmAnswer {
 			return s.askPermission(ctx, id, r)
 		},
-		Checks: func(a []agent.CheckAnswer) { send(acp.UpdateAgentThoughtText(agent.ChecksLine(a) + "\n")) },
+		Checks: func(a []agent.CheckAnswer) {
+			if l := agent.ChecksLine(a); l != "" {
+				send(acp.UpdateAgentThoughtText(l + "\n"))
+			}
+		},
 		Tier: func(c agent.TierChoice) {
 			send(acp.UpdateAgentThoughtText(c.String() + "\n"))
 			if askable {

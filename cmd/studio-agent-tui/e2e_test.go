@@ -581,3 +581,44 @@ func TestAgentRepliesRenderAsMarkdown(t *testing.T) {
 		}
 	}
 }
+
+func scrollModel(t *testing.T) *model {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(connectedMsg{sid: "s"})
+	for i := 0; i < 100; i++ {
+		m.tr.add(entry{kind: kindNote, text: "filler"})
+	}
+	m.refresh()
+	m.vp.GotoBottom()
+	return m
+}
+
+func TestWheelAndArrowKeysScrollTheConversation(t *testing.T) {
+	m := scrollModel(t)
+	bottom := m.vp.YOffset
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress, Type: tea.MouseWheelUp})
+	wheel := m.vp.YOffset
+	if wheel >= bottom {
+		t.Errorf("wheel up did not scroll: %d -> %d", bottom, wheel)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.vp.YOffset != wheel-1 {
+		t.Errorf("up did not scroll one line: %d -> %d", wheel, m.vp.YOffset)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress, Type: tea.MouseWheelDown})
+	if m.vp.YOffset <= wheel-1 {
+		t.Errorf("down and wheel down did not scroll back: %d", m.vp.YOffset)
+	}
+}
+
+func TestArrowKeysStayWithTheCursorInAMultiLineInput(t *testing.T) {
+	m := scrollModel(t)
+	m.input.SetValue("one\ntwo")
+	at := m.vp.YOffset
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.vp.YOffset != at {
+		t.Errorf("up scrolled the conversation from a multi-line input: %d -> %d", at, m.vp.YOffset)
+	}
+}
