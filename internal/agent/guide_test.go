@@ -69,7 +69,8 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Text != "There are no tests here; the check is wrong." || f.Requests() != 3 {
+	// The answer to the check is not the reply the requester sees.
+	if res.Text != "All tests pass." || f.Requests() != 3 {
 		t.Fatalf("result %+v after %d requests", res, f.Requests())
 	}
 	// The second finish ends the prompt without asking again.
@@ -87,7 +88,7 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	}
 	msgs := f.Messages(2)
 	last := msgs[len(msgs)-1]
-	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "say briefly why the check is wrong"} {
+	for _, want := range []string{"tests_unverified (p=0.93)", "can be wrong", "answer in a line or two"} {
 		if !strings.Contains(last, want) {
 			t.Errorf("note lacks %q: %s", want, last)
 		}
@@ -105,7 +106,7 @@ func TestFlaggedFinishSendsTheModelBackOnce(t *testing.T) {
 	}
 	// The event log has the answers, and the prompt names what was flagged.
 	events := readEvents(t, s)
-	if got, want := types(events), "prompt start, model, command, command, model, checks, model, prompt end"; got != want {
+	if got, want := types(events), "prompt start, model, command, command, model, checks, model, check_reply, prompt end"; got != want {
 		t.Errorf("events: %s, want %s", got, want)
 	} else if a := events[5].Answers; len(a) != len(DefaultChecks) || !a[0].Flagged || a[0].P != 0.93 {
 		t.Errorf("checks event: %+v", events[5])
@@ -522,5 +523,25 @@ func TestDriverTierIsNotEscalated(t *testing.T) {
 	}
 	if !loaded.Meta.TierPinned || loaded.Meta.Tier != "cheap" {
 		t.Errorf("loaded meta: %+v", loaded.Meta)
+	}
+}
+
+func TestReplyAfterFixingIsShown(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "All tests pass."},
+		fakellm.Step{Commands: []string{"echo tested"}},
+		fakellm.Step{Text: "Fixed and tested."},
+	)
+	d := fakellm.NewDecisions(t, map[string]float64{"tests_unverified": 0.93})
+	s, err := New(guidedConfig(t, f, nil, d), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Prompt(context.Background(), "fix it", nil, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "Fixed and tested." {
+		t.Fatalf("result %+v", res)
 	}
 }

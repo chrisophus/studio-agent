@@ -22,7 +22,7 @@ const EventsFile = "events.jsonl"
 type Event struct {
 	Time time.Time `json:"time"`
 	// Type is "prompt", "model", "command", "edit", "reread", "tier",
-	// "checks", "mcp" (a call), "mcp_start" (a server started or failed),
+	// "checks", "check_reply" (the model's answer to a flagged check), "mcp" (a call), "mcp_start" (a server started or failed),
 	// "browser" (the session's browser started, or failed to), "job" (a
 	// background job started, had news, or could not be judged),
 	// "context_warning" or "compact".
