@@ -70,3 +70,18 @@ func TestColdSummaryWritesNoCache(t *testing.T) {
 		t.Errorf("a stand-alone summary has no tools: %s", f.Tools(reqs))
 	}
 }
+
+// The cache belongs to the exact messages the last call sent: once they
+// change, a warm request would write the whole history, so it is not used.
+func TestWarmSummarySkippedWhenHistoryChanged(t *testing.T) {
+	cheap := fakellm.New(t, fakellm.Step{Text: "ok"})
+	s, f := tierMoveSession(t, 25000, []fakellm.Step{{Text: "NOTES", Usage: &fakellm.Usage{In: 500, Out: 20}}}, cheap)
+	s.warmPrint = "changed"
+	reqs := f.Requests()
+	if r, err := s.SetTier(context.Background(), "cheap", true); err != nil || r.Err != nil {
+		t.Fatalf("result = %+v, %v", r, err)
+	}
+	if strings.Contains(f.Field(reqs, "messages"), "cache_control") || f.Tools(reqs) != "" {
+		t.Errorf("expected the stand-alone summary")
+	}
+}

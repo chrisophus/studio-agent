@@ -203,6 +203,9 @@ type Session struct {
 	warning string
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
+	// warmPrint identifies the model and messages of the last call, which the
+	// prompt cache holds (see warmNote). Empty after a resume: cold.
+	warmPrint string
 	// editNote tells the model, in the next status line, what its last
 	// transcript edit removed and what it cost.
 	editNote string
@@ -1268,6 +1271,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
 		s.Meta.Context = reply.Context()
 		s.Meta.LastCallAt = time.Now()
+		s.warmPrint = s.printOf(s.messages)
 		s.watchContext()
 		if ev.Usage != nil {
 			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn})

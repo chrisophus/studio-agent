@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -291,6 +293,9 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, kee
 	} else {
 		cost += c
 	}
+	if err := ctx.Err(); err != nil {
+		return "", "", cost, err
+	}
 	note, c, err := s.noteFrom(llm.NoCache(ctx), s.client, system, text)
 	cost += c
 	if err == nil {
@@ -316,6 +321,21 @@ func (s *Session) summarize(ctx context.Context, messages []json.RawMessage, kee
 // turn it off.
 var warmSummary = true
 
+// anthropicAPI reports whether api names Anthropic; an empty one does.
+func anthropicAPI(api string) bool { return api == "" || api == "anthropic" }
+
+// printOf identifies the model and the messages a request sends, to tell
+// whether the prompt cache of the last call still holds them.
+func (s *Session) printOf(msgs []json.RawMessage) string {
+	h := sha256.New()
+	h.Write([]byte(s.client.Model().Model + "\x00"))
+	for _, m := range msgs {
+		h.Write(m)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // warmNote asks for the notes as the next message of the conversation, in the
 // same request the last call made: same system prompt, tools and messages,
 // then the instruction. While the prompt cache is warm the model reads the
@@ -326,7 +346,7 @@ var warmSummary = true
 // when the cache may be cold, the API has no such cache, or the reply is not
 // usable; cost is then what a failed attempt cost.
 func (s *Session) warmNote(ctx context.Context, instruction string, turnsKept int) (note string, cost float64, ok bool) {
-	if !warmSummary || s.client == nil || s.client.Model().API != "anthropic" || s.Meta.LastCallAt.IsZero() || len(s.messages) == 0 ||
+	if !warmSummary || s.client == nil || !anthropicAPI(s.client.Model().API) || s.Meta.LastCallAt.IsZero() || len(s.messages) == 0 ||
 		time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin {
 		return "", 0, false
 	}
@@ -341,7 +361,8 @@ func (s *Session) warmNote(ctx context.Context, instruction string, turnsKept in
 			break
 		}
 	}
-	if prefix == 0 {
+	// The cache is this model's, for exactly the messages the last call sent.
+	if prefix == 0 || s.warmPrint != s.printOf(s.messages[:prefix]) {
 		return "", 0, false
 	}
 	ask := "[harness] Stop here and do not run any command. " + instruction +
