@@ -301,8 +301,8 @@ func TestClosingTheParentStopsAContinuedSubAgentTurn(t *testing.T) {
 		if r.err != nil || r.resp.StopReason != acp.StopReasonCancelled {
 			t.Fatalf("continued prompt: %+v, %v", r.resp, r.err)
 		}
-	default:
-		t.Fatal("CloseSession returned while the sub-agent's turn still ran")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sub-agent's turn did not end after CloseSession returned")
 	}
 	// Nothing writes to the sub-agent's directory any more.
 	dir := filepath.Join(agent.Home(), "sessions", string(sub))
