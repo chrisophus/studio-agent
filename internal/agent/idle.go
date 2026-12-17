@@ -60,13 +60,18 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 		return
 	}
 	// The question is only worth asking when a path it decides could compact.
-	canTopic := cutsAny(s.messages, idleKeepTurns)
+	// A turn the harness starts (a job's news) continues the work that began
+	// the job: it is never a change of topic, and the model is not asked.
+	harness := strings.HasPrefix(text, "[harness]")
+	canTopic := !harness && cutsAny(s.messages, idleKeepTurns)
 	canRelated := cold && size >= idleRelatedMin && cutsAny(s.messages, compactKeepTurns)
 	if !canTopic && !canRelated {
 		return
 	}
 	p, known := -1.0, false
-	if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
+	if harness {
+		p, known = 1, true
+	} else if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
 		p, known = s.related(ctx, text), true
 		if ctx.Err() != nil {
 			return

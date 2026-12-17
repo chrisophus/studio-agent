@@ -1144,6 +1144,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	request := text
 	if note := s.jobNote(); note != "" {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
+		if strings.HasPrefix(request, "[harness]") {
+			// The harness line says nothing: the summary keeps what the news needs.
+			request = note
+		}
 	}
 	s.compactIdle(ctx, request, ev)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))

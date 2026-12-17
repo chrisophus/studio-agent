@@ -160,3 +160,36 @@ func TestCompactIdleRelatedWithFewTurnsDoesNothing(t *testing.T) {
 		t.Errorf("compacted")
 	}
 }
+
+// A turn the harness starts is not a change of topic: the decision model is
+// not asked, and only the cold-cache path for a related request can compact.
+func TestCompactIdleHarnessTurnIsRelated(t *testing.T) {
+	coldSummaries(t)
+	const wake = "[harness] A background job has news."
+	s, f, d := idleSession(t, 25_000, 10*time.Minute, 0.1)
+	before, reqs := len(s.messages), f.Requests()
+	s.compactIdle(context.Background(), wake, Events{})
+	if inputs, _ := d.Calls(); len(inputs) != 0 || s.Meta.Compactions != 0 || len(s.messages) != before || f.Requests() != reqs {
+		t.Errorf("at 25k: %d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
+	}
+
+	s, f, d = idleSession(t, 70_000, 10*time.Minute, 0.1)
+	s.cfg.ContextLimit = 1_000_000
+	s.compactIdle(context.Background(), "[harness] Background jobs:\njob 1 exited with code 0", Events{})
+	var ev *Event
+	events, _ := ReadEvents(s.Dir)
+	for i := range events {
+		if events[i].Type == "compact" {
+			ev = &events[i]
+		}
+	}
+	if inputs, _ := d.Calls(); len(inputs) != 0 {
+		t.Errorf("at 70k: %d decision calls", len(inputs))
+	}
+	if s.Meta.Compactions != 1 || ev == nil || ev.Reason != "idle" || ev.TurnsKept != 6 {
+		t.Fatalf("at 70k: compactions %d, event %+v", s.Meta.Compactions, ev)
+	}
+	if req := f.System(f.Requests() - 1); !strings.Contains(req, "job 1 exited with code 0") {
+		t.Errorf("summary request lacks the job notice: %s", req)
+	}
+}
