@@ -16,6 +16,7 @@ import (
 // A job that ends while the agent is idle starts a turn of its own, so the
 // model hears about it without the user typing anything.
 func TestFinishedJobWakesAnIdleSession(t *testing.T) {
+	realBinary(t)
 	gate := filepath.Join(t.TempDir(), "go") // the job ends when the test creates this, after the first turn
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'while [ ! -e " + gate + " ]; do sleep 0.1; done; echo built'"}},
@@ -27,6 +28,7 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("start it")}}); err != nil {
 		t.Fatal(err)
 	}
+	jobStarted(t, f)
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +56,7 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 // The driver does not know a job started a turn, so a message the user types
 // meanwhile steers it rather than failing with "already working".
 func TestPromptDuringAWokenTurnSteers(t *testing.T) {
+	realBinary(t)
 	gate := filepath.Join(t.TempDir(), "go") // the job ends when the test creates this, after the first turn
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'while [ ! -e " + gate + " ]; do sleep 0.1; done; echo built'"}},
@@ -64,6 +67,7 @@ func TestPromptDuringAWokenTurnSteers(t *testing.T) {
 	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
 	id := newSession(t, conn, t.TempDir(), nil).SessionId
 	prompt(t, conn, id, "start it")
+	jobStarted(t, f)
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -74,5 +78,15 @@ func TestPromptDuringAWokenTurnSteers(t *testing.T) {
 	}
 	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("and then?")}}); err != nil {
 		t.Errorf("a prompt during the woken turn: %v", err)
+	}
+}
+
+// jobStarted fails at once, with what the command printed, when the first
+// turn did not start the job: no turn would follow.
+func jobStarted(t *testing.T, f *fakellm.Model) {
+	t.Helper()
+	out := strings.Join(f.Messages(1), "\n")
+	if !strings.Contains(out, "job 1") {
+		t.Fatalf("the job did not start:\n%s", out)
 	}
 }
