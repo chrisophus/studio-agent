@@ -45,3 +45,17 @@ func TestMermaidDiagramShowsInTheRenderedReply(t *testing.T) {
 		t.Errorf("reply:\n%s", out)
 	}
 }
+
+func TestMermaidInsideALongerFenceStaysSource(t *testing.T) {
+	text := "````markdown\n```mermaid\ngraph LR\n  A --> B\n```\n````"
+	if got := drawMermaid(text, 80); got != text {
+		t.Fatalf("a mermaid fence inside another block was changed:\n%s", got)
+	}
+}
+
+func TestMermaidWithCRLFIsDrawn(t *testing.T) {
+	text := "```mermaid\r\ngraph LR\r\n  A --> B\r\n```\r\n"
+	if got := drawMermaid(text, 80); strings.Contains(got, "mermaid") {
+		t.Fatalf("CRLF block was not drawn:\n%s", got)
+	}
+}
