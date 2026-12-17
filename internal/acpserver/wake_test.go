@@ -2,6 +2,8 @@ package acpserver
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,14 +16,18 @@ import (
 // A job that ends while the agent is idle starts a turn of its own, so the
 // model hears about it without the user typing anything.
 func TestFinishedJobWakesAnIdleSession(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "go") // the job ends when the test creates this, after the first turn
 	f := fakellm.New(t,
-		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'sleep 1; echo built'"}},
+		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'while [ ! -e " + gate + " ]; do sleep 0.1; done; echo built'"}},
 		fakellm.Step{Text: "watching"},
 		fakellm.Step{Text: "it keeps running"}, // the answer to the harness reminder about a running job
 		fakellm.Step{Text: "the job is done"})
 	conn, a, _ := confirmSetup(t, f, nil, choose(optReject))
 	id := newSession(t, conn, t.TempDir(), nil).SessionId
 	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("start it")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 4; time.Sleep(50 * time.Millisecond) {
@@ -48,8 +54,9 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 // The driver does not know a job started a turn, so a message the user types
 // meanwhile steers it rather than failing with "already working".
 func TestPromptDuringAWokenTurnSteers(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "go") // the job ends when the test creates this, after the first turn
 	f := fakellm.New(t,
-		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'sleep 1; echo built'"}},
+		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'while [ ! -e " + gate + " ]; do sleep 0.1; done; echo built'"}},
 		fakellm.Step{Text: "watching"},
 		fakellm.Step{Text: "it keeps running"},
 		fakellm.Step{Commands: []string{"sleep 4"}}, // the woken turn
@@ -57,6 +64,9 @@ func TestPromptDuringAWokenTurnSteers(t *testing.T) {
 	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
 	id := newSession(t, conn, t.TempDir(), nil).SessionId
 	prompt(t, conn, id, "start it")
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 4; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no turn started when the job ended")
