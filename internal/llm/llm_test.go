@@ -603,3 +603,63 @@ func TestNoKeyTierExplainsAuthError(t *testing.T) {
 		t.Errorf("tier with key_env: %v", err)
 	}
 }
+
+// NoCache puts no mark anywhere; CachePrefix(n) marks only message n-1 and
+// leaves the system prompt's mark, so a request that extends a cached one
+// reads the same prefix and writes nothing new.
+func TestCacheModes(t *testing.T) {
+	msgs := func(c Client) []json.RawMessage {
+		return []json.RawMessage{
+			c.UserMessage("one", nil),
+			json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"two"}]}`),
+			c.UserMessage("three", nil),
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		wrap       func(context.Context) context.Context
+		wantSystem bool
+		wantMarked []bool // per message
+	}{
+		{"default", func(c context.Context) context.Context { return c }, true, []bool{false, false, true}},
+		{"none", NoCache, false, []bool{false, false, false}},
+		{"prefix 2", func(c context.Context) context.Context { return CachePrefix(c, 2) }, true, []bool{false, true, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body struct {
+				System   []map[string]json.RawMessage `json:"system"`
+				Messages []struct {
+					Content []map[string]json.RawMessage `json:"content"`
+				} `json:"messages"`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if err := json.Unmarshal(raw, &body); err != nil {
+					t.Errorf("body: %v", err)
+				}
+				sse(w, `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`,
+					`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+					`{"type":"message_stop"}`)
+			}))
+			defer srv.Close()
+			c, _ := New(Model{API: "anthropic", BaseURL: srv.URL, Model: "m"})
+			if _, err := c.Send(tc.wrap(context.Background()), "sys", msgs(c), false, Events{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(body.System) == 1 && body.System[0]["cache_control"] != nil; got != tc.wantSystem {
+				t.Errorf("system marked = %v, want %v", got, tc.wantSystem)
+			}
+			for i, m := range body.Messages {
+				got := false
+				for _, b := range m.Content {
+					if b["cache_control"] != nil {
+						got = true
+					}
+				}
+				if got != tc.wantMarked[i] {
+					t.Errorf("message %d marked = %v, want %v", i, got, tc.wantMarked[i])
+				}
+			}
+		})
+	}
+}

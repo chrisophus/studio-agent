@@ -82,10 +82,15 @@ func (c *anthropicClient) StripThinking(messages []json.RawMessage, from int) []
 // the last message, so each request reads the previous one's prefix from the
 // cache. The mark is added to a copy: the stored conversation never carries it.
 func withCacheMark(messages []json.RawMessage, mark json.RawMessage) []json.RawMessage {
-	if len(messages) == 0 {
+	return withCacheMarkAt(messages, len(messages)-1, mark)
+}
+
+// withCacheMarkAt is withCacheMark for the message at index i.
+func withCacheMarkAt(messages []json.RawMessage, idx int, mark json.RawMessage) []json.RawMessage {
+	if idx < 0 || idx >= len(messages) {
 		return messages
 	}
-	last := messages[len(messages)-1]
+	last := messages[idx]
 	var msg map[string]json.RawMessage
 	if json.Unmarshal(last, &msg) != nil {
 		return messages
@@ -107,7 +112,7 @@ func withCacheMark(messages []json.RawMessage, mark json.RawMessage) []json.RawM
 		blocks[i]["cache_control"] = mark
 		msg["content"] = mustJSON(blocks)
 		out := append([]json.RawMessage(nil), messages...)
-		out[len(out)-1] = mustJSON(msg)
+		out[idx] = mustJSON(msg)
 		return out
 	}
 	return messages
@@ -155,14 +160,27 @@ func (c *anthropicClient) send(ctx context.Context, system string, messages []js
 	if c.m.CacheTTL == "1h" {
 		mark = json.RawMessage(`{"type":"ephemeral","ttl":"1h"}`)
 	}
+	cm, _ := ctx.Value(cacheKey{}).(cacheMode)
+	marked := messages
+	switch {
+	case cm.off:
+	case cm.prefix > 0:
+		marked = withCacheMarkAt(messages, cm.prefix-1, mark)
+	default:
+		marked = withCacheMark(messages, mark)
+	}
 	body := map[string]any{
 		"model":      c.m.Model,
 		"max_tokens": maxTokens,
 		"stream":     true,
-		"messages":   withCacheMark(messages, mark),
+		"messages":   marked,
 	}
 	if system != "" {
-		body["system"] = []any{map[string]any{"type": "text", "text": system, "cache_control": mark}}
+		block := map[string]any{"type": "text", "text": system}
+		if !cm.off {
+			block["cache_control"] = mark
+		}
+		body["system"] = []any{block}
 	}
 	if len(tools) > 0 {
 		body["tools"] = tools
