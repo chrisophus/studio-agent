@@ -29,7 +29,7 @@ archives:
     files:
       - README.md
 
-  # The terminal client has its own archive, which install.sh does not fetch.
+  # The terminal client has its own archive, which install.sh also fetches.
   - id: studio-agent-tui
     ids: [studio-agent-tui]
     formats: [tar.gz]

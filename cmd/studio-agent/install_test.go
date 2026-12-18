@@ -41,6 +41,35 @@ func fakeRelease(t *testing.T, name string) string {
 	return dir
 }
 
+// addTUI adds a studio-agent-tui archive to a fake release and lists it in
+// checksums.txt, with the checksum "sum" when given.
+func addTUI(t *testing.T, release, sum string) {
+	t.Helper()
+	const name = "studio-agent-tui_1.2.3_linux_amd64.tar.gz"
+	script := []byte("#!/bin/sh\necho 'studio-agent-tui fake'\n")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "studio-agent-tui", Mode: 0o755, Size: int64(len(script))}); err != nil {
+		t.Fatal(err)
+	}
+	tw.Write(script)
+	tw.Close()
+	gz.Close()
+	if err := os.WriteFile(filepath.Join(release, name), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sum == "" {
+		sum = fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))
+	}
+	f, err := os.OpenFile(filepath.Join(release, "checksums.txt"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s  %s\n", sum, name)
+}
+
 func runInstall(t *testing.T, release, installDir string, env ...string) (string, error) {
 	t.Helper()
 	cmd := exec.Command("sh", "../../install.sh")
@@ -78,6 +107,65 @@ func TestInstallScript(t *testing.T) {
 		info, err := os.Stat(filepath.Join(dest, "studio-agent"))
 		if err != nil || info.Mode()&0o111 == 0 {
 			t.Errorf("binary not installed and executable: %v", err)
+		}
+	})
+
+	t.Run("installs the terminal client too", func(t *testing.T) {
+		release := fakeRelease(t, archive)
+		addTUI(t, release, "")
+		dest := filepath.Join(t.TempDir(), "bin")
+		out, err := runInstall(t, release, dest)
+		if err != nil {
+			t.Fatalf("install failed: %v\n%s", err, out)
+		}
+		for _, n := range []string{"studio-agent", "studio-agent-tui"} {
+			info, err := os.Stat(filepath.Join(dest, n))
+			if err != nil || info.Mode()&0o111 == 0 {
+				t.Errorf("%s not installed and executable: %v\n%s", n, err, out)
+			}
+		}
+	})
+
+	t.Run("STUDIO_AGENT_TUI=0 skips the terminal client", func(t *testing.T) {
+		release := fakeRelease(t, archive)
+		addTUI(t, release, "")
+		dest := filepath.Join(t.TempDir(), "bin")
+		out, err := runInstall(t, release, dest, "STUDIO_AGENT_TUI=0")
+		if err != nil {
+			t.Fatalf("install failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "studio-agent-tui")); err == nil {
+			t.Error("studio-agent-tui installed despite STUDIO_AGENT_TUI=0")
+		}
+		if _, err := os.Stat(filepath.Join(dest, "studio-agent")); err != nil {
+			t.Errorf("studio-agent not installed: %v", err)
+		}
+	})
+
+	t.Run("a release without the terminal client installs the agent", func(t *testing.T) {
+		release := fakeRelease(t, archive)
+		dest := filepath.Join(t.TempDir(), "bin")
+		out, err := runInstall(t, release, dest)
+		if err != nil || !strings.Contains(out, "has no studio-agent-tui") {
+			t.Fatalf("want a note and success, got err=%v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "studio-agent")); err != nil {
+			t.Errorf("studio-agent not installed: %v", err)
+		}
+	})
+
+	t.Run("a bad terminal client checksum installs nothing", func(t *testing.T) {
+		release := fakeRelease(t, archive)
+		addTUI(t, release, strings.Repeat("0", 64))
+		dest := filepath.Join(t.TempDir(), "bin")
+		out, err := runInstall(t, release, dest)
+		if err == nil || !strings.Contains(out, "checksum mismatch for studio-agent-tui") {
+			t.Fatalf("want a checksum failure, got err=%v\n%s", err, out)
+		}
+		for _, n := range []string{"studio-agent", "studio-agent-tui"} {
+			if _, err := os.Stat(filepath.Join(dest, n)); err == nil {
+				t.Errorf("%s installed despite the mismatch", n)
+			}
 		}
 	})
 

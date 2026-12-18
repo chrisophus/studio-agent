@@ -17,7 +17,8 @@ runs the loop, and the cheaper models are commands it can call.
 Any one of these:
 
 ```sh
-# a release binary (linux or darwin, amd64 or arm64) into ~/.local/bin
+# the release binaries, studio-agent and studio-agent-tui (linux or darwin,
+# amd64 or arm64), into ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/chrisophus/studio-agent/main/install.sh | sh
 
 # with Go
@@ -26,10 +27,13 @@ go install github.com/chrisophus/studio-agent/cmd/studio-agent@latest
 # from a clone: see "Building" below
 ```
 
-`install.sh` installs the latest release, or the one in `STUDIO_AGENT_VERSION`
+`install.sh` installs both programs from the latest release, or the one in `STUDIO_AGENT_VERSION`
 (for example `v1.2.3`). It finds the latest release from the redirect of
 `github.com/<repo>/releases/latest`, not the GitHub API, so GitHub's
-per-address API rate limit does not apply. Files go into `$INSTALL_DIR` (`~/.local/bin` by default). It
+per-address API rate limit does not apply. `STUDIO_AGENT_TUI=0` installs only
+`studio-agent`; a release that has no terminal client installs
+only `studio-agent` and says so. Both archives are checked before either file is
+installed. Files go into `$INSTALL_DIR` (`~/.local/bin` by default). It
 checks the archive's SHA-256 against the release's `checksums.txt`, needs no
 `sudo`, and says so when the directory is not on your `PATH`. Check the result
 with `studio-agent version`.
@@ -1275,7 +1279,7 @@ the TUI first asks the agent which are running (`_studio-agent/jobs`, answered
 with `{"jobs": ["job 1: make test", ...]}`) and, if any are, shows them in a box:
 `y` quits and stops them, `n` or `esc` stays.
 
-It is not installed by `install.sh`. Each release has it in its own archive,
+`install.sh` installs it. Each release also has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its
 tests (`cmd/studio-agent-tui`) run the real agent in process behind the real
