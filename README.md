@@ -31,7 +31,7 @@ go install github.com/chrisophus/studio-agent/cmd/studio-agent@latest
 (for example `v1.2.3`). It finds the latest release from the redirect of
 `github.com/<repo>/releases/latest`, not the GitHub API, so GitHub's
 per-address API rate limit does not apply. `STUDIO_AGENT_TUI=0` installs only
-`studio-agent`; a release that has no terminal client (before v0.6.0) installs
+`studio-agent`; a release that has no terminal client installs
 only `studio-agent` and says so. Both archives are checked before either file is
 installed. Files go into `$INSTALL_DIR` (`~/.local/bin` by default). It
 checks the archive's SHA-256 against the release's `checksums.txt`, needs no
