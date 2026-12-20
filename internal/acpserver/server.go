@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -95,7 +96,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -453,19 +454,28 @@ func (s *server) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (a
 }
 
 // UnstableForkSession copies a session. The studio forks before each turn so
-// that it can drop the turn by carrying on from the copy.
+// that it can drop the turn by carrying on from the copy. A session that is
+// working on a prompt is forked from what it last saved (agent.ForkSaved),
+// and goes on undisturbed; the reply's _meta then says forkedWhileBusy.
 func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error) {
 	dir, err := sessionDir(p.SessionId)
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
 	s.mu.Lock()
-	busy := s.busy[p.SessionId]
+	busy, live := s.busy[p.SessionId], s.sessions[p.SessionId]
 	s.mu.Unlock()
-	if busy {
+	var fork *agent.Session
+	switch {
+	case busy && live == nil:
 		return acp.UnstableForkSessionResponse{}, invalid("session %s is working on a prompt; fork it between prompts", p.SessionId)
+	case busy:
+		if fork, err = agent.ForkSaved(s.cfg, live); errors.Is(err, agent.ErrMidCall) {
+			return acp.UnstableForkSessionResponse{}, invalid("session %s is working on a prompt and %v; fork it when the prompt ends", p.SessionId, err)
+		}
+	default:
+		fork, err = agent.Fork(s.cfg, dir)
 	}
-	fork, err := agent.Fork(s.cfg, dir)
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, invalid("could not fork session %s: %v", p.SessionId, err)
 	}
@@ -475,7 +485,11 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	s.mu.Unlock()
 	s.attach(fork)
 	go s.wakeOnJobs(id, fork)
-	return acp.UnstableForkSessionResponse{SessionId: id, Meta: meta(map[string]any{"sessionDir": fork.Dir})}, nil
+	resp := map[string]any{"sessionDir": fork.Dir}
+	if busy {
+		resp["forkedWhileBusy"] = true
+	}
+	return acp.UnstableForkSessionResponse{SessionId: id, ConfigOptions: s.configOptions(fork), Meta: meta(resp)}, nil
 }
 
 // ListSessions reads each session's meta.json only (see agent.Peek), so a
@@ -777,11 +791,12 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
 		SessionId acp.SessionId `json:"sessionId"`
+		Parent    acp.SessionId `json:"parentSessionId"`
 		Note      string        `json:"note"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -800,6 +815,8 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return sess.Context(), nil
 	case CompactMethod:
 		return s.compactSession(ctx, p.SessionId, sess, p.Note)
+	case JoinMethod:
+		return s.joinSession(ctx, p.SessionId, sess, p.Parent, p.Note)
 	}
 	if method == JobsMethod {
 		jobs := sess.RunningJobs()

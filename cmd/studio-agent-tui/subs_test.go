@@ -20,6 +20,9 @@ type fakeAgent struct {
 	prompts []acp.PromptRequest
 	cancels []acp.SessionId
 	subs    string // the answer to _studio-agent/subs
+	forks   []acp.UnstableForkSessionRequest
+	// forkMeta is the _meta of the answer to session/fork.
+	forkMeta acp.Meta
 }
 
 func (f *fakeAgent) Initialize(_ context.Context, r acp.InitializeRequest) (acp.InitializeResponse, error) {
@@ -37,6 +40,12 @@ func (f *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 }
 func (f *fakeAgent) LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
 	return acp.LoadSessionResponse{}, nil
+}
+func (f *fakeAgent) UnstableForkSession(_ context.Context, r acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forks = append(f.forks, r)
+	return acp.UnstableForkSessionResponse{SessionId: "fork1", Meta: f.forkMeta}, nil
 }
 func (f *fakeAgent) ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	return acp.ListSessionsResponse{}, nil

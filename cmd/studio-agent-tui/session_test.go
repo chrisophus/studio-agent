@@ -14,16 +14,18 @@ import (
 // cfgAgent offers (or not) the config options and the context methods.
 type cfgAgent struct {
 	fakeAgent
-	offer  bool
-	cmu    sync.Mutex
-	sets   []acp.SetSessionConfigOptionValueId
-	news   []acp.NewSessionRequest
-	calls  []string
-	params []any
-	model  string
-	effort string
-	trim   string // _meta.trim of the set response
-	closed []acp.SessionId
+	offer   bool
+	cmu     sync.Mutex
+	sets    []acp.SetSessionConfigOptionValueId
+	news    []acp.NewSessionRequest
+	calls   []string
+	params  []any
+	model   string
+	effort  string
+	trim    string // _meta.trim of the set response
+	closed  []acp.SessionId
+	join    string // the answer to _studio-agent/join
+	joinErr error
 }
 
 func (f *cfgAgent) options() []acp.SessionConfigOption {
@@ -83,6 +85,8 @@ func (f *cfgAgent) CallExtension(_ context.Context, method string, p any) (json.
 	defer f.cmu.Unlock()
 	f.calls, f.params = append(f.calls, method), append(f.params, p)
 	switch method {
+	case joinMethod:
+		return json.RawMessage(f.join), f.joinErr
 	case contextMethod:
 		return json.RawMessage(`{"used":42000,"limit":300000,"warnAt":200000,"compactAt":250000,"messages":12,"compactions":1,
 "parts":{"system":{"tokens":3000},"user":{"tokens":5000},"assistant":{"tokens":9000},"toolOutput":{"tokens":24000},"reasoning":{"tokens":1000}}}`), nil
