@@ -39,6 +39,9 @@ type Row struct {
 	// helpers' and the decision model's part of it.
 	Cost       float64 `json:"cost"`
 	HelperCost float64 `json:"helper_cost"`
+	// CostUnknown says Cost leaves out calls to a model with no price: it is
+	// then a lower bound, and the text report shows $? for it.
+	CostUnknown bool `json:"cost_unknown,omitempty"`
 	// HelperTiers is the `ask` and `sub` part of HelperCost by the tier the
 	// helper ran on.
 	HelperTiers    map[string]float64 `json:"helper_cost_by_tier,omitempty"`
@@ -139,7 +142,7 @@ func Read(dir string) (Row, error) {
 	}
 	helpers := agent.LedgerCost(dir)
 	final := m.Context
-	r := Row{ID: m.ID, Dir: dir, Tier: m.Tier, Cost: m.Cost + helpers, HelperCost: helpers, HelperTiers: agent.LedgerTiers(dir),
+	r := Row{ID: m.ID, Dir: dir, Tier: m.Tier, Cost: m.Cost + helpers, HelperCost: helpers, CostUnknown: m.CostUnknown || agent.LedgerCostUnknown(dir), HelperTiers: agent.LedgerTiers(dir),
 		CacheReadShare: m.Usage.CacheReadShare(), OutTokens: m.Usage.Out, FinalContext: &final,
 		Created: m.Created, usage: m.Usage, Labels: m.Labels, Ticket: m.Labels["ticket"], Escalated: m.Escalated}
 	if c := m.TierChoice; c != nil && c.Error == "" {
@@ -302,6 +305,7 @@ func total(rows []Row) Row {
 	}
 	for _, r := range rows {
 		t.Cost += r.Cost
+		t.CostUnknown = t.CostUnknown || r.CostUnknown
 		t.HelperCost += r.HelperCost
 		for k, v := range r.HelperTiers {
 			if t.HelperTiers == nil {
@@ -380,9 +384,9 @@ func WriteText(w io.Writer, rep Report) error {
 		if r.Escalated != "" {
 			tier += " [" + r.Escalated + "]"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t$%.2f\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t$%.2f\t%.0f%%\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			id, tier, intCell(r.Prompts), intCell(r.ModelCalls), intCell(r.Commands),
-			r.Cost, r.HelperCost, 100*r.CacheReadShare, r.OutTokens,
+			costCell(r), r.HelperCost, 100*r.CacheReadShare, r.OutTokens,
 			secCell(r.ModelSeconds), secCell(r.CommandSeconds), int64Cell(r.PeakContext), int64Cell(r.FinalContext),
 			intCell(r.EditsAdopted), int64Cell(r.TokensRemoved), dollarCell(r.EditCost), dollarCell(r.EditSaved), dollarCell(r.EditNet), intCell(r.Rereads), intCell(r.ChecksFlagged), r.LastStop, r.Ticket, r.Commit)
 	}
@@ -410,6 +414,14 @@ func WriteText(w io.Writer, rep Report) error {
 	}
 	_, err := fmt.Fprintln(w, "Edit saving counts only the model calls made so far: tokens removed times later calls, at the cache-read rate.")
 	return err
+}
+
+// costCell is the session's cost, or $? when part of it could not be priced.
+func costCell(r Row) string {
+	if r.CostUnknown {
+		return "$?"
+	}
+	return fmt.Sprintf("$%.2f", r.Cost)
 }
 
 func dollarCell(v *float64) string {

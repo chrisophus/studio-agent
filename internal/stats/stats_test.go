@@ -41,3 +41,24 @@ func TestEditPayoffCountsTheResultsThatFollowed(t *testing.T) {
 		t.Errorf("row: %+v, edits %+v", r, r.Edits)
 	}
 }
+
+func TestUnpricedCostShowsAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"id":"s","cost":0}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ledger.jsonl"), []byte(`{"kind":"ask","cost":0,"cost_unknown":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteText(&out, Report{Sessions: []Row{r}, Totals: Row{CostUnknown: r.CostUnknown, Sessions: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if !r.CostUnknown || !strings.Contains(out.String(), "$?") || strings.Contains(out.String(), "$0.00") && !strings.Contains(out.String(), "$?") {
+		t.Errorf("row %+v\n%s", r, out.String())
+	}
+}

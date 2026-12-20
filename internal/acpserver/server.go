@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,6 +44,9 @@ type server struct {
 	// driver does not know of it, so a prompt it sends meanwhile steers
 	// that turn instead of being refused.
 	waking map[acp.SessionId]bool
+	// maxCost is the spend limit of the session's last prompt a person sent;
+	// a turn a job wakes is bound by it, as the prompt that started the job was.
+	maxCost map[acp.SessionId]float64
 	// prompts counts the running Prompt calls; Serve waits for them.
 	prompts sync.WaitGroup
 	// subSessions is set when the driver asked for sub-agents as sessions.
@@ -55,7 +59,7 @@ type server struct {
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, maxCost: map[acp.SessionId]float64{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -899,12 +903,17 @@ func promptUsage(u llm.Usage) *acp.Usage {
 // of all the session's calls, in the terms of promptUsage.
 func usageUpdate(u agent.SessionUsage) acp.SessionUpdate {
 	total := promptUsage(u.Total)
-	return acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{
+	up := &acp.SessionUsageUpdate{
 		Size: u.Limit,
 		Used: u.Context,
 		Cost: &acp.Cost{Amount: u.Cost, Currency: "USD"},
 		Meta: meta(map[string]any{"turns": u.Turns, "usage": total}),
-	}}
+	}
+	if u.CostUnknown {
+		up.Cost = nil
+		up.Meta = meta(map[string]any{"turns": u.Turns, "usage": total, "costUnknown": true})
+	}
+	return acp.SessionUpdate{UsageUpdate: up}
 }
 
 func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
@@ -997,7 +1006,19 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	maxCost, err := promptMaxCost(p.Meta)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	s.mu.Lock()
+	if woke {
+		maxCost = s.maxCost[p.SessionId]
+	} else {
+		s.maxCost[p.SessionId] = maxCost
+	}
+	s.mu.Unlock()
 	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
+	ev.MaxCost = maxCost
 	if info != nil {
 		// A turn continued in a sub-agent: the parent is not told, but pays.
 		info.setState("running")
@@ -1012,12 +1033,19 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	// costUSD is the session's running total; promptCostUSD is this
 	// prompt's alone, helper calls included.
 	numbers := map[string]any{"costUSD": sess.Cost(), "promptCostUSD": res.Cost,
-		"turns": sess.Meta.Turn, "contextTokens": sess.Meta.Context,
+		"costLimitReached": res.CostLimitReached,
+		"turns":            sess.Meta.Turn, "contextTokens": sess.Meta.Context,
 		// Where this prompt's time went, how much of its input the cache
 		// served, which tier ran it and which finish checks it flagged.
 		"modelSeconds": res.ModelSeconds, "commandSeconds": res.CommandSeconds,
 		"cacheReadShare": res.Usage.CacheReadShare(), "tier": sess.Meta.Tier,
 		"checksFlagged": res.ChecksFlagged, "timeLimitNoteShown": res.LimitNoteShown}
+	if res.CostUnknown || sess.CostUnknown() {
+		// Some of it could not be priced: no figure is better than a wrong one.
+		delete(numbers, "costUSD")
+		delete(numbers, "promptCostUSD")
+		numbers["costUnknown"] = true
+	}
 	if err != nil {
 		// What the prompt spent before it failed goes with the error, so
 		// the client can still count it.
@@ -1116,6 +1144,21 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 		ev.Confirm = nil
 	}
 	return ev
+}
+
+// promptMaxCost reads the spend limit a driver set for a prompt:
+// _meta.maxCostUSD, dollars above 0. No limit is 0, which leaves the config's
+// max_cost in force.
+func promptMaxCost(m map[string]json.RawMessage) (float64, error) {
+	raw, ok := m["maxCostUSD"]
+	if !ok {
+		return 0, nil
+	}
+	var usd float64
+	if json.Unmarshal(raw, &usd) != nil || usd <= 0 || math.IsInf(usd, 0) || math.IsNaN(usd) {
+		return 0, invalid("_meta.maxCostUSD must be a number of dollars above 0")
+	}
+	return usd, nil
 }
 
 // promptDeadline reads the limit a driver set for a prompt: _meta.deadline

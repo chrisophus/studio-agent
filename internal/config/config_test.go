@@ -394,3 +394,20 @@ func TestKeyEnvsHideTheTokenFromACommandWhenTheDecisionModelMayUseIt(t *testing.
 		t.Errorf("KeyEnvs = %v lists the token although nothing may use it", c.KeyEnvs())
 	}
 }
+
+func TestMaxCost(t *testing.T) {
+	if c := load(t, `{}`); c.MaxCost != 0 {
+		t.Errorf("default max_cost = %v, want off", c.MaxCost)
+	}
+	if c := load(t, `{"max_cost": 2.5}`); c.MaxCost != 2.5 {
+		t.Errorf("max_cost = %v", c.MaxCost)
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(`{"max_cost": -1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", p)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "max_cost") {
+		t.Errorf("a negative max_cost: %v", err)
+	}
+}

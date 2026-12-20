@@ -425,12 +425,13 @@ model sees is left out. `session/resume` reopens a session without a word. The
 prompt response carries this prompt's token usage, and `_meta` has `costUSD`
 (the session's running total, helpers included), `promptCostUSD` (this
 prompt's cost alone, with the helper and decision-model calls made during
-it), `turns`, `contextTokens`, and this prompt's own `modelSeconds` (waiting
+it), `turns`, `contextTokens`, `costLimitReached`, and this prompt's own `modelSeconds` (waiting
 for the loop's model), `commandSeconds` (running commands, wall time: calls
 of one reply that run at the same time count once), `cacheReadShare`
 (the share of its input tokens read from the cache), `tier` (the tier that
 ran it) and `checksFlagged` (the names of the finish checks it flagged, `[]`
-when none). A prompt that fails, say because the model
+when none). When a model with no price ran, `costUSD` and `promptCostUSD` are
+left out and `costUnknown` is `true` (see "The spend limit"). A prompt that fails, say because the model
 API keeps refusing, still reports what it spent: the JSON-RPC error (code -32603) has
 `data` with `error`, `usage` (this prompt's tokens, shaped like the
 response's), `costUSD`, `promptCostUSD`, `turns` and `contextTokens`. `run
@@ -563,7 +564,8 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 ### The status line
 
 The line the model reads after each command round is
-`[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`,
+`[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`
+(`$?` when a model has no price),
 where Y is the context limit (see "The context limit").
 
 After the model call that follows a transcript edit, one more line says what
@@ -597,6 +599,39 @@ turn had used. The agent never cuts anything: the driver still cancels. The
 prompt response's `_meta` has `timeLimitNoteShown` (`true` when the note was
 shown, `false` when it was not or no limit was set). Without a limit the line
 is as above, with no field and no note.
+
+### The spend limit
+
+`"max_cost"` in the config file (dollars; off by default) and the ACP prompt
+field `_meta.maxCostUSD` (a number above 0, which wins over the file) bound
+what one prompt may spend: the loop's own calls plus every helper charged to
+it (`ask`, `search`, `sub`, `decide`, the finish checks, compaction). Before
+each model call the agent works out its worst case, the input at the context
+size the last reply reported (at the dearer of the input and cache-write
+prices) plus the whole `max_tokens`, at the tier's prices. When the spend so
+far plus that passes the limit, the call's `max_tokens` is cut to what the
+rest pays for. When not even 4096 output tokens fit, the call is not made and
+the prompt ends with a reply from the harness: the limit was reached, how
+much was spent, and that the work is unfinished (stop `cost_limit`; ACP
+`stopReason` is `end_turn` and `_meta.costLimitReached` is `true`). A turn a
+background job wakes is bound by the same limit as the last prompt a person
+sent, with its own spend counted from zero. Helpers are counted but not cut:
+a `sub` already running is not stopped, so the limit can be passed by what a
+helper spends between two calls.
+
+With a limit set the status line ends `| $X.XX left` and, once, at 20% of the
+limit left, the results carry `[harness] about $X.XX of this prompt's $Y spend
+limit is left: …`, as the time limit does.
+
+A model with no price (none in the tier's `price`, and not in the agent's list
+of known models) is counted as unknown, never as $0: the status line, `stats`
+and `run`'s summary show `$?`; the ACP prompt response leaves out `costUSD`
+and `promptCostUSD` and has `_meta.costUnknown: true` (so does the
+`usage_update`, which then has no `cost`); `stats -json` keeps `cost` as a
+lower bound and adds `cost_unknown`. With a limit set, a session whose tier has
+no price refuses: `session/new` and `run` fail at once when `max_cost` is set,
+and a prompt with `_meta.maxCostUSD` fails before any call, naming
+`tiers.<tier>.price` as the thing to configure.
 
 ### The context limit
 
@@ -863,8 +898,9 @@ carries the notice, and rechecks every second, so news that came during a turn
 is given once it ends. A turn that fails or does not take the news is retried
 with a longer wait each time. A prompt the user sends meanwhile steers that
 turn. A woken turn can itself start jobs, so an agent that reacts to each job
-by starting another keeps running and spending without the user; there is no
-limit on that today (only the cap of eight jobs at once). Other drivers do not
+by starting another keeps running and spending without the user; only the cap
+of eight jobs at once and, when set, the spend limit (see "The spend limit")
+bound that. Other drivers do not
 wake an idle agent. Without a decision
 model only exits are notices. Each judgment is a `job_watch` line in the
 ledger.

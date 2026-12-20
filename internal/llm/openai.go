@@ -66,8 +66,8 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 	if c.m.Effort != "" {
 		body["reasoning_effort"] = c.m.Effort
 	}
-	if c.m.MaxTokens > 0 {
-		body["max_completion_tokens"] = c.m.MaxTokens
+	if n := outputLimit(ctx, c.m.MaxTokens); n > 0 {
+		body["max_completion_tokens"] = n
 	}
 	url := strings.TrimRight(c.m.BaseURL, "/")
 	if url == "" {

@@ -375,7 +375,7 @@ func (s *Session) warmNote(ctx context.Context, instruction string, turnsKept in
 		return "", 0, false
 	}
 	cost = reply.Usage.Cost(s.client.Model().PriceOf())
-	charge(s.Dir, "compact", s.client.Model().Model, reply.Usage, cost, nil, map[string]any{"warm": true})
+	charge(s.Dir, "compact", s.client.Model().Model, reply.Usage, cost, nil, pricedExtra(s.client.Model(), map[string]any{"warm": true}))
 	out := strings.TrimSpace(reply.Text)
 	if reply.Stop != llm.StopEnd || out == "" || len(reply.Calls) > 0 {
 		return "", cost, false
@@ -391,7 +391,7 @@ func (s *Session) noteFrom(ctx context.Context, c llm.Client, system, text strin
 		return "", 0, err
 	}
 	cost := reply.Usage.Cost(c.Model().PriceOf())
-	charge(s.Dir, "compact", c.Model().Model, reply.Usage, cost, nil, nil)
+	charge(s.Dir, "compact", c.Model().Model, reply.Usage, cost, nil, pricedExtra(c.Model(), nil))
 	out := strings.TrimSpace(reply.Text)
 	if reply.Stop != llm.StopEnd || out == "" {
 		return "", cost, fmt.Errorf("the note came back unusable (stop %q, %d bytes)", reply.Stop, len(out))

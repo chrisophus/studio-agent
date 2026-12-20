@@ -27,8 +27,10 @@ Three consequences for this agent:
 - **Guidance is evidence, not rules.** The status line reports cost and never
   says what to do. The one exception is a limit set by the driver: the
   line then counts down, and a single note asks the model to leave its work
-  where the next turn can continue. The agent does not enforce the limit; the
-  driver cancels. The finish checks send the model back once with what was
+  where the next turn can continue. The agent does not enforce the time limit; the
+  driver cancels. The spend limit is the one the agent enforces itself, because
+  only it knows what the next call may cost: it cuts `max_tokens` to what the
+  rest pays for and ends the prompt when 4096 tokens no longer fit. The finish checks send the model back once with what was
   flagged and its probability, and say the check can be wrong. The requester never sees the exchange: a reply marked `CHECK-WRONG:` is only logged.
 
 The numbers in the paper are the authors' own, on task sets of 63 to 600, and
@@ -121,7 +123,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | a past conversation, shown again | `session/load` replays it as `session/update` before answering; `session/resume` does not |
 | stop | `session/cancel` |
 | drop a turn | `session/fork` before the turn; carry on from the fork |
-| spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails |
+| spend | `usage` on the prompt response, `_meta.costUSD` (session) and `_meta.promptCostUSD` (this prompt); the same in the error's `data` when a prompt fails. `costUnknown: true` (and no `costUSD`) when a model has no price. `_meta.maxCostUSD` on a prompt, or `max_cost` in the config, bounds the prompt's spend (README, "The spend limit") |
 | which build runs | `studio-agent version`; `agentInfo.version` and `_meta.commit`, `modified` in `initialize`; `commit` on `run -json`'s first event and the `prompt` start event |
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |

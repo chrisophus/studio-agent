@@ -116,7 +116,7 @@ func helperAsk(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	if err != nil {
 		return HelperResult{}, err
 	}
-	charge(dir, "ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()), nil, map[string]any{"tier": tier})
+	charge(dir, "ask", client.Model().Model, reply.Usage, reply.Usage.Cost(client.Model().PriceOf()), nil, pricedExtra(client.Model(), map[string]any{"tier": tier}))
 	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
 	if reply.Stop != llm.StopEnd {
 		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
@@ -163,7 +163,7 @@ func helperSearch(ctx context.Context, cfg *config.Config, dir string, req Helpe
 	}
 	m := client.Model()
 	cost := reply.Usage.Cost(m.PriceOf()) + float64(reply.Searches)*llm.SearchFee
-	charge(dir, "search", m.Model, reply.Usage, cost, nil, map[string]any{"tier": tier, "searches": reply.Searches})
+	charge(dir, "search", m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{"tier": tier, "searches": reply.Searches}))
 	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
 	if reply.Stop != llm.StopEnd {
 		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
@@ -197,7 +197,11 @@ func (s *Session) SetSubHost(h SubHost) { s.subHost = h }
 // ChargeSub records in the ledger of the session in parentDir what a turn of a
 // sub-agent cost.
 func ChargeSub(parentDir string, sub *Session, u llm.Usage, cost float64) {
-	charge(parentDir, "sub", sub.Meta.Tier, u, cost, nil, map[string]any{"tier": sub.Meta.Tier})
+	extra := map[string]any{"tier": sub.Meta.Tier}
+	if sub.CostUnknown() {
+		extra["cost_unknown"] = true
+	}
+	charge(parentDir, "sub", sub.Meta.Tier, u, cost, nil, extra)
 }
 
 // subTaskChars is how much of the task a sub_start event keeps.
@@ -266,6 +270,9 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		ran = tier
 	}
 	extra := map[string]any{"tier": ran}
+	if s.CostUnknown() {
+		extra["cost_unknown"] = true
+	}
 	if why != "" {
 		extra["why"] = why
 	}

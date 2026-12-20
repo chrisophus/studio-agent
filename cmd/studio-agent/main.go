@@ -262,14 +262,14 @@ func cmdRun(ctx context.Context, args []string) error {
 		}
 		emit(final)
 	} else if err != nil {
-		fmt.Fprintf(os.Stderr, "\nfailed after %d turns, $%.2f, session %s\n", s.Meta.Turn, s.Cost(), s.Dir)
+		fmt.Fprintf(os.Stderr, "\nfailed after %d turns, %s, session %s\n", s.Meta.Turn, s.CostText(), s.Dir)
 	} else {
 		if *quiet {
 			fmt.Println(res.Text)
 		} else {
 			fmt.Println()
 		}
-		fmt.Fprintf(os.Stderr, "\n%s: %d turns, $%.2f, session %s\n", res.Stop, s.Meta.Turn, s.Cost(), s.Dir)
+		fmt.Fprintf(os.Stderr, "\n%s: %d turns, %s, session %s\n", res.Stop, s.Meta.Turn, s.CostText(), s.Dir)
 	}
 	if err != nil {
 		return err
