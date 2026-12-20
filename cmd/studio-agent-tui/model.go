@@ -40,6 +40,7 @@ type conn interface {
 	Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error)
 	NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error)
 	LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error)
+	UnstableForkSession(context.Context, acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error)
 	ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error)
 	Prompt(context.Context, acp.PromptRequest) (acp.PromptResponse, error)
 	Cancel(context.Context, acp.CancelNotification) error
@@ -63,6 +64,7 @@ type (
 		subs             bool   // the agent lists sub-agents
 		opts             []acp.SessionConfigOption
 		ctxOK, compactOK bool
+		forkOK, joinOK   bool
 		err              error
 	}
 	// backgroundMsg is the answer to ctrl-b: how many commands moved.
@@ -78,6 +80,8 @@ type (
 	turnDoneMsg struct {
 		resp acp.PromptResponse
 		err  error
+		// sid is the session the turn ran in; "" means the one on screen.
+		sid acp.SessionId
 	}
 	// agentGoneMsg says the agent process ended.
 	agentGoneMsg struct{}
@@ -145,6 +149,7 @@ type model struct {
 	// pick is the chosen entry of the completion list, or -1.
 	pick int
 	subState
+	forkState
 	sess sessState
 }
 
@@ -296,6 +301,8 @@ func (m *model) connect() tea.Cmd {
 		}
 		subs := agentListsSubs(ir)
 		ctxOK, compactOK := metaTrue(ir.Meta, "context") || metaTrue(ir.AgentCapabilities.Meta, "context"), metaTrue(ir.Meta, "compact") || metaTrue(ir.AgentCapabilities.Meta, "compact")
+		forkOK := ir.AgentCapabilities.SessionCapabilities.Fork != nil
+		joinOK := metaTrue(ir.Meta, "join") || metaTrue(ir.AgentCapabilities.Meta, "join")
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
 			// The session keeps the directory it started in; ask which.
@@ -308,7 +315,7 @@ func (m *model) connect() tea.Cmd {
 				}
 			}
 			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK}
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -319,11 +326,14 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK}
 	}
 }
 
 func (m *model) promptCmd(sid acp.SessionId, text string, steer bool) tea.Cmd {
+	// Decided now: by the time the turn ends another session may be on screen
+	// (/fork), and the turn still ended in this one.
+	isSub := sid != m.sid
 	return func() tea.Msg {
 		req := acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
 		if steer {
@@ -333,10 +343,10 @@ func (m *model) promptCmd(sid acp.SessionId, text string, steer bool) tea.Cmd {
 		if steer {
 			return nil // the running turn took it; that turn's end is what matters
 		}
-		if sid != m.sid {
+		if isSub {
 			return subTurnDoneMsg{sid, resp.StopReason, err}
 		}
-		return turnDoneMsg{resp, err}
+		return turnDoneMsg{resp, err, sid}
 	}
 }
 
@@ -396,6 +406,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.subsOn = msg.subs
 			m.sess.apply(msg.opts)
 			m.sess.ctxOK, m.sess.compactOK = msg.ctxOK, msg.compactOK
+			m.sess.forkOK, m.sess.joinOK = msg.forkOK, msg.joinOK
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
@@ -405,6 +416,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case updateMsg:
+		if m.parkedUpdate(msg) {
+			return m, nil
+		}
 		if sb := m.subFor(msg.sid); sb != nil {
 			sb.tr.apply(msg.u)
 			if m.viewing == sb {
@@ -444,6 +458,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.running {
 				m.turnFailed = false
 			}
+		} else if p := m.parkedByID(msg.sid); p != nil {
+			p.unprompted = msg.running
 		}
 		return m, nil
 
@@ -502,20 +518,20 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, nil
 
+	case forkMsg:
+		return m, m.forkDone(msg)
+
+	case joinMsg:
+		return m, m.joinDone(msg)
+
 	case turnDoneMsg:
+		if msg.sid != "" && msg.sid != m.sid {
+			m.parkedTurnDone(msg)
+			return m, nil
+		}
 		m.busy, m.cancelling, m.perm = false, false, nil
 		m.turnFailed = msg.err != nil
-		m.tr.settle()
-		switch {
-		case msg.err != nil:
-			m.tr.add(entry{kind: kindError, text: errText(msg.err)})
-		case msg.resp.StopReason == acp.StopReasonCancelled:
-			m.tr.add(entry{kind: kindNote, text: "stopped"})
-		case msg.resp.StopReason == acp.StopReasonMaxTokens:
-			m.tr.add(entry{kind: kindNote, text: "the reply was cut off (output or context limit)"})
-		case msg.resp.StopReason == acp.StopReasonRefusal:
-			m.tr.add(entry{kind: kindNote, text: "the model refused"})
-		}
+		m.tr.turnEnd(msg)
 		if m.viewing != nil {
 			m.mainReady = true
 		}
@@ -739,6 +755,8 @@ var builtins = []acp.AvailableCommand{
 	{Name: "context", Description: "show what the context holds"},
 	{Name: "compact", Description: "compact the context now (/compact [note])"},
 	{Name: "clear", Description: "start a new session with the same model and effort"},
+	{Name: "fork", Description: "follow a side thought in a copy of this session (/fork [message])"},
+	{Name: "join", Description: "return from a /fork, bringing a short note of it back (/join [what to bring])"},
 	{Name: "quit", Description: "leave"},
 	{Name: "exit", Description: "leave"},
 }
@@ -918,6 +936,12 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.input.Reset()
+	return m, m.send(text)
+}
+
+// send sends text to the session on screen: a prompt, or a steer while a turn
+// runs there.
+func (m *model) send(text string) tea.Cmd {
 	if sb := m.viewing; sb != nil {
 		steer := sb.state == "running"
 		label := text
@@ -932,7 +956,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.vp.GotoBottom()
 		m.refresh()
 		m.layout()
-		return m, m.promptCmd(sb.id, text, steer)
+		return m.promptCmd(sb.id, text, steer)
 	}
 	m.turnFailed = false
 	steer := m.busy
@@ -948,7 +972,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	m.busy = true
 	m.vp.GotoBottom()
 	m.refresh()
-	return m, tea.Batch(tick, m.promptCmd(m.sid, text, steer))
+	return tea.Batch(tick, m.promptCmd(m.sid, text, steer))
 }
 
 // permKey answers the agent's question: the number of an option, or the
@@ -1158,6 +1182,9 @@ func (m *model) statusLine() string {
 			parts = append(parts, "working ("+workText(time.Since(m.busySince), m.streamed)+" · esc stops · ctrl+b backgrounds commands)")
 		default:
 			parts = append(parts, "ready")
+		}
+		if len(m.parents) > 0 {
+			parts = append(parts, "side thread")
 		}
 	}
 	if l := m.sess.label(); l != "" && m.viewing == nil {

@@ -29,6 +29,8 @@ type sessState struct {
 	effortVals []choice
 	ctxOK      bool   // the agent declares _studio-agent/context
 	compactOK  bool   // ... and _studio-agent/compact
+	forkOK     bool   // the agent forks sessions (session/fork)
+	joinOK     bool   // ... and declares _studio-agent/join
 	working    string // "compacting", "trimming context", or ""
 	pickKind   string // "model" or "effort" while a list is open
 	pickIdx    int
@@ -232,14 +234,14 @@ func (m *model) setDone(msg setDoneMsg) {
 func isSessionCommand(text string) bool {
 	name, _, _ := strings.Cut(text, " ")
 	switch name {
-	case "/model", "/effort", "/context", "/compact", "/clear":
+	case "/model", "/effort", "/context", "/compact", "/clear", "/fork", "/join":
 		return true
 	}
 	return false
 }
 
-// sessionCommand runs /model, /effort, /context, /compact and /clear. It
-// reports false for any other text.
+// sessionCommand runs /model, /effort, /context, /compact, /clear, /fork and
+// /join. It reports false for any other text.
 func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 	name, rest, _ := strings.Cut(text, " ")
 	rest = strings.TrimSpace(rest)
@@ -318,7 +320,15 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			}
 			return compactMsg{r, err}
 		}
+	case "/fork":
+		return true, m.forkCommand(rest)
+	case "/join":
+		return true, m.joinCommand(rest)
 	case "/clear":
+		if len(m.parents) > 0 {
+			m.note("this is a side thread; /join returns to the session it came from first")
+			return true, nil
+		}
 		if m.busy {
 			m.note("the session is working; clear when the turn ends")
 			return true, nil

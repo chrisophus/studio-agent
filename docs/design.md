@@ -255,6 +255,37 @@ So both are in the prompt, not in a decision model call: one paragraph on how
 to approach a bug, a proposed fix, outside facts and long work, and a pointer
 to `studio-agent about`.
 
+## Side threads: fork, then join
+
+A person who has a thought in the middle of a conversation should be able to
+follow it without the conversation paying for it in context or in direction.
+`/fork` in the terminal client copies the session and shows the copy; `/join`
+returns with a short note. Three choices:
+
+- **A working session is forked from its last save, not refused and not
+  stopped.** The thought often comes while the agent works. The loop only
+  saves a conversation another prompt can continue from (never a call without
+  its result), and `Session.save` keeps what it wrote in memory under its own
+  lock, so `ForkSaved` reads a consistent conversation and meta without
+  touching the running loop or the transcript file, which a command may be
+  editing. The check for a call without a result stays as a guard.
+- **The way back is a note, not a merge.** The parent gets one user message,
+  marked `[from a side thread, session <id>]`, written by one model call on
+  the fork. Appending it to an idle parent starts no turn and breaks no cache
+  prefix; a working parent takes it as any steer. The fork is kept, so nothing
+  the note left out is lost.
+- **The fork knows where it started.** `forked_from`, `forked_at` and
+  `forked_mark` in `meta.json`. A count alone would go stale when a compaction
+  or an edit moves the messages, so the last message before the fork is
+  identified by a hash and looked for again.
+
+The terminal client keeps the session a fork came from parked: its updates and
+the end of its turn go to its own transcript while the side thread is on
+screen. Not built: returning from a side thread without `/join` once it has
+done something, cancelling the parked session's turn from the side thread, and
+`/join` in a side thread opened with `-resume` (the client only knows the forks
+it made itself; `_studio-agent/join` works for any fork).
+
 ## Not built yet
 
 - MCP servers that need OAuth sign-in, and the `sse` transport.

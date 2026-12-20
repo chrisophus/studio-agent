@@ -53,6 +53,7 @@ type rig struct {
 	m      *model
 	cwd    string
 	result chan error
+	llm    *fakellm.Model
 }
 
 func newRig(t *testing.T, script ...fakellm.Step) *rig {
@@ -79,7 +80,7 @@ func newRigWith(t *testing.T, home string, o options, script ...fakellm.Step) *r
 
 	cl := &client{send: func(tea.Msg) {}}
 	connection := acp.NewClientSideConnection(cl, toAgentW, fromAgentR)
-	r := &rig{t: t, scr: &screen{}, cwd: o.cwd}
+	r := &rig{t: t, scr: &screen{}, cwd: o.cwd, llm: f}
 	if r.cwd == "" {
 		r.cwd = t.TempDir()
 	}
@@ -214,7 +215,7 @@ func submitText(m *model, text string) {
 
 func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32}) // the help box is 27 lines
 	m.Update(connectedMsg{sid: "s"})
 	for i := 0; i < 100; i++ {
 		m.tr.add(entry{kind: kindNote, text: "filler"})
@@ -229,7 +230,7 @@ func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 
 func TestNoSessionAndConnectingKeepInputAndSayWhy(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32}) // the help box is 27 lines
 	submitText(m, "hello")
 	if m.input.Value() != "hello" || !strings.Contains(m.vp.View(), "still connecting") {
 		t.Fatalf("connecting: input %q\n%s", m.input.Value(), m.vp.View())
@@ -405,8 +406,8 @@ func TestSlashCompletion(t *testing.T) {
 	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
 
 	key("/")
-	if n := len(m.completions()); n != 12 {
-		t.Fatalf("/ matches %d, want 12", n)
+	if n := len(m.completions()); n != 14 {
+		t.Fatalf("/ matches %d, want 14", n)
 	}
 	if v := m.View(); !strings.Contains(v, "/help") {
 		t.Errorf("list not shown:\n%s", v)
@@ -491,7 +492,7 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
-	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 41 more") {
+	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 43 more") {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
 	for i := 0; i < 18; i++ {
@@ -501,7 +502,7 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines after choosing", h)
 	}
-	if !strings.Contains(v, "/skill-08") || strings.Contains(v, "/help") || !strings.Contains(v, "› ") {
+	if !strings.Contains(v, "/skill-06") || strings.Contains(v, "/help") || !strings.Contains(v, "› ") {
 		t.Errorf("window does not follow the choice:\n%s", v)
 	}
 }

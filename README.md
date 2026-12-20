@@ -476,6 +476,49 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
 original's files, so the original can be deleted (the rewrite costs the fork one
 prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
+A fork's `meta.json` names the session it came from and where it started:
+`forked_from`, `forked_at` (how many messages it started with) and
+`forked_mark` (which identifies the last of them).
+
+**Forking a session that is working.** `session/fork` of a session that is
+working on a prompt is not refused: the fork is made from what the session
+last saved, and the session and its prompt are not touched. The loop saves
+when a prompt's message has been added, after each model reply once the
+results of all its commands are in, and when a reply ends the prompt; it does
+not save between a reply that runs commands and their results. So the fork has
+every completed step and lacks the reply being written and the commands still
+running (if the prompt has had no reply yet, the fork ends with the prompt's
+own message). It is made from the agent's own copy of what it wrote, not from
+`transcript.json`, which a running command may be editing. The response's
+`_meta` then has `"forkedWhileBusy": true`. The ledger, the event log, `out/`,
+`edits/` and `jobs/` are copied as they are at that moment, so they may hold a
+little more than the conversation (a helper's cost since the last save, the
+output so far of a running command). One case is still refused, with "its
+saved conversation ends with a command that has no result yet; fork it when
+the prompt ends": a saved conversation whose last command has no result, which
+the loop itself never writes. A session that is only being loaded, compacted
+or changed to another model is forked the same way.
+
+**Bringing a fork back.** `_studio-agent/join`, declared in `initialize`'s
+`_meta` as `"join": true`, takes params `{"sessionId", "parentSessionId",
+"note"}`: the fork, the session it was forked from (optional; one that is not
+the fork's `forked_from` is refused) and, optionally, what the user wants
+brought back. It makes one model call on the fork, without tools and with no
+cache marks, on the fork's model: the conversation since the fork point as
+text, with the last 32 kB of what came before it for understanding, asking for
+a short note of what the fork found, decided and changed. The call is charged
+to the fork's ledger as `join`. The note is then added to the parent's
+conversation as a user message that starts `[from a side thread, session
+<fork id>]`. An idle parent gets it in its transcript and no turn starts: its
+next prompt's request holds it, before the new message. A parent that is
+working on a prompt gets it as a steer. The reply is `{"parentSessionId",
+"summary", "costUSD", "delivered"}`, `delivered` being `conversation` or
+`steer`. A fork that has added nothing makes no call and answers
+`{"parentSessionId", "skipped"}`. It is refused while a prompt runs on the
+fork, for a session that is not a fork, and when the parent is gone (deleted).
+The fork is kept. If a compaction or a transcript edit removed the message the
+fork point is marked by, the whole conversation is sent and the model is told
+the point is not known.
 
 ### Sub-agents as sessions
 
@@ -1278,7 +1321,9 @@ rejects it (or press the option's number).
 | `/effort [value]` | the same for the `effort` option |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
-| `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works |
+| `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
+| `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
+| `/join [what to bring]` | only in a side thread made with `/fork`, when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread stays on disk (`-resume <id>`). Anywhere else `/join` says the session is not a side thread; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
 
 The status line shows the model (without `claude-`) and the effort (not when
 `default`) after the state: `ready · opus-5-5 high · context 42k/300k · $0.31`,

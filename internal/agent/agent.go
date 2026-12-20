@@ -143,6 +143,13 @@ type Meta struct {
 	// Parent is the id of the session that started this one as a sub-agent
 	// from inside it, "" for any other session.
 	Parent string `json:"parent,omitempty"`
+	// ForkedFrom is the id of the session this one was forked from, ForkedAt
+	// how many messages it started with, and ForkedMark identifies the last of
+	// them (see markOf), so that what the fork added can still be told apart
+	// after a compaction or an edit moved the messages.
+	ForkedFrom string `json:"forked_from,omitempty"`
+	ForkedAt   int    `json:"forked_at,omitempty"`
+	ForkedMark string `json:"forked_mark,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -158,6 +165,11 @@ type Session struct {
 	// written is transcript.json as the framework last wrote it. A file that
 	// differs was edited by the model.
 	written []byte
+	// saved is the conversation and meta.json as save last wrote them (or Load
+	// read them). ForkSaved reads it while a prompt runs, so it has a lock of
+	// its own.
+	savedMu sync.Mutex
+	saved   savedState
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
 	// EndsWithTurn says the driver ends this process, and so its background
@@ -408,6 +420,12 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	return forkOf(cfg, src)
+}
+
+// forkOf writes the fork of src, a session read from src.Dir.
+func forkOf(cfg *config.Config, src *Session) (*Session, error) {
+	dir := src.Dir
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
@@ -419,9 +437,11 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	}
 	// The fork starts with what the original has spent on helpers, so its
 	// cost stays the cost of the whole conversation, and with its event log,
-	// so its numbers add up to that cost.
+	// so its numbers add up to that cost. The original may be appending to
+	// them (ForkSaved): a line cut short is left out.
 	for _, name := range []string{"ledger.jsonl", EventsFile, watchFile} {
 		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			data = data[:bytes.LastIndexByte(data, '\n')+1]
 			if err := os.WriteFile(filepath.Join(s.Dir, name), data, 0o600); err != nil {
 				return nil, err
 			}
@@ -440,6 +460,7 @@ func Fork(cfg *config.Config, dir string) (*Session, error) {
 	for i, m := range src.messages {
 		s.messages[i] = rewritePaths(m, from, to)
 	}
+	s.Meta.ForkedFrom, s.Meta.ForkedAt, s.Meta.ForkedMark = src.Meta.ID, len(s.messages), markOf(s.messages)
 	return s, s.save()
 }
 
@@ -519,12 +540,20 @@ func copyTree(src, dst string) error {
 
 // Load reopens a session from its directory.
 func Load(cfg *config.Config, dir string) (*Session, error) {
-	s := &Session{Dir: dir, cfg: cfg}
-	s.SetMCPServers(nil)
 	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		return nil, err
 	}
+	return open(cfg, dir, data, func() ([]byte, error) {
+		return os.ReadFile(filepath.Join(dir, "transcript.json"))
+	})
+}
+
+// open is Load with meta.json already read and the transcript from transcript.
+func open(cfg *config.Config, dir string, data []byte, transcript func() ([]byte, error)) (*Session, error) {
+	s := &Session{Dir: dir, cfg: cfg}
+	s.SetMCPServers(nil)
+	var err error
 	if err := json.Unmarshal(data, &s.Meta); err != nil {
 		return nil, fmt.Errorf("meta.json: %w", err)
 	}
@@ -536,7 +565,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 			return nil, err
 		}
 	}
-	raw, err := os.ReadFile(s.transcriptPath())
+	raw, err := transcript()
 	if err != nil {
 		return nil, err
 	}
@@ -546,6 +575,7 @@ func Load(cfg *config.Config, dir string) (*Session, error) {
 		return nil, fmt.Errorf("transcript.json: %w", err)
 	}
 	s.written = raw
+	s.saved = savedState{transcript: raw, meta: data}
 	// A sub-agent has no one to ask, in later turns as in its first.
 	s.refuseUnasked = s.Meta.Parent != ""
 	s.publishContext()
@@ -682,14 +712,17 @@ func (s *Session) save() error {
 		buf.Write(m)
 	}
 	buf.WriteString("\n]\n")
-	if err := writeFile(s.transcriptPath(), buf.Bytes()); err != nil {
-		return err
-	}
-	s.written = buf.Bytes()
 	meta, err := json.MarshalIndent(s.Meta, "", "  ")
 	if err != nil {
 		return err
 	}
+	if err := writeFile(s.transcriptPath(), buf.Bytes()); err != nil {
+		return err
+	}
+	s.written = buf.Bytes()
+	s.savedMu.Lock()
+	s.saved = savedState{transcript: buf.Bytes(), meta: meta}
+	s.savedMu.Unlock()
 	return writeFile(filepath.Join(s.Dir, "meta.json"), meta)
 }
 
