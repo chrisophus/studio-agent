@@ -97,6 +97,38 @@ func TestRunJSONReportsSpendOnFailure(t *testing.T) {
 	}
 }
 
+// A usage limit shows in run -json's error event as a class and a sentence.
+func TestRunJSONNamesAUsageLimit(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}`})
+	retries := llm.Retries
+	t.Cleanup(func() { llm.Retries = retries })
+	llm.Retries = 3
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"tiers": {"strong": {"api": "anthropic", "base_url": "` + f.URL() + `", "key_env": "TEST_KEY", "model": "claude-opus-5-5"}}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	out := captureStdout(t, func() {
+		if err := cmdRun(context.Background(), []string{"-C", t.TempDir(), "-json", "go"}); err == nil {
+			t.Error("run did not fail")
+		}
+	})
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var final struct {
+		Error string
+		Class string `json:"error_class"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil {
+		t.Fatal(err)
+	}
+	if final.Class != "usage_limit" || !strings.HasPrefix(final.Error, "The strong tier (claude-opus-5-5) has reached its usage limit") || f.Requests() != 1 {
+		t.Errorf("final event: %s after %d requests", lines[len(lines)-1], f.Requests())
+	}
+}
+
 // captureStdout returns what fn prints on stdout.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()

@@ -288,6 +288,38 @@ func TestFailedPromptReportsSpend(t *testing.T) {
 	}
 }
 
+// A spent usage limit is not retried, and the error names it and carries its
+// class in data.
+func TestUsageLimitIsNamedInTheError(t *testing.T) {
+	retries, base := llm.Retries, llm.RetryBase
+	t.Cleanup(func() { llm.Retries, llm.RetryBase = retries, base })
+	llm.Retries, llm.RetryBase = 3, time.Millisecond
+	f := fakellm.New(t, fakellm.Step{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}`})
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+	var re *acp.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("err = %v", err)
+	}
+	var data struct {
+		Class string `json:"errorClass"`
+	}
+	if err := json.Unmarshal(re.Data, &data); err != nil || data.Class != "usage_limit" {
+		t.Errorf("data = %s", re.Data)
+	}
+	if !strings.Contains(re.Message, "has reached its usage limit") || !strings.Contains(re.Message, "access returns on 2027-01-01 at 00:00 UTC.") {
+		t.Errorf("message = %q", re.Message)
+	}
+	if f.Requests() != 1 {
+		t.Errorf("%d requests, want 1", f.Requests())
+	}
+}
+
 // costUSD is the session's total and promptCostUSD the prompt's own, with
 // what helpers spent during it.
 func TestPromptCost(t *testing.T) {

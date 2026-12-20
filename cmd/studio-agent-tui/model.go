@@ -19,8 +19,17 @@ import (
 
 // errText is what to show for an error from a request to the agent: only the
 // message of a JSON-RPC error (not its code or data), anything else as is.
+// A spent usage limit shows only its opening sentence, which names the cause;
+// the raw API answer follows it in the message.
 func errText(err error) string {
 	if re, ok := err.(*acp.RequestError); ok && re.Message != "" {
+		var d struct {
+			Class string `json:"errorClass"`
+		}
+		if json.Unmarshal(re.Data, &d) == nil && d.Class == "usage_limit" {
+			first, _, _ := strings.Cut(re.Message, "\n")
+			return first
+		}
 		return re.Message
 	}
 	return err.Error()

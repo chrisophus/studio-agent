@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 // Question is one yes/no question. Name comes back with the answer.
@@ -86,6 +87,10 @@ func Ask(ctx context.Context, d config.Decision, text string, qs []Question) (ma
 			return parse(api, data)
 		}
 		last = fmt.Errorf("%s answered %s: %.300s", url, resp.Status, data)
+		if apiErr := llm.NewAPIError(resp.StatusCode, string(data), "The decision model ("+d.Model+")"); apiErr.Class() == llm.ClassUsageLimit {
+			// Not worth another try.
+			return nil, 0, apiErr
+		}
 		if resp.StatusCode != 429 && resp.StatusCode < 500 {
 			break
 		}
