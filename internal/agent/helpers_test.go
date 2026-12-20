@@ -138,3 +138,18 @@ func TestForkOfASubAgentRefusesUnasked(t *testing.T) {
 		t.Error("a fork of a sub-agent would ask the driver about a flagged command")
 	}
 }
+
+// A helper that hits a spent usage limit reports the sentence naming it, and
+// does not retry.
+func TestHelperReportsAUsageLimit(t *testing.T) {
+	llm.Retries = 3
+	t.Cleanup(func() { llm.Retries = 0 })
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t, fakellm.Step{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}`})
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-haiku-5-5", Tier: "cheap"}
+	res := RunHelper(context.Background(), searchConfig(m, m, m), t.TempDir(), HelperRequest{Kind: "ask", Text: "q"})
+	if !strings.HasPrefix(res.Error, "The cheap tier (claude-haiku-5-5) has reached its usage limit") ||
+		!strings.Contains(res.Error, "access returns on 2027-01-01 at 00:00 UTC.") || f.Requests() != 1 {
+		t.Errorf("error = %q after %d requests", res.Error, f.Requests())
+	}
+}

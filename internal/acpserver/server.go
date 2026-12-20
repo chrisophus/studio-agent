@@ -44,9 +44,9 @@ type server struct {
 	// driver does not know of it, so a prompt it sends meanwhile steers
 	// that turn instead of being refused.
 	waking map[acp.SessionId]bool
-	// maxCost is the spend limit of the session's last prompt a person sent;
-	// a turn a job wakes is bound by it, as the prompt that started the job was.
-	maxCost map[acp.SessionId]float64
+	// budgets is the spend limit of the session's last prompt a person sent;
+	// a turn a job wakes continues that prompt's budget.
+	budgets map[acp.SessionId]promptBudget
 	// prompts counts the running Prompt calls; Serve waits for them.
 	prompts sync.WaitGroup
 	// subSessions is set when the driver asked for sub-agents as sessions.
@@ -59,7 +59,7 @@ type server struct {
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, maxCost: map[acp.SessionId]float64{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -1011,20 +1011,29 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		return acp.PromptResponse{}, err
 	}
 	s.mu.Lock()
-	if woke {
-		maxCost = s.maxCost[p.SessionId]
-	} else {
-		s.maxCost[p.SessionId] = maxCost
-	}
+	memo, haveMemo := s.budgets[p.SessionId]
 	s.mu.Unlock()
 	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
 	ev.MaxCost = maxCost
+	if woke && haveMemo {
+		// The woken turn has what the prompt that started the job left.
+		ev.MaxCost, ev.CostBase = memo.limit, &memo.base
+	}
 	if info != nil {
 		// A turn continued in a sub-agent: the parent is not told, but pays.
 		info.setState("running")
 		ev.Usage = info.watch(ev.Usage)
 	}
 	res, err := sess.Prompt(ctx, text, images, ev)
+	s.mu.Lock()
+	switch {
+	case !woke:
+		s.budgets[p.SessionId] = promptBudget{limit: maxCost, base: res.BudgetBase, capped: res.CostLimitReached}
+	case haveMemo:
+		memo.capped = res.CostLimitReached
+		s.budgets[p.SessionId] = memo
+	}
+	s.mu.Unlock()
 	if info != nil {
 		agent.ChargeSub(info.parentDir, sess, res.Usage, res.Cost)
 		info.finish(res.Stop, err)
@@ -1050,6 +1059,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		// What the prompt spent before it failed goes with the error, so
 		// the client can still count it.
 		numbers["error"], numbers["usage"] = err.Error(), usage
+		if class := llm.ClassOf(err); class != "" {
+			numbers["errorClass"] = class
+		}
 		return acp.PromptResponse{}, acp.NewRequestError(-32603, err.Error(), numbers)
 	}
 	numbers["detail"] = res.Detail
@@ -1144,6 +1156,22 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 		ev.Confirm = nil
 	}
 	return ev
+}
+
+// promptBudget is the spend limit a person's prompt ran under: its dollars
+// (0 for the config's), the session's spend when it began, and whether it ended
+// at the limit, after which no job wakes the session until the next prompt.
+type promptBudget struct {
+	limit, base float64
+	capped      bool
+}
+
+// wakeAllowed says whether a job's news may start a turn: not when the last
+// prompt ended at its spend limit, since the turn would only say so again.
+func (s *server) wakeAllowed(id acp.SessionId) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.budgets[id].capped
 }
 
 // promptMaxCost reads the spend limit a driver set for a prompt:

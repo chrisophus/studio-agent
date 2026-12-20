@@ -416,6 +416,19 @@ that fails early shows nothing. When a try fails after its output was released,
 `run -json` prints an event of type `retry` with `discarded_chars`, and the ACP
 server sends a thought chunk saying the reply so far was discarded and is being
 sent again.
+
+Errors and retries: the client sorts a provider's answer, on both wire formats.
+A *usage limit* (Anthropic's 400 "You have reached your specified API usage
+limits", a 429 saying the quota or billing limit is reached, OpenAI's
+`insufficient_quota`) is never retried. The error starts with a plain sentence
+naming the cause, the tier, the model and, when the provider says, the date
+access returns; the provider's raw answer follows on the next line. The TUI
+shows the sentence, `run -json`'s result event has `error_class`, and the ACP
+error's data has `errorClass` (next to the spend). `ask`, `search`, `sub` and
+the decision model report the same sentence to their caller. A *rate limit*
+(any other 429) is retried up to 6 times, waiting at least `retry-after`; an
+*overloaded* provider (529, 503) and other 5xx, 408 and 409 are retried the same
+way. The classes are `usage_limit`, `rate_limit` and `overloaded`.
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the
@@ -614,10 +627,12 @@ rest pays for. When not even 4096 output tokens fit, the call is not made and
 the prompt ends with a reply from the harness: the limit was reached, how
 much was spent, and that the work is unfinished (stop `cost_limit`; ACP
 `stopReason` is `end_turn` and `_meta.costLimitReached` is `true`). A turn a
-background job wakes is bound by the same limit as the last prompt a person
-sent, with its own spend counted from zero. Helpers are counted but not cut:
-a `sub` already running is not stopped, so the limit can be passed by what a
-helper spends between two calls.
+background job wakes continues the budget of the last prompt a person sent: it
+has what that prompt left, not a new allowance, and when that prompt ended at
+the limit no job wakes the session until the next prompt. A `sub` is started
+with what is left of the prompt's limit when it starts, so its own prompt ends
+there; other helpers are counted but not cut, so the limit can be passed by what
+they spend between two calls.
 
 With a limit set the status line ends `| $X.XX left` and, once, at 20% of the
 limit left, the results carry `[harness] about $X.XX of this prompt's $Y spend

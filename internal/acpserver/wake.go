@@ -50,7 +50,7 @@ func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
 			if !open {
 				return
 			}
-			if !busy {
+			if !busy && s.wakeAllowed(id) {
 				// The notice rides in with the prompt (see Session.Prompt).
 				_, err := s.Prompt(context.WithValue(s.ctx, wakeKey{}, sess), acp.PromptRequest{SessionId: id,
 					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}})

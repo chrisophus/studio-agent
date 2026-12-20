@@ -185,3 +185,35 @@ func TestHelperOnUnpricedModelMakesCostUnknown(t *testing.T) {
 		t.Error("an unpriced helper call should make the cost unknown")
 	}
 }
+
+// A sub-agent started by a prompt with a limit gets what the prompt has left,
+// and its own prompt ends there.
+func TestSubAgentIsBoundByWhatTheParentHasLeft(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo a"}, Usage: &fakellm.Usage{In: 10, Out: 8000}}, // sonnet: $0.08
+		fakellm.Step{Text: "never asked"})
+	s, err := budgetSession(t, f, "claude-opus-5-5", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := s.cfg.Tiers["strong"]
+	m.MaxTokens = 8000
+	s.cfg.Tiers["medium"] = m
+	m.Model = "claude-sonnet-5-5"
+	s.cfg.Tiers["medium"] = m
+	// The parent's prompt has a $0.30 limit and has spent $0.20.
+	charge(s.Dir, "ask", "x", llm.Usage{}, 0.20, nil, nil)
+	s.bud = budget{limit: 0.30}
+	res, err := helperSub(context.Background(), s.cfg, s.Dir, HelperRequest{Kind: "sub", Text: "work", Cwd: t.TempDir()}, s)
+	if err == nil || !strings.Contains(err.Error(), StopCostLimit) {
+		t.Fatalf("sub result %+v, err %v; want it to end at the limit", res, err)
+	}
+	if f.Requests() != 1 {
+		t.Errorf("the sub made %d calls, want 1: $0.10 left cannot pay for a second", f.Requests())
+	}
+	// Nothing left: the sub is not started with an allowance of its own.
+	charge(s.Dir, "ask", "x", llm.Usage{}, 0.30, nil, nil)
+	if got := s.subLimit(); got <= 0 || got > 1e-6 {
+		t.Errorf("subLimit with nothing left = %v, want a token amount above 0", got)
+	}
+}

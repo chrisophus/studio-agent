@@ -247,6 +247,8 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		if parent.subHost != nil {
 			ctx, ev, done = parent.subHost.SubStart(ctx, parent, s, req.Text, tier)
 		}
+		// The sub's spend is the parent's, so it gets what the parent has left.
+		ev.MaxCost = parent.subLimit()
 	}
 	res, err := s.Prompt(ctx, req.Text, nil, ev)
 	if parent != nil {

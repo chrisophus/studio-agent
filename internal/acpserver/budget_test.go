@@ -73,18 +73,21 @@ func TestUnpricedModelReportsCostUnknown(t *testing.T) {
 	}
 }
 
-// A turn a job wakes is bound by the limit of the prompt that started the job.
+// A turn a job wakes continues the budget of the prompt that started the job:
+// it has what that prompt left, not a new allowance.
 func TestWokenTurnIsBoundByThePromptsLimit(t *testing.T) {
 	realBinary(t)
 	gate := filepath.Join(t.TempDir(), "go")
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"studio-agent job start -- sh -c 'while [ ! -e " + gate + " ]; do sleep 0.1; done; echo built'"}},
+		// A helper spends most of the limit.
+		fakellm.Step{Commands: []string{`echo '{"kind":"ask","cost":0.105}' >> "$STUDIO_AGENT_SESSION/ledger.jsonl"`}},
 		fakellm.Step{Text: "watching"},
 		fakellm.Step{Text: "it keeps running"},
 		fakellm.Step{Text: "the job is done"})
 	conn, _, cfg := confirmSetup(t, f, nil, choose(optReject))
 	m := cfg.Tiers["strong"]
-	m.MaxTokens = 20000 // worst case $0.40
+	m.MaxTokens = 5000 // worst case $0.10
 	cfg.Tiers["strong"] = m
 	id := newSession(t, conn, t.TempDir(), nil).SessionId
 	t.Cleanup(func() { closeAndWait(t, conn, id, false) })
@@ -95,13 +98,15 @@ func TestWokenTurnIsBoundByThePromptsLimit(t *testing.T) {
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 4; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); f.Requests() < 5; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no turn started when the job ended")
 		}
 	}
-	n, _ := strconv.Atoi(f.Field(3, "max_tokens"))
-	if n < 9000 || n >= 10000 {
-		t.Errorf("the woken turn's max_tokens = %s; the $0.20 limit allows just under 10000 (unbound would be 20000)", f.Field(3, "max_tokens"))
+	// $0.2 less the $0.106 the prompt spent pays for about 4640 tokens; a new
+	// allowance of $0.2 would leave the 5000 uncut.
+	n, _ := strconv.Atoi(f.Field(4, "max_tokens"))
+	if n < 4500 || n > 4700 {
+		t.Errorf("the woken turn's max_tokens = %s, want about 4640", f.Field(4, "max_tokens"))
 	}
 }

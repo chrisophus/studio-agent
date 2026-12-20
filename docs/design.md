@@ -270,3 +270,18 @@ reason), then passes output through. A failed try drops what is still held. If
 output was already released, `Events.Discard(chars)` is called before the
 retry; the agent forwards it as `Events.Discard`, `run -json` prints it as a
 `retry` event and the ACP server as a thought chunk.
+
+## Provider errors
+
+`APIError.Class()` (internal/llm/llm.go) sorts a non-2xx answer, for both wire
+formats, from its status and the message, type and code of its body:
+`usage_limit` (Anthropic's 400 "usage limits", a 429 naming the quota or
+billing limit, OpenAI's `insufficient_quota`), `rate_limit` (any other 429),
+`overloaded` (529, 503). `post` never retries a usage limit, whatever its
+status; the others are retried as before. A usage limit's `Error()` opens with
+a sentence naming the tier, the model and the date access returns, then the
+raw answer. A usage limit is a 400 too, so the loop's handling of a refused
+conversation (undoing an edit, stripping reasoning) skips it. The class goes
+out as `errorClass` in the ACP error's data and `error_class` in `run -json`'s
+result event. The decision model's client (internal/decide) has its own retry
+loop and uses the same classification.

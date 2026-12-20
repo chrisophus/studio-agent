@@ -143,3 +143,16 @@ func (s *Session) CostText() string {
 	}
 	return fmt.Sprintf("$%.2f", s.Cost())
 }
+
+// subLimit is the limit for a sub-agent started now: what is left of this
+// prompt's, or 0 when the prompt has none. It is never 0 for a prompt with a
+// limit, so a sub started with nothing left stops at once.
+func (s *Session) subLimit() float64 {
+	s.budMu.Lock()
+	b := s.bud
+	s.budMu.Unlock()
+	if !b.known() {
+		return 0
+	}
+	return max(b.left(s.Cost()), 1e-9)
+}

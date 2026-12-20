@@ -61,6 +61,11 @@ type Events struct {
 	// MaxCost, when above zero, is the most this prompt may spend, in
 	// dollars, helpers included. Zero means the config's max_cost.
 	MaxCost float64
+	// CostBase, when set, is what the session had spent when the prompt began
+	// that MaxCost belongs to: a turn that continues that prompt's budget (one
+	// a job wakes) passes the base Result.BudgetBase gave, so it has only what
+	// that prompt left. Unset, the budget starts at the session's spend now.
+	CostBase *float64
 }
 
 // SessionUsage is what a session has used and spent, at the end of a model
@@ -169,7 +174,8 @@ type Session struct {
 	// clk is the time limit of the prompt that is running.
 	clk clock
 	// bud is the spend limit of the prompt that is running.
-	bud budget
+	bud   budget
+	budMu sync.Mutex
 	// steers are messages sent while a prompt runs; the loop takes them as
 	// user input before its next model call.
 	steerMu sync.Mutex
@@ -253,6 +259,9 @@ type Result struct {
 	ChecksFlagged []string
 	// CostUnknown says Cost leaves out calls to a model with no price.
 	CostUnknown bool
+	// BudgetBase is the session's spend at the start of the budget this prompt
+	// ran under (see Events.CostBase).
+	BudgetBase float64
 	// CostLimitReached says the prompt ended because it reached its spend limit.
 	CostLimitReached bool
 	// LimitNoteShown says the model was shown the note that little time was
@@ -1120,7 +1129,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		res.LimitNoteShown = s.clk.noted
 		res.CostUnknown = s.CostUnknown()
 		s.clk = clock{}
+		s.budMu.Lock()
+		res.BudgetBase = s.bud.base
 		s.bud = budget{}
+		s.budMu.Unlock()
 		end := map[string]any{"phase": "end", "stop": res.Stop, "seconds": time.Since(started).Seconds(),
 			"usage": res.Usage, "cost": res.Cost}
 		if err != nil {
@@ -1133,10 +1145,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.event("prompt", end)
 	}()
 	s.clk = clock{start: started, deadline: ev.Deadline}
+	s.budMu.Lock()
 	s.bud = budget{limit: ev.MaxCost, base: costBefore}
+	if ev.CostBase != nil {
+		s.bud.base = *ev.CostBase
+	}
 	if s.bud.limit <= 0 {
 		s.bud.limit = s.cfg.MaxCost
 	}
+	s.budMu.Unlock()
 	if t := strings.TrimSpace(text); s.Meta.Title == "" && t != "" {
 		// Kept in meta.json, so a list needs no transcript and the title
 		// outlives a compaction.
@@ -1281,7 +1298,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					s.editNote = strings.TrimSuffix(s.editNote, ".\n") + ". The conversation before the edit is in $" + SessionEnv + "/" + s.editCopy + ", and each command's full output stays in $" + SessionEnv + "/out.\n"
 				}
 				s.watchEdit(editCommands)
-			case errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil:
+			case errors.As(err, &apiErr) && apiErr.Status == 400 && apiErr.Class() != llm.ClassUsageLimit && ctx.Err() == nil:
 				s.editEvent("refused", edit, nil)
 			default:
 				// A network error, a server error or a cancel says nothing
@@ -1295,7 +1312,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				return Result{Stop: "cancelled"}, nil
 			}
 			var apiErr *llm.APIError
-			if errors.As(err, &apiErr) && apiErr.Status == 400 {
+			// A spent usage limit is also a 400, but says nothing of the
+			// conversation.
+			if errors.As(err, &apiErr) && apiErr.Status == 400 && apiErr.Class() != llm.ClassUsageLimit {
 				switch {
 				case fallback != nil:
 					s.messages = append(fallback, s.client.UserMessage(
