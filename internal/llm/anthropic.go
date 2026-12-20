@@ -152,9 +152,9 @@ func (c *anthropicClient) Search(ctx context.Context, system, query string, maxU
 }
 
 func (c *anthropicClient) send(ctx context.Context, system string, messages []json.RawMessage, tools []any, ev Events) (*Reply, error) {
-	maxTokens := c.m.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = 64000
+	maxTokens := c.m.OutputLimit()
+	if n := outputLimit(ctx, maxTokens); n < maxTokens {
+		maxTokens = n
 	}
 	mark := json.RawMessage(`{"type":"ephemeral"}`)
 	if c.m.CacheTTL == "1h" {

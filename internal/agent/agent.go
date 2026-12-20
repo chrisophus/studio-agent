@@ -58,6 +58,14 @@ type Events struct {
 	// Deadline, when not zero, is when the driver may cut this prompt. The
 	// agent does not cut it itself; the model is told how much time is left.
 	Deadline time.Time
+	// MaxCost, when above zero, is the most this prompt may spend, in
+	// dollars, helpers included. Zero means the config's max_cost.
+	MaxCost float64
+	// CostBase, when set, is what the session had spent when the prompt began
+	// that MaxCost belongs to: a turn that continues that prompt's budget (one
+	// a job wakes) passes the base Result.BudgetBase gave, so it has only what
+	// that prompt left. Unset, the budget starts at the session's spend now.
+	CostBase *float64
 }
 
 // SessionUsage is what a session has used and spent, at the end of a model
@@ -73,6 +81,8 @@ type SessionUsage struct {
 	Limit int64
 	// Turns is the number of model replies.
 	Turns int
+	// CostUnknown says Cost leaves out calls to a model with no price.
+	CostUnknown bool
 }
 
 // Meta is what a session remembers besides the conversation.
@@ -88,6 +98,9 @@ type Meta struct {
 	Turn    int       `json:"turn"`
 	Usage   llm.Usage `json:"usage"`
 	Cost    float64   `json:"cost"`
+	// CostUnknown is set once a model with no price has run in the loop: Cost
+	// then leaves its calls out.
+	CostUnknown bool `json:"cost_unknown,omitempty"`
 	// Context is the conversation's size in tokens after the last reply.
 	Context int64 `json:"context"`
 	// Compactions is how many times the conversation has been compacted.
@@ -160,6 +173,9 @@ type Session struct {
 	idleKeep int
 	// clk is the time limit of the prompt that is running.
 	clk clock
+	// bud is the spend limit of the prompt that is running.
+	bud   budget
+	budMu sync.Mutex
 	// steers are messages sent while a prompt runs; the loop takes them as
 	// user input before its next model call.
 	steerMu sync.Mutex
@@ -241,6 +257,13 @@ type Result struct {
 	CommandSeconds float64
 	// ChecksFlagged names the finish checks this prompt flagged.
 	ChecksFlagged []string
+	// CostUnknown says Cost leaves out calls to a model with no price.
+	CostUnknown bool
+	// BudgetBase is the session's spend at the start of the budget this prompt
+	// ran under (see Events.CostBase).
+	BudgetBase float64
+	// CostLimitReached says the prompt ended because it reached its spend limit.
+	CostLimitReached bool
 	// LimitNoteShown says the model was shown the note that little time was
 	// left. It is false when no limit was known.
 	LimitNoteShown bool
@@ -355,6 +378,11 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 		s.Meta.Setup = &setup
 		if err := s.setTier(o.Tier, setup); err != nil {
 			return nil, err
+		}
+		if cfg.MaxCost > 0 {
+			if err := s.checkPriced(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
@@ -793,11 +821,14 @@ func (s *Session) Usage() SessionUsage {
 	if s.client != nil {
 		limit = s.contextLimit()
 	}
-	return SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(limit), Turns: s.Meta.Turn}
+	return SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(limit), Turns: s.Meta.Turn, CostUnknown: s.CostUnknown()}
 }
 
 // Cost is everything the session has spent, helpers included.
 func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
+
+// StopCostLimit is the stop of a prompt that ended at its spend limit.
+const StopCostLimit = "cost_limit"
 
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
@@ -805,9 +836,9 @@ const footerMark = "[harness] turn "
 func (s *Session) footer() string {
 	u := s.Meta.Usage
 	l := s.lastUsage
-	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | last call cached %d, written %d | total in %d (cached %d) out %d | $%.2f | %.1f min elapsed%s",
+	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | last call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
 		s.Meta.Turn, s.Meta.Context, s.contextLimit(), l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
-		s.Cost(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()))
+		s.CostText(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()), s.bud.field(s.Cost()))
 }
 
 // executable finds the agent's own binary. Tests replace it with a stand-in.
@@ -1096,7 +1127,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		res.ModelSeconds, res.CommandSeconds = modelTime.Seconds(), commandTime.Seconds()
 		res.ChecksFlagged = flagged
 		res.LimitNoteShown = s.clk.noted
+		res.CostUnknown = s.CostUnknown()
 		s.clk = clock{}
+		s.budMu.Lock()
+		res.BudgetBase = s.bud.base
+		s.bud = budget{}
+		s.budMu.Unlock()
 		end := map[string]any{"phase": "end", "stop": res.Stop, "seconds": time.Since(started).Seconds(),
 			"usage": res.Usage, "cost": res.Cost}
 		if err != nil {
@@ -1109,6 +1145,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.event("prompt", end)
 	}()
 	s.clk = clock{start: started, deadline: ev.Deadline}
+	s.budMu.Lock()
+	s.bud = budget{limit: ev.MaxCost, base: costBefore}
+	if ev.CostBase != nil {
+		s.bud.base = *ev.CostBase
+	}
+	if s.bud.limit <= 0 {
+		s.bud.limit = s.cfg.MaxCost
+	}
+	s.budMu.Unlock()
 	if t := strings.TrimSpace(text); s.Meta.Title == "" && t != "" {
 		// Kept in meta.json, so a list needs no transcript and the title
 		// outlives a compaction.
@@ -1122,6 +1167,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			if ctx.Err() != nil {
 				return Result{Stop: "cancelled"}, nil
 			}
+			return Result{}, err
+		}
+	}
+	if s.bud.known() {
+		if err := s.checkPriced(); err != nil {
 			return Result{}, err
 		}
 	}
@@ -1201,6 +1251,21 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.editEvent("unsettled", edit, nil)
 			fallback = nil
 		}
+		plan := s.bud.plan(s.client.Model(), s.Meta.Context, s.Cost())
+		if plan.stop {
+			msg := s.bud.limitReply(s.Cost(), s.CostUnknown())
+			s.event("cost_limit", map[string]any{"limit": s.bud.limit, "spent": s.Cost() - s.bud.base})
+			if ev.Text != nil {
+				ev.Text(msg)
+			}
+			s.closeSteering(false)
+			return Result{Text: msg, Stop: StopCostLimit, CostLimitReached: true}, s.save()
+		}
+		callCtx := ctx
+		if plan.cap > 0 {
+			callCtx = llm.CapMaxTokens(ctx, plan.cap)
+			s.event("max_tokens_cut", map[string]any{"max_tokens": plan.cap, "limit": s.bud.limit})
+		}
 		call := &modelCall{start: time.Now()}
 		// After a check's note the reply's text is held back: it may be only
 		// an answer to the check, which the requester must not see.
@@ -1210,7 +1275,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			emit = func(d string) { buf.WriteString(d) }
 			discard = func(int) { buf.Reset() }
 		}
-		reply, err := s.client.Send(ctx, s.Meta.System, s.messages, true, call.events(emit, ev.Thought, discard))
+		reply, err := s.client.Send(callCtx, s.Meta.System, s.messages, true, call.events(emit, ev.Thought, discard))
 		// isAnswer: the model marked this reply as only disputing the check.
 		isAnswer := answering && err == nil && len(reply.Calls) == 0 && reply.Stop == llm.StopEnd &&
 			strings.HasPrefix(strings.TrimSpace(reply.Text), CheckWrongMarker)
@@ -1275,12 +1340,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.Meta.Usage.Add(reply.Usage)
 		s.lastUsage = reply.Usage
 		s.Meta.Cost += reply.Usage.Cost(s.client.Model().PriceOf())
+		if !s.client.Model().PriceKnown() {
+			s.Meta.CostUnknown = true
+		}
 		s.Meta.Context = reply.Context()
 		s.Meta.LastCallAt = time.Now()
 		s.warmPrint = s.printOf(s.messages)
 		s.watchContext()
 		if ev.Usage != nil {
-			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn})
+			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn, CostUnknown: s.CostUnknown()})
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
@@ -1378,6 +1446,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if n := s.clk.note(time.Now()); n != "" {
 			note += n
 		}
+		note += s.bud.note(s.Cost())
 		note += s.takeWarning()
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""

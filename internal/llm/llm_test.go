@@ -663,3 +663,21 @@ func TestCacheModes(t *testing.T) {
 		})
 	}
 }
+
+func TestPriceKnownAndOutputCap(t *testing.T) {
+	if !(Model{Model: "claude-opus-5-5"}).PriceKnown() || !(Model{Model: "x", Price: &Price{}}).PriceKnown() {
+		t.Error("a listed or configured price is known")
+	}
+	if (Model{Model: "mystery-1"}).PriceKnown() {
+		t.Error("an unlisted model has no known price")
+	}
+	if got := outputLimit(CapMaxTokens(context.Background(), 500), 0); got != 500 {
+		t.Errorf("cap over no limit = %d", got)
+	}
+	if got := outputLimit(CapMaxTokens(context.Background(), 500), 300); got != 300 {
+		t.Errorf("a cap above the tier's own limit = %d, want 300", got)
+	}
+	if got := outputLimit(context.Background(), 300); got != 300 {
+		t.Errorf("no cap = %d", got)
+	}
+}

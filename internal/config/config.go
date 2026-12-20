@@ -139,6 +139,10 @@ type Config struct {
 	// framework compacts the conversation itself (default 0.85).
 	CompactWarn float64 `json:"compact_warn,omitempty"`
 	CompactAt   float64 `json:"compact_at,omitempty"`
+	// MaxCost is the most one prompt may spend, in dollars, helpers included.
+	// Zero (the default) sets no limit. The ACP prompt field _meta.maxCostUSD
+	// wins over it.
+	MaxCost float64 `json:"max_cost,omitempty"`
 }
 
 // Defaults of the context limit and its two steps.
@@ -405,6 +409,9 @@ func Load() (*Config, error) {
 		if c.Tiers[name].ContextLimit < 0 {
 			return nil, fmt.Errorf("tier %s: context_limit %d is negative", name, c.Tiers[name].ContextLimit)
 		}
+	}
+	if c.MaxCost < 0 {
+		return nil, fmt.Errorf("max_cost %g is negative", c.MaxCost)
 	}
 	if c.CompactWarn < 0 || c.CompactAt < 0 || c.CompactAt > 1 || c.WarnFraction() >= c.CompactFraction() {
 		return nil, fmt.Errorf("compact_warn (%g) must be above 0 and below compact_at (%g), which may be at most 1", c.WarnFraction(), c.CompactFraction())

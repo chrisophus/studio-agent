@@ -147,7 +147,7 @@ func (u Usage) Cost(p Price) float64 {
 }
 
 // knownPrices are list prices for models whose config gives none. A model not
-// listed here costs $0 in the footer until its config sets a price.
+// listed here has no known price until its config sets one.
 var knownPrices = []struct {
 	prefix string
 	p      Price
@@ -211,8 +211,20 @@ func write1h(w, w1h, in float64) float64 {
 }
 
 func (m Model) basePrice() Price {
+	p, _ := m.lookupPrice()
+	return p
+}
+
+// PriceKnown says whether the model has a price: one in its config or a list
+// price. Without one its calls are counted as $0, which is not what they cost.
+func (m Model) PriceKnown() bool {
+	_, ok := m.lookupPrice()
+	return ok
+}
+
+func (m Model) lookupPrice() (Price, bool) {
 	if m.Price != nil {
-		return *m.Price
+		return *m.Price, true
 	}
 	name := m.Model
 	if i := strings.LastIndex(name, "/"); i >= 0 {
@@ -221,10 +233,22 @@ func (m Model) basePrice() Price {
 	name = strings.TrimPrefix(name, "anthropic.")
 	for _, k := range knownPrices {
 		if strings.HasPrefix(name, k.prefix) {
-			return k.p
+			return k.p, true
 		}
 	}
-	return Price{}
+	return Price{}, false
+}
+
+// DefaultMaxTokens is the output limit an Anthropic request carries when the
+// tier configures none.
+const DefaultMaxTokens = 64000
+
+// OutputLimit is the most output tokens a request to the model may produce.
+func (m Model) OutputLimit() int {
+	if m.MaxTokens > 0 {
+		return m.MaxTokens
+	}
+	return DefaultMaxTokens
 }
 
 // CheckCacheTTL refuses a cache_ttl other than "5m" or "1h", and any
@@ -570,6 +594,24 @@ func parseBashInput(raw []byte) (cmd string, timeout int, bad string) {
 }
 
 type cacheKey struct{}
+
+type maxTokensKey struct{}
+
+// CapMaxTokens makes a request sent with ctx ask for at most n output tokens,
+// when that is less than the tier's own limit.
+func CapMaxTokens(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, maxTokensKey{}, n)
+}
+
+// outputLimit is the output limit of a request sent with ctx: the tier's own
+// (0 for none), lowered by CapMaxTokens.
+func outputLimit(ctx context.Context, own int) int {
+	n, ok := ctx.Value(maxTokensKey{}).(int)
+	if !ok || (own > 0 && own <= n) {
+		return own
+	}
+	return n
+}
 
 type cacheMode struct {
 	off    bool
