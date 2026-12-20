@@ -78,6 +78,9 @@ type job struct {
 	// drained is closed when the output pipe has reached EOF: later than done
 	// while a background process still holds it.
 	drained chan struct{}
+	// watched is closed when the watcher has returned, so that no judgment
+	// (which writes to the session's transcript) is under way after a stop.
+	watched chan struct{}
 	// rd is the read end of the output pipe, closed to end the copy.
 	rd   *os.File
 	kick chan struct{}
@@ -337,7 +340,7 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 		return nil, err
 	}
 	j := &job{id: id, name: name, command: command, watch: strings.TrimSpace(watch), log: logPath,
-		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), watched: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
 	argv := append(slices.Clone(s.jobPrefix()), "bash")
 	argv = append(argv, bashArgs(command, agentDir())...)
 	// Not the prompt's context: the job outlives the command that started it.
@@ -434,7 +437,7 @@ func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath s
 	js.next++
 	id := js.next
 	j := &job{id: id, command: command, log: logPath, cmd: cmd,
-		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), watched: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
 	js.jobs = append(js.jobs, j)
 	js.mu.Unlock()
 	exited := make(chan struct{})
@@ -506,6 +509,7 @@ func (w *teeWriter) Write(p []byte) (int, error) {
 
 // watchJob judges a job's output as it comes, until the job ends.
 func (s *Session) watchJob(j *job, quiet, maxWait, minGap time.Duration) {
+	defer close(j.watched)
 	if s.cfg.Decision == nil {
 		return
 	}
@@ -620,6 +624,7 @@ func (s *Session) findJob(id int) *job {
 // stopJob ends a job and everything it started, and waits for it.
 func stopJob(j *job) {
 	if !j.running() && !j.draining() {
+		<-j.watched
 		return
 	}
 	j.mu.Lock()
@@ -642,6 +647,7 @@ func stopJob(j *job) {
 		}
 	}
 	<-j.done
+	<-j.watched
 }
 
 // closeJobs ends the session's jobs.
