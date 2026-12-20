@@ -416,6 +416,19 @@ that fails early shows nothing. When a try fails after its output was released,
 `run -json` prints an event of type `retry` with `discarded_chars`, and the ACP
 server sends a thought chunk saying the reply so far was discarded and is being
 sent again.
+
+Errors and retries: the client sorts a provider's answer, on both wire formats.
+A *usage limit* (Anthropic's 400 "You have reached your specified API usage
+limits", a 429 saying the quota or billing limit is reached, OpenAI's
+`insufficient_quota`) is never retried. The error starts with a plain sentence
+naming the cause, the tier, the model and, when the provider says, the date
+access returns; the provider's raw answer follows on the next line. The TUI
+shows the sentence, `run -json`'s result event has `error_class`, and the ACP
+error's data has `errorClass` (next to the spend). `ask`, `search`, `sub` and
+the decision model report the same sentence to their caller. A *rate limit*
+(any other 429) is retried up to 6 times, waiting at least `retry-after`; an
+*overloaded* provider (529, 503) and other 5xx, 408 and 409 are retried the same
+way. The classes are `usage_limit`, `rate_limit` and `overloaded`.
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the

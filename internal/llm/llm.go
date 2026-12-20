@@ -9,8 +9,10 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -375,6 +377,106 @@ type APIError struct {
 	Body   string
 	// NoKey is set for a 401 or 403 answered to a tier that sent no key.
 	NoKey string
+	// Who names the model that answered, as the start of a sentence ("The
+	// strong tier (claude-opus-5-5)"). Empty when not known.
+	Who string
+}
+
+// Class is how a provider's answer is told apart: what it means for a retry
+// and what to tell the user.
+type Class string
+
+const (
+	// ClassUsageLimit: the key's usage limit or quota is spent. Waiting a few
+	// seconds does not help, so it is never retried.
+	ClassUsageLimit Class = "usage_limit"
+	// ClassRateLimit: too many requests for now. Retried, honouring retry-after.
+	ClassRateLimit Class = "rate_limit"
+	// ClassOverloaded: the provider is overloaded (529, 503). Retried.
+	ClassOverloaded Class = "overloaded"
+)
+
+// errorFields reads the message, type and code out of an error body in either
+// wire format; a body that is not JSON is the message.
+func errorFields(body string) (msg, typ, code string) {
+	var j struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &j) != nil || len(j.Error) == 0 {
+		return body, "", ""
+	}
+	var o struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"`
+	}
+	if json.Unmarshal(j.Error, &o) == nil {
+		c, _ := o.Code.(string)
+		return o.Message, o.Type, c
+	}
+	var s string
+	if json.Unmarshal(j.Error, &s) == nil {
+		return s, "", ""
+	}
+	return body, "", ""
+}
+
+// Class says what kind of answer this is: ClassUsageLimit, ClassRateLimit,
+// ClassOverloaded, or "" for any other.
+func (e *APIError) Class() Class {
+	msg, typ, code := errorFields(e.Body)
+	text := strings.ToLower(msg + " " + typ + " " + code)
+	switch {
+	case typ == "insufficient_quota" || code == "insufficient_quota":
+		return ClassUsageLimit
+	case (e.Status == 400 || e.Status == 429) && strings.Contains(text, "usage limit"):
+		return ClassUsageLimit
+	case e.Status == 429 && (strings.Contains(text, "quota") || strings.Contains(text, "billing")):
+		return ClassUsageLimit
+	case e.Status == 429:
+		return ClassRateLimit
+	case e.Status == 529 || e.Status == 503:
+		return ClassOverloaded
+	}
+	return ""
+}
+
+var regainRe = regexp.MustCompile(`(?i)regain access on (.+?)(?:\.(?:\s|$)|$)`)
+
+// Until is the date access returns, when the provider says.
+func (e *APIError) Until() string {
+	msg, _, _ := errorFields(e.Body)
+	if m := regainRe.FindStringSubmatch(msg); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+// ClassOf is the class of the API error in err's chain, or "".
+func ClassOf(err error) Class {
+	var e *APIError
+	if errors.As(err, &e) {
+		return e.Class()
+	}
+	return ""
+}
+
+// NewAPIError builds the error for a non-2xx answer from the model who.
+func NewAPIError(status int, body, who string) *APIError {
+	return &APIError{Status: status, Body: strings.TrimSpace(body), Who: who}
+}
+
+// usageLimitSentence names the cause of a spent usage limit.
+func (e *APIError) usageLimitSentence() string {
+	who := e.Who
+	if who == "" {
+		who = "The model API key"
+	}
+	s := who + " has reached its usage limit with the provider, so requests are refused"
+	if u := e.Until(); u != "" {
+		return s + "; access returns on " + u + "."
+	}
+	return s + "; the provider did not say when access returns."
 }
 
 // hasAuthHeader says whether the tier's own headers carry credentials, so a
@@ -409,7 +511,7 @@ func noKeyError(m Model, e *APIError) *APIError {
 	if where == "" {
 		where = "the config file"
 	}
-	return &APIError{Status: e.Status, Body: e.Body, NoKey: fmt.Sprintf(
+	return &APIError{Status: e.Status, Body: e.Body, Who: e.Who, NoKey: fmt.Sprintf(
 		"the %s tier (%s) sent no key and the API answered %d: set \"key_env\" on that tier in %s (for the Anthropic API: \"key_env\": \"ANTHROPIC_API_KEY\")\n%s",
 		m.Tier, m.Model, e.Status, where, msg)}
 }
@@ -422,7 +524,11 @@ func (e *APIError) Error() string {
 	if len(b) > 2000 {
 		b = b[:2000] + "…"
 	}
-	return fmt.Sprintf("model API returned %d: %s", e.Status, b)
+	raw := fmt.Sprintf("model API returned %d: %s", e.Status, b)
+	if e.Class() == ClassUsageLimit {
+		return e.usageLimitSentence() + "\n" + raw
+	}
+	return raw
 }
 
 // New builds the client for m.

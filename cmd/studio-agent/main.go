@@ -259,6 +259,9 @@ func cmdRun(ctx context.Context, args []string) error {
 			"prompt_cost": res.Cost, "prompt_usage": res.Usage}
 		if err != nil {
 			final["stop"], final["error"] = "error", err.Error()
+			if class := llm.ClassOf(err); class != "" {
+				final["error_class"] = class
+			}
 		}
 		emit(final)
 	} else if err != nil {

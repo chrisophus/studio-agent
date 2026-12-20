@@ -1022,6 +1022,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		// What the prompt spent before it failed goes with the error, so
 		// the client can still count it.
 		numbers["error"], numbers["usage"] = err.Error(), usage
+		if class := llm.ClassOf(err); class != "" {
+			numbers["errorClass"] = class
+		}
 		return acp.PromptResponse{}, acp.NewRequestError(-32603, err.Error(), numbers)
 	}
 	numbers["detail"] = res.Detail

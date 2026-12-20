@@ -1233,7 +1233,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					s.editNote = strings.TrimSuffix(s.editNote, ".\n") + ". The conversation before the edit is in $" + SessionEnv + "/" + s.editCopy + ", and each command's full output stays in $" + SessionEnv + "/out.\n"
 				}
 				s.watchEdit(editCommands)
-			case errors.As(err, &apiErr) && apiErr.Status == 400 && ctx.Err() == nil:
+			case errors.As(err, &apiErr) && apiErr.Status == 400 && apiErr.Class() != llm.ClassUsageLimit && ctx.Err() == nil:
 				s.editEvent("refused", edit, nil)
 			default:
 				// A network error, a server error or a cancel says nothing
@@ -1247,7 +1247,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 				return Result{Stop: "cancelled"}, nil
 			}
 			var apiErr *llm.APIError
-			if errors.As(err, &apiErr) && apiErr.Status == 400 {
+			// A spent usage limit is also a 400, but says nothing of the
+			// conversation.
+			if errors.As(err, &apiErr) && apiErr.Status == 400 && apiErr.Class() != llm.ClassUsageLimit {
 				switch {
 				case fallback != nil:
 					s.messages = append(fallback, s.client.UserMessage(

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -22,6 +21,19 @@ var Retries = 6
 // RetryBase is the first wait between tries.
 var RetryBase = 2 * time.Second
 
+// who names the model for an error sentence.
+func (m Model) who() string {
+	switch {
+	case m.Tier != "" && m.Model != "":
+		return "The " + m.Tier + " tier (" + m.Model + ")"
+	case m.Model != "":
+		return "The model " + m.Model
+	}
+	return ""
+}
+
+// retryable says whether a status is worth another try. A usage limit is not,
+// whatever its status: the caller checks the body (see APIError.Class).
 func retryable(status int) bool {
 	return status == 408 || status == 409 || status == 429 || status >= 500
 }
@@ -84,8 +96,8 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 			defer resp.Body.Close()
 			if resp.StatusCode < 200 || resp.StatusCode > 299 {
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-				apiErr := &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
-				if retryable(resp.StatusCode) {
+				apiErr := NewAPIError(resp.StatusCode, string(b), m.who())
+				if retryable(resp.StatusCode) && apiErr.Class() != ClassUsageLimit {
 					after, _ := strconv.Atoi(resp.Header.Get("retry-after"))
 					return &retryError{err: apiErr, after: time.Duration(after) * time.Second}
 				}
