@@ -105,7 +105,11 @@ func (s *Session) prepareAside(kind, ask string, minReplies int, needOK, cold bo
 		}
 		if json.Unmarshal(s.messages[i], &m) == nil && m.Role == "assistant" {
 			if replies == 0 {
-				if i != len(s.messages)-1 {
+				// A suggestion follows a reply. A recap may follow a turn that
+				// failed or was cancelled after commands ran, which leaves the
+				// conversation ending with their results: the ask is then a
+				// second user message, which the API joins to the first.
+				if i != len(s.messages)-1 && needOK {
 					return nil, "conversation does not end with a reply"
 				}
 				prefix = i

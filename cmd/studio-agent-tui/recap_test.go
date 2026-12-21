@@ -111,3 +111,33 @@ func notes(m *model) string {
 	}
 	return b.String()
 }
+
+// /recap says why there is none, shows nothing for a session no longer on
+// screen, and a kept recap waits while a sub-agent is on screen.
+func TestRecapSkipsAndSubAgentView(t *testing.T) {
+	m := newModel(nil, options{})
+	m.sid, m.rec.ok = "s", true
+	m.recapDone(recapMsg{sid: "s", skipped: "busy", force: true})
+	if !strings.Contains(notes(m), "no recap while the agent works") {
+		t.Errorf("busy: %s", notes(m))
+	}
+	m.recapDone(recapMsg{sid: "s", skipped: "too early", force: true})
+	if !strings.Contains(notes(m), "no recap: too early") {
+		t.Errorf("too early: %s", notes(m))
+	}
+	m.recapDone(recapMsg{sid: "old", text: "the old session's work", force: true})
+	if strings.Contains(notes(m), "old session") {
+		t.Error("a recap of a session no longer on screen was shown")
+	}
+	m.rec.sid, m.rec.text = "s", "Kept for later."
+	m.viewing = &sub{n: 1, id: "a1"}
+	m.recapInput()
+	if m.rec.text == "" || strings.Contains(notes(m), "Kept for later.") {
+		t.Fatal("the kept recap was lost or shown over a sub-agent")
+	}
+	m.viewing = nil
+	m.recapInput()
+	if !strings.Contains(notes(m), "recap: Kept for later.") {
+		t.Errorf("not shown back on main: %s", notes(m))
+	}
+}

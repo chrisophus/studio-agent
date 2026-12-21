@@ -178,3 +178,29 @@ func TestRecap(t *testing.T) {
 		t.Errorf("%d recap lines in the ledger, want 2", kinds)
 	}
 }
+
+// A turn that failed after its commands ran leaves the conversation ending
+// with their results: a recap is still made (the person asked for it), a
+// suggestion is not.
+func TestRecapAfterAFailedTurn(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"},
+		fakellm.Step{Commands: []string{"echo hi"}}, fakellm.Step{Status: 400},
+		fakellm.Step{Text: "Recap: Tried echo; the model call after it failed."})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "a", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "b", nil, Events{}); err == nil {
+		t.Fatal("the second prompt should fail")
+	}
+	if _, why := s.PrepareSuggest(); why == "" {
+		t.Error("a suggestion after a failed turn")
+	}
+	call, why := s.PrepareRecap(true)
+	if call == nil {
+		t.Fatalf("no forced recap after a failed turn: %s", why)
+	}
+	if text, _, err := call.Run(context.Background()); err != nil || text != "Tried echo; the model call after it failed." {
+		t.Fatalf("recap = %q, %v", text, err)
+	}
+}

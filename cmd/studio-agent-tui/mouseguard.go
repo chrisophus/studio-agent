@@ -31,8 +31,10 @@ var (
 	// A piece that begins a report, or a whole one (or several).
 	reportStart = regexp.MustCompile(`^(\[<[0-9;]*[Mm]?|(\[<[0-9]+;[0-9]+;[0-9]+[Mm])+)$`)
 	// A piece that continues a report whose start was seen.
-	reportRest = regexp.MustCompile(`^<?[0-9;]*[Mm]?$`)
-	reportEnd  = regexp.MustCompile(`[Mm]$`)
+	reportRest = regexp.MustCompile(`^(<?[0-9;]*[Mm]?|[IO])$`)
+	// A focus report (ESC [ I, ESC [ O) whose ESC was read apart from the rest.
+	focusRest = regexp.MustCompile(`^\[[IO]$`)
+	reportEnd = regexp.MustCompile(`[MmIO]$`)
 )
 
 func (g *mouseGuard) filter(_ tea.Model, msg tea.Msg) tea.Msg {
@@ -50,6 +52,9 @@ func (g *mouseGuard) filter(_ tea.Model, msg tea.Msg) tea.Msg {
 			return nil
 		case k.Type == tea.KeyRunes && k.Alt && text == "[":
 			g.last, g.frag, g.pending = now, now, true
+			return nil
+		case k.Type == tea.KeyRunes && !k.Paste && focusRest.MatchString(text):
+			g.last, g.frag, g.pending = now, now, false
 			return nil
 		case k.Type == tea.KeyRunes && !k.Paste && (reportStart.MatchString(text) || g.pending && reportRest.MatchString(text) && text != ""):
 			g.last, g.frag = now, now

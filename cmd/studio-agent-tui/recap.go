@@ -42,11 +42,13 @@ type recapState struct {
 type (
 	recapTickMsg struct{ gen int }
 	recapMsg     struct {
-		gen   int
-		sid   acp.SessionId
-		text  string
-		force bool
-		err   error
+		gen  int
+		sid  acp.SessionId
+		text string
+		// skipped is why the agent made none (busy, too early, ...).
+		skipped string
+		force   bool
+		err     error
 	}
 )
 
@@ -113,7 +115,7 @@ func (m *model) recapCmd(force bool) tea.Cmd {
 		if err == nil {
 			_ = json.Unmarshal(raw, &r)
 		}
-		return recapMsg{gen: gen, sid: sid, text: r.Text, force: force, err: err}
+		return recapMsg{gen: gen, sid: sid, text: r.Text, skipped: r.Skipped, force: force, err: err}
 	}
 }
 
@@ -122,8 +124,14 @@ func (m *model) recapCmd(force bool) tea.Cmd {
 func (m *model) recapDone(msg recapMsg) {
 	if msg.force {
 		switch {
+		case msg.sid != m.sid:
+			// asked in a session that is no longer on screen (/clear, a fork)
 		case msg.err != nil:
 			m.note("recap failed: " + errText(msg.err))
+		case msg.text == "" && msg.skipped == "busy":
+			m.note("no recap while the agent works; /recap again when the turn ends")
+		case msg.text == "" && msg.skipped != "":
+			m.note("no recap: " + msg.skipped)
 		case msg.text == "":
 			m.note("nothing to recap yet")
 		default:
@@ -145,7 +153,10 @@ func (m *model) recapDone(msg recapMsg) {
 // A recap kept for them is shown.
 func (m *model) recapInput() {
 	m.rec.lastInput = recapNow()
-	if m.rec.text != "" && m.viewing == nil && m.sid == m.rec.sid {
+	if m.rec.text == "" || m.viewing != nil {
+		return // kept until they are back on the main session
+	}
+	if m.sid == m.rec.sid {
 		m.showRecap(m.rec.text)
 	}
 	m.rec.text = ""
