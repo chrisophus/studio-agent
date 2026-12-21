@@ -69,6 +69,8 @@ type (
 		fork acp.SessionId
 		r    joinReply
 		err  error
+		// closeErr is from ending the fork's session after the join.
+		closeErr error
 	}
 )
 
@@ -161,8 +163,7 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 func (m *model) joinCommand(keep string) tea.Cmd {
 	switch {
 	case len(m.parents) == 0:
-		m.note("this session is not a side thread: /join works in a session made with /fork")
-		return nil
+		return m.joinMain(keep)
 	case !m.sess.joinOK:
 		m.note("this agent cannot join a side thread")
 		return nil
@@ -170,8 +171,14 @@ func (m *model) joinCommand(keep string) tea.Cmd {
 		m.note("the side thread is working; join when the turn ends")
 		return nil
 	}
-	fork, parent := m.sid, m.parents[len(m.parents)-1].sid
 	m.sess.working = "joining"
+	return m.joinCall(m.sid, m.parents[len(m.parents)-1].sid, keep)
+}
+
+// joinCall asks the agent for the fork's note in the parent's conversation,
+// then ends the fork's session: a joined fork is done (its files are kept, so
+// -resume can continue it).
+func (m *model) joinCall(fork, parent acp.SessionId, keep string) tea.Cmd {
 	return func() tea.Msg {
 		p := map[string]any{"sessionId": fork, "parentSessionId": parent}
 		if keep != "" {
@@ -182,7 +189,13 @@ func (m *model) joinCommand(keep string) tea.Cmd {
 		if err == nil {
 			err = json.Unmarshal(raw, &r)
 		}
-		return joinMsg{fork, r, err}
+		msg := joinMsg{fork: fork, r: r, err: err}
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, msg.closeErr = m.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: fork})
+		}
+		return msg
 	}
 }
 
@@ -195,11 +208,19 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 		m.note("could not join: " + errText(msg.err))
 		return nil
 	}
+	ended := fmt.Sprintf("it has ended (-resume %s continues it)", msg.fork)
+	if msg.closeErr != nil {
+		ended = "ending it failed: " + errText(msg.closeErr)
+	}
 	if s := m.subByID(msg.fork); s != nil && s.fork {
-		m.switchTo(nil)
-		m.note(fmt.Sprintf("back in the main session; agent %d is kept. Its note (%s) is in this conversation for your next message:\n%s", s.n, costText(msg.r.Cost), msg.r.Summary))
+		s.state, s.joinWait = "joined", false
+		if m.viewing == s {
+			m.switchTo(nil)
+		}
 		if msg.r.Skipped != "" {
-			m.note("nothing was brought back: " + msg.r.Skipped)
+			m.note(fmt.Sprintf("agent %d joined; %s. Nothing was brought back: %s", s.n, ended, msg.r.Skipped))
+		} else {
+			m.note(fmt.Sprintf("agent %d joined; %s. Its note (%s) is in this conversation for your next message:\n%s", s.n, ended, costText(msg.r.Cost), msg.r.Summary))
 		}
 		return nil
 	}
@@ -214,7 +235,7 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	m.busySince, m.streamed = p.busySince, p.streamed
 	m.subState, m.running, m.sess = p.subs, p.running, p.sess
 	m.switchTo(m.viewing)
-	kept := fmt.Sprintf("side thread %s is kept (continue it with -resume %s)", msg.fork, msg.fork)
+	kept := fmt.Sprintf("side thread %s %s", msg.fork, ended)
 	switch {
 	case msg.r.Skipped != "":
 		m.note(fmt.Sprintf("back in %s; %s. Nothing was brought back: %s", p.sid, kept, msg.r.Skipped))
@@ -333,10 +354,10 @@ func (m *model) forkAsSub(msg forkMsg) tea.Cmd {
 	return m.promptCmd(s.id, msg.prompt, false)
 }
 
-// joinSub runs /join in a fork that is on screen as a sub-agent: the agent
-// writes a note of it into the session it was forked from, and main is shown.
-func (m *model) joinSub(keep string) tea.Cmd {
-	s := m.viewing
+// joinSub runs /join for a fork that is a sub-agent: the agent writes a note
+// of it into the session it was forked from, the fork ends, and main is
+// shown. A fork that is working joins when its turn ends.
+func (m *model) joinSub(s *sub, keep string) tea.Cmd {
 	switch {
 	case !s.fork:
 		m.note("this agent was not made with /fork")
@@ -344,24 +365,41 @@ func (m *model) joinSub(keep string) tea.Cmd {
 	case !m.sess.joinOK:
 		m.note("this agent cannot join a side thread")
 		return nil
+	case s.state == "joined":
+		m.note(fmt.Sprintf("agent %d has joined already", s.n))
+		return nil
+	case m.sess.working == "joining":
+		m.note("a join is under way")
+		return nil
 	case s.state == "running":
-		m.note("the fork is working; join when its turn ends")
+		s.joinWait, s.joinKeep = true, keep
+		m.note(fmt.Sprintf("agent %d is working: it joins when its turn ends (esc in its view stops the turn)", s.n))
+		m.layout()
 		return nil
 	}
-	fork, parent := s.id, m.sid
 	m.sess.working = "joining"
-	return func() tea.Msg {
-		p := map[string]any{"sessionId": fork, "parentSessionId": parent}
-		if keep != "" {
-			p["note"] = keep
+	m.note(fmt.Sprintf("joining agent %d: writing its note…", s.n))
+	return m.joinCall(s.id, m.sid, keep)
+}
+
+// joinMain runs /join in the main session: with one fork that has not joined
+// among the sub-agents, it joins that one.
+func (m *model) joinMain(keep string) tea.Cmd {
+	var open []*sub
+	for _, s := range m.subs {
+		if s.fork && s.state != "joined" {
+			open = append(open, s)
 		}
-		var r joinReply
-		raw, err := m.conn.CallExtension(context.Background(), joinMethod, p)
-		if err == nil {
-			err = json.Unmarshal(raw, &r)
-		}
-		return joinMsg{fork, r, err}
 	}
+	switch len(open) {
+	case 0:
+		m.note("there is no fork to join: /join works in a session made with /fork, or with a fork among the agents")
+		return nil
+	case 1:
+		return m.joinSub(open[0], keep)
+	}
+	m.note(fmt.Sprintf("%d forks are open: open one with /agents N and /join there", len(open)))
+	return nil
 }
 
 // refusedWhileWorking says whether the agent refused a fork only because the

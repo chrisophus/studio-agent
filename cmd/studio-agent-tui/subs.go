@@ -55,6 +55,10 @@ type sub struct {
 	// seen) and the bytes of reply and reasoning streamed in since.
 	since    time.Time
 	streamed int
+	// joinWait is set by /join while the fork works: it joins, bringing
+	// joinKeep, when its turn ends.
+	joinWait bool
+	joinKeep string
 }
 
 // subState is the model's part that concerns sub-agents.
@@ -218,11 +222,12 @@ func (m *model) endLine(s *sub) {
 		s.n, endWord(s.state), s.turns, plural(s.turns, "turn", "turns"), costText(s.cost))})
 }
 
-// turnEnded takes the end of a turn the TUI started in a sub-agent.
-func (m *model) turnEnded(msg subTurnDoneMsg) {
+// turnEnded takes the end of a turn the TUI started in a sub-agent, and runs
+// the /join that waited for it.
+func (m *model) turnEnded(msg subTurnDoneMsg) tea.Cmd {
 	s := m.subByID(msg.sid)
 	if s == nil {
-		return
+		return nil
 	}
 	if s.pending > 0 {
 		s.pending--
@@ -245,6 +250,11 @@ func (m *model) turnEnded(msg subTurnDoneMsg) {
 		m.refresh()
 	}
 	m.layout()
+	if s.pending == 0 && s.joinWait {
+		s.joinWait = false
+		return m.joinSub(s, s.joinKeep)
+	}
+	return nil
 }
 
 func oneLine(s string) string {

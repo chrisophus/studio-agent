@@ -503,10 +503,15 @@ or changed to another model is forked the same way.
 `_meta` as `"join": true`, takes params `{"sessionId", "parentSessionId",
 "note"}`: the fork, the session it was forked from (optional; one that is not
 the fork's `forked_from` is refused) and, optionally, what the user wants
-brought back. It makes one model call on the fork, without tools and with no
-cache marks, on the fork's model: the conversation since the fork point as
-text, with the last 32 kB of what came before it for understanding, asking for
-a short note of what the fork found, decided and changed. The call is charged
+brought back. It makes one model call on the fork, on the fork's model,
+asking for a short note of what the fork found, decided and changed. While
+the fork's prompt cache is warm (as for suggestions: an Anthropic model, the
+last call within the cache's lifetime, the conversation ending with the
+model's reply) the call is the fork's own request plus one message that says
+where the side thread starts, so the cache serves the conversation. Otherwise,
+or when that reply is unusable, it is one call without tools and with no cache
+marks: the conversation since the fork point as text, with the last 32 kB of
+what came before it for understanding. The call is charged
 to the fork's ledger as `join`. The note is then added to the parent's
 conversation as a user message that starts `[from a side thread, session
 <fork id>]`. An idle parent gets it in its transcript and no turn starts: its
@@ -1357,8 +1362,8 @@ rejects it (or press the option's number).
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
 | `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
-| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>`, the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), `/join [what to bring]` adds its note to the main conversation and returns to it |
-| `/join [what to bring]` | only in a side thread made with `/fork`, when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread stays on disk (`-resume <id>`). Anywhere else `/join` says the session is not a side thread; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
+| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>`, the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it is listed as `joined` and takes no more messages) and returns to main. `/join` while the fork works waits for its turn to end |
+| `/join [what to bring]` | only in a side thread made with `/fork` (or in a session with one open fork among its agents), when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread's session then ends (`session/close`); its files stay on disk, so `-resume <id>` continues it. Anywhere else `/join` says there is no fork to join; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
 
 The status line shows the model (without `claude-`) and the effort (not when
 `default`) after the state: `ready · opus-5-5 high · context 42k/300k · $0.31`,

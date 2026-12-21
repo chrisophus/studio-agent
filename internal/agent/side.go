@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -126,6 +127,10 @@ func (s *Session) SideSummary(ctx context.Context, keep string) (note string, co
 	if s.client == nil || (known && at == len(s.messages)) {
 		return "", 0, nil
 	}
+	note, tried, err, done := s.cachedSideSummary(ctx, at, known, keep)
+	if done {
+		return note, tried, err
+	}
 	var text string
 	if known {
 		before := summaryInput(s.client.History(s.messages[:at]))
@@ -146,15 +151,63 @@ func (s *Session) SideSummary(ctx context.Context, keep string) (note string, co
 	reply, err := s.client.Send(llm.NoCache(ctx), system, []json.RawMessage{s.client.UserMessage(text, nil)}, false, llm.Events{})
 	if err != nil {
 		charge(s.Dir, "join", model.Model, llm.Usage{}, 0, err, nil)
-		return "", 0, err
+		return "", tried, err
 	}
 	cost = reply.Usage.Cost(model.PriceOf())
 	charge(s.Dir, "join", model.Model, reply.Usage, cost, nil, nil)
+	cost += tried
 	out := strings.TrimSpace(reply.Text)
 	if reply.Stop != llm.StopEnd || out == "" {
 		return "", cost, fmt.Errorf("the note came back unusable (stop %q, %d bytes)", reply.Stop, len(out))
 	}
 	return SideMark + s.Meta.ID + "]\n" + out, cost, nil
+}
+
+// sideAsk is the instruction of a side thread's note asked in the side
+// thread's own request, which reads the conversation from the prompt cache.
+const sideAsk = `[harness] SIDE THREAD NOTE. Do not run any command and do not continue the work. This conversation is a side thread: the person followed a side thought in a copy of their conversation and now returns to the main conversation, which knows nothing of the side thread. %s
+
+Write the short note that is added to the main conversation: what the side thread found or decided, what it changed (files, commands run, commits, pull requests) and what is still open. Keep every file path, command, identifier, error message and number the main conversation may need exactly as written. Leave out how the side thread got there. Do not add advice and do not answer the requests yourself. Reply with the note only.`
+
+// sideMaxTokens caps the note's output, thinking included.
+const sideMaxTokens = 4096
+
+// cachedSideSummary asks for the note in the side thread's own request, the
+// conversation as it is plus sideAsk, so the prompt cache serves it: a fork
+// joined right after its turn pays for the note, not for its whole
+// conversation again. done is false when the cache may be cold or the reply
+// was unusable; SideSummary then asks without the cache.
+func (s *Session) cachedSideSummary(ctx context.Context, at int, known bool, keep string) (note string, cost float64, err error, done bool) {
+	prefix, why := s.warmPrefix()
+	if why != "" {
+		s.event("join", map[string]any{"cache": why})
+		return "", 0, nil, false
+	}
+	where := "Where the side thread starts is no longer known (the conversation was compacted or edited since); write about its later part."
+	if known {
+		first := strings.TrimSpace(strings.TrimPrefix(summaryInput(s.client.History(s.messages[at:at+1])), "USER: "))
+		where = "The side thread starts at the message " + strconv.Quote(CutBytes(first, 300)) + "; everything before it is known in the main conversation already."
+	}
+	ask := fmt.Sprintf(sideAsk, where)
+	if keep != "" {
+		ask += "\n\nThe person asks to bring back in particular: " + keep
+	}
+	msgs := append(append([]json.RawMessage(nil), s.messages...), s.client.UserMessage(ask, nil))
+	model := s.client.Model()
+	reply, err := s.client.Send(llm.CapMaxTokens(llm.CachePrefix(ctx, prefix), sideMaxTokens), s.Meta.System, msgs, true, llm.Events{})
+	if err != nil {
+		charge(s.Dir, "join", model.Model, llm.Usage{}, 0, err, nil)
+		return "", 0, err, true
+	}
+	cost = reply.Usage.Cost(model.PriceOf())
+	out := strings.TrimSpace(reply.Text)
+	usable := reply.Stop == llm.StopEnd && len(reply.Calls) == 0 && out != ""
+	charge(s.Dir, "join", model.Model, reply.Usage, cost, nil, pricedExtra(model, map[string]any{"cached": true, "usable": usable}))
+	if !usable {
+		s.event("join", map[string]any{"cache": "unusable reply", "stop": reply.Stop, "calls": len(reply.Calls)})
+		return "", cost, nil, false
+	}
+	return SideMark + s.Meta.ID + "]\n" + out, cost, nil, true
 }
 
 // Deliver adds text to the conversation as a user message without starting a

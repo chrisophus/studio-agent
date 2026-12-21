@@ -520,8 +520,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applySubs(msg.list)
 
 	case subTurnDoneMsg:
-		m.turnEnded(msg)
-		return m, nil
+		return m, m.turnEnded(msg)
 
 	case jobsInfoMsg:
 		if !slices.Equal(m.jobs, msg.details) {
@@ -1000,7 +999,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	}
 	if m.viewing != nil && m.viewing.fork && (text == "/join" || strings.HasPrefix(text, "/join ")) {
 		m.input.Reset()
-		return m, m.joinSub(strings.TrimSpace(strings.TrimPrefix(text, "/join")))
+		return m, m.joinSub(m.viewing, strings.TrimSpace(strings.TrimPrefix(text, "/join")))
 	}
 	if m.viewing != nil && isSessionCommand(text) {
 		m.input.Reset()
@@ -1036,6 +1035,10 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 func (m *model) send(text string) tea.Cmd {
 	m.hist.add(text)
 	if sb := m.viewing; sb != nil {
+		if sb.state == "joined" {
+			m.note(fmt.Sprintf("agent %d joined and has ended; /main goes back (-resume %s continues it)", sb.n, sb.id))
+			return nil
+		}
 		steer := sb.state == "running"
 		label := text
 		if steer {
@@ -1266,10 +1269,14 @@ func (m *model) statusLine() string {
 	if sb := m.viewing; sb != nil {
 		st := "ready"
 		switch {
-		case sb.state == "running" && !sb.since.IsZero():
-			st = "working (" + workText(time.Since(sb.since), sb.streamed) + " · esc stops)"
 		case sb.state == "running":
 			st = "working (esc stops)"
+			if !sb.since.IsZero() {
+				st = "working (" + workText(time.Since(sb.since), sb.streamed) + " · esc stops)"
+			}
+			if sb.joinWait {
+				st += " · joins when the turn ends"
+			}
 		case sb.state != "" && sb.state != "done":
 			st = sb.state
 		}

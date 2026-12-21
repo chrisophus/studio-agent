@@ -271,9 +271,12 @@ returns with a short note. Three choices:
   editing. The check for a call without a result stays as a guard.
 - **The way back is a note, not a merge.** The parent gets one user message,
   marked `[from a side thread, session <id>]`, written by one model call on
-  the fork. Appending it to an idle parent starts no turn and breaks no cache
-  prefix; a working parent takes it as any steer. The fork is kept, so nothing
-  the note left out is lost.
+  the fork, in the fork's own request while its prompt cache is warm (a fork
+  joined right after its turn pays for the note, not its whole conversation
+  again). Appending it to an idle parent starts no turn and breaks no cache
+  prefix; a working parent takes it as any steer. The terminal client then
+  closes the fork: a joined fork is done. Its files stay, so nothing the note
+  left out is lost and `-resume` continues it.
 - **The fork knows where it started.** `forked_from`, `forked_at` and
   `forked_mark` in `meta.json`. A count alone would go stale when a compaction
   or an edit moves the messages, so the last message before the fork is
