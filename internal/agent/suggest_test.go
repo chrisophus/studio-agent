@@ -120,3 +120,61 @@ func TestSuggestionText(t *testing.T) {
 		}
 	}
 }
+
+// A recap is asked like a suggestion, from the first reply on; forced, it
+// goes out with the cache cold, with no cache marks.
+func TestRecap(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"},
+		fakellm.Step{Text: "Recap: Building the recap feature; next, wire the terminal client."},
+		fakellm.Step{Text: "cold recap"})
+	s := newSession(t, f)
+	if _, why := s.PrepareRecap(false); why != "too early" {
+		t.Fatalf("before any reply: %q", why)
+	}
+	if _, err := s.Prompt(context.Background(), "a", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	call, why := s.PrepareRecap(false)
+	if call == nil {
+		t.Fatalf("no recap: %s", why)
+	}
+	text, _, err := call.Run(context.Background())
+	if err != nil || text != "Building the recap feature; next, wire the terminal client." {
+		t.Fatalf("recap = %q, %v", text, err)
+	}
+	req := f.Requests() - 1
+	if msgs := f.Messages(req); !strings.Contains(msgs[len(msgs)-1], "RECAP MODE") {
+		t.Errorf("instruction: %s", msgs[len(msgs)-1])
+	}
+	if n := strings.Count(f.Field(req, "messages"), "cache_control"); n != 1 {
+		t.Errorf("%d marks, want 1", n)
+	}
+	s.Meta.LastCallAt = time.Now().Add(-3 * time.Hour)
+	if _, why := s.PrepareRecap(false); why != "cache cold" {
+		t.Errorf("cold: %q", why)
+	}
+	off := false
+	s.cfg.Recap = &off
+	if _, why := s.PrepareRecap(false); why != "off" {
+		t.Errorf("off: %q", why)
+	}
+	call, why = s.PrepareRecap(true)
+	if call == nil {
+		t.Fatalf("forced: %s", why)
+	}
+	if text, _, err := call.Run(context.Background()); err != nil || text != "cold recap" {
+		t.Fatalf("forced recap = %q, %v", text, err)
+	}
+	if strings.Contains(f.Field(f.Requests()-1, "messages"), "cache_control") || strings.Contains(f.Field(f.Requests()-1, "system"), "cache_control") {
+		t.Error("a cold recap must mark nothing")
+	}
+	kinds := 0
+	for _, l := range ledgerLines(t, s) {
+		if l["kind"] == "recap" {
+			kinds++
+		}
+	}
+	if kinds != 2 {
+		t.Errorf("%d recap lines in the ledger, want 2", kinds)
+	}
+}

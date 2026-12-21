@@ -83,3 +83,20 @@ func TestPromptCancelsSuggestion(t *testing.T) {
 		t.Error("the prompt waited for the suggestion")
 	}
 }
+
+func TestRecapMethod(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"}, fakellm.Step{Text: "Working on X; next, Y."})
+	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
+	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	raw, err := conn.CallExtension(context.Background(), RecapMethod, map[string]any{"sessionId": id})
+	if err != nil || !strings.Contains(string(raw), `"skipped":"too early"`) {
+		t.Fatalf("before a reply: %s %v", raw, err)
+	}
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = conn.CallExtension(context.Background(), RecapMethod, map[string]any{"sessionId": id, "force": true})
+	if err != nil || !strings.Contains(string(raw), `"text":"Working on X; next, Y."`) {
+		t.Fatalf("recap: %s %v", raw, err)
+	}
+}

@@ -97,8 +97,6 @@ func (s *Session) prepareAside(kind, ask string, minReplies int, needOK, cold bo
 		return nil, "no prompt cache"
 	case needOK && !s.lastPromptOK:
 		return nil, "last prompt did not end with a reply"
-	case !cold && !warm:
-		return nil, "cache cold"
 	}
 	replies, prefix := 0, 0
 	for i := len(s.messages) - 1; i >= 0; i-- {
@@ -166,7 +164,7 @@ func (c *SuggestCall) Run(ctx context.Context) (text string, cost float64, err e
 // none or it is far longer than asked.
 func recapText(reply string) string {
 	t := strings.TrimSpace(suggestTag.ReplaceAllString(reply, ""))
-	t = strings.TrimSpace(regexp.MustCompile(`(?i)^(recap|summary):\s*`).ReplaceAllString(t, ""))
+	t = strings.TrimSpace(recapLabel.ReplaceAllString(t, ""))
 	if t == "" || len(t) > 600 {
 		return ""
 	}
@@ -176,6 +174,7 @@ func recapText(reply string) string {
 var (
 	suggestTag       = regexp.MustCompile(`(?i)</?(suggestion|recap)>`)
 	suggestLabel     = regexp.MustCompile(`(?i)^suggestion:\s*`)
+	recapLabel       = regexp.MustCompile(`(?i)^(recap|summary):\s*`)
 	suggestSentences = regexp.MustCompile(`[.!?]\s+[A-Z]`)
 	suggestPrefixed  = regexp.MustCompile(`^\w+:\s`)
 	suggestPraise    = regexp.MustCompile(`(?i)^(thanks|thank you|looks good|sounds good|that works|that worked|that's all|nice|great|perfect|makes sense|awesome|excellent)\b`)

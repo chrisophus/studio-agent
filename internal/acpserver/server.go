@@ -56,14 +56,14 @@ type server struct {
 	// finds one by its own id.
 	subs  map[acp.SessionId][]*subInfo
 	subOf map[acp.SessionId]*subInfo
-	// suggests stop the running suggestion of a session; a prompt that
-	// starts on it does (see suggest).
-	suggests map[acp.SessionId]*context.CancelFunc
+	// asides stop the running suggestion or recap of a session; a prompt
+	// that starts on it does (see aside).
+	asides map[asideKey]*context.CancelFunc
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, suggests: map[acp.SessionId]*context.CancelFunc{}}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -99,7 +99,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "suggest": s.cfg.Suggests(), "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "suggest": s.cfg.Suggests(), "recap": true, "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -550,10 +550,7 @@ func (s *server) idle(ctx context.Context, id acp.SessionId) (func(), error) {
 		s.mu.Lock()
 		if !s.busy[id] {
 			s.busy[id] = true
-			if stop := s.suggests[id]; stop != nil {
-				(*stop)()
-				delete(s.suggests, id)
-			}
+			s.stopAsides(id)
 			s.mu.Unlock()
 			return func() {
 				s.mu.Lock()
@@ -790,31 +787,39 @@ const CompactMethod = "_studio-agent/compact"
 // the request, which then fails.
 const SuggestMethod = "_studio-agent/suggest"
 
-func (s *server) suggest(ctx context.Context, id acp.SessionId, sess *agent.Session) (any, error) {
-	// The request is prepared from the conversation while nothing else runs
-	// on it, and sent without holding the session.
+// RecapMethod is the extension method a client sends for a sentence or two
+// on what the session is doing, to show a person coming back to it. Params
+// {"sessionId": ..., "force": bool}; the reply is as SuggestMethod's. With
+// force (the person asked) it runs with recaps off or the cache cold.
+const RecapMethod = "_studio-agent/recap"
+
+// aside runs a suggestion or a recap for the session: prepared from the
+// conversation while nothing else runs on it, and sent without holding the
+// session.
+func (s *server) aside(ctx context.Context, id acp.SessionId, kind string, prepare func() (*agent.SuggestCall, string)) (any, error) {
 	s.mu.Lock()
 	if s.busy[id] {
 		s.mu.Unlock()
 		return map[string]any{"text": "", "skipped": "busy"}, nil
 	}
-	call, skipped := sess.PrepareSuggest()
+	call, skipped := prepare()
 	if call == nil {
 		s.mu.Unlock()
 		return map[string]any{"text": "", "skipped": skipped}, nil
 	}
-	if stop := s.suggests[id]; stop != nil {
+	key := asideKey{id, kind}
+	if stop := s.asides[key]; stop != nil {
 		(*stop)()
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	mine := &cancel
-	s.suggests[id] = mine
+	s.asides[key] = mine
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		// A newer request may have taken the slot.
-		if s.suggests[id] == mine {
-			delete(s.suggests, id)
+		if s.asides[key] == mine {
+			delete(s.asides, key)
 		}
 		s.mu.Unlock()
 		cancel()
@@ -824,6 +829,23 @@ func (s *server) suggest(ctx context.Context, id acp.SessionId, sess *agent.Sess
 		return nil, err
 	}
 	return map[string]any{"text": text, "costUSD": cost}, nil
+}
+
+// stopAsides cancels the session's running suggestion and recap. The caller
+// holds s.mu.
+func (s *server) stopAsides(id acp.SessionId) {
+	for key, stop := range s.asides {
+		if key.id == id {
+			(*stop)()
+			delete(s.asides, key)
+		}
+	}
+}
+
+// asideKey names a session's suggestion or recap.
+type asideKey struct {
+	id   acp.SessionId
+	kind string
 }
 
 func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
@@ -858,7 +880,7 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -868,6 +890,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		Details   bool          `json:"details"`
 		Output    bool          `json:"output"`
 		ID        int           `json:"id"`
+		Force     bool          `json:"force"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, invalid("bad params: %v", err)
@@ -886,7 +909,9 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	case CompactMethod:
 		return s.compactSession(ctx, p.SessionId, sess, p.Note)
 	case SuggestMethod:
-		return s.suggest(ctx, p.SessionId, sess)
+		return s.aside(ctx, p.SessionId, "suggest", sess.PrepareSuggest)
+	case RecapMethod:
+		return s.aside(ctx, p.SessionId, "recap", func() (*agent.SuggestCall, string) { return sess.PrepareRecap(p.Force) })
 	case JoinMethod:
 		return s.joinSession(ctx, p.SessionId, sess, p.Parent, p.Note)
 	case JobStopMethod:
@@ -1046,10 +1071,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			// Registered with busy, so a cancel cannot fall between them.
 			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
 			// A suggestion for this message is no longer wanted.
-			if stop := s.suggests[p.SessionId]; stop != nil {
-				(*stop)()
-				delete(s.suggests, p.SessionId)
-			}
+			s.stopAsides(p.SessionId)
 			s.mu.Unlock()
 			if woke {
 				// Tell the client a turn it did not ask for has begun.
