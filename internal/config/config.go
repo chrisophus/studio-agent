@@ -147,10 +147,18 @@ type Config struct {
 	// next (the terminal client shows it in the empty input). Each costs about
 	// one read of the prompt cache. Default: on.
 	Suggest *bool `json:"suggest,omitempty"`
+	// Recap lets a client ask for a sentence or two on what the session is
+	// doing, to show when the person comes back to it (the terminal client
+	// does after 5 minutes away). Each costs about one read of the prompt
+	// cache. Default: on. A recap the person asks for (/recap) runs anyway.
+	Recap *bool `json:"recap,omitempty"`
 }
 
 // Suggests reports whether next-message suggestions are on.
 func (c *Config) Suggests() bool { return c.Suggest == nil || *c.Suggest }
+
+// Recaps reports whether recaps for a returning person are on.
+func (c *Config) Recaps() bool { return c.Recap == nil || *c.Recap }
 
 // Defaults of the context limit and its two steps.
 const (
