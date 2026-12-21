@@ -234,6 +234,9 @@ type Session struct {
 	// warmPrint identifies the model and messages of the last call, which the
 	// prompt cache holds (see warmNote). Empty after a resume: cold.
 	warmPrint string
+	// lastSent fingerprints the last model request, so the next one's event
+	// can say how much of it was sent unchanged (see sentPrint).
+	lastSent sentPrint
 	// editNote tells the model, in the next status line, what its last
 	// transcript edit removed and what it cost.
 	editNote string
@@ -1299,7 +1302,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			callCtx = llm.CapMaxTokens(ctx, plan.cap)
 			s.event("max_tokens_cut", map[string]any{"max_tokens": plan.cap, "limit": s.bud.limit})
 		}
-		call := &modelCall{start: time.Now()}
+		call := &modelCall{start: time.Now(), prefix: s.fingerprint()}
 		// After a check's note the reply's text is held back: it may be only
 		// an answer to the check, which the requester must not see.
 		var buf strings.Builder

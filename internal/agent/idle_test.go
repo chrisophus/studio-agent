@@ -21,7 +21,7 @@ func idleSession(t *testing.T, ctx int64, ago time.Duration, p float64) (*Sessio
 		fakellm.Step{Text: "done", Usage: ctxUsage(1100)},
 		fakellm.Step{Text: "IDLE-NOTES", Usage: &fakellm.Usage{In: 500, Out: 20}})
 	f := fakellm.New(t, script...)
-	d := fakellm.NewDecisions(t, map[string]float64{"continues": p})
+	d := fakellm.NewDecisions(t, map[string]float64{"continues": p, "task": 0.9})
 	if p < 0 {
 		d.Fail(500)
 	}
@@ -191,5 +191,39 @@ func TestCompactIdleHarnessTurnIsRelated(t *testing.T) {
 	}
 	if req := f.System(f.Requests() - 1); !strings.Contains(req, "job 1 exited with code 0") {
 		t.Errorf("summary request lacks the job notice: %s", req)
+	}
+}
+
+// A request that asks for no work (a greeting, a test message) does not
+// compact as a change of topic, though it is unrelated; with a cold, large
+// cache it is treated like a related request.
+func TestCompactIdleTrivialMessageIsNotATopic(t *testing.T) {
+	coldSummaries(t)
+	for _, c := range []struct {
+		name   string
+		ctx    int64
+		ago    time.Duration
+		reason string
+	}{
+		{"warm", 35_000, time.Minute, ""},
+		{"cold, middling", 40_000, 10 * time.Minute, ""},
+		{"cold, big", 70_000, 10 * time.Minute, "idle"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, d := idleSession(t, c.ctx, c.ago, 0.01)
+			d.P["task"] = 0.05
+			s.cfg.ContextLimit = 1_000_000
+			s.compactIdle(context.Background(), "hello, this is a test message", Events{})
+			events, _ := ReadEvents(s.Dir)
+			got := ""
+			for _, e := range events {
+				if e.Type == "compact" {
+					got = e.Reason
+				}
+			}
+			if got != c.reason {
+				t.Errorf("compact reason %q, want %q", got, c.reason)
+			}
+		})
 	}
 }
