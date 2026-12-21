@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -49,7 +51,10 @@ type Event struct {
 	Stop      string `json:"stop,omitempty"`
 	ToolCalls int    `json:"tool_calls,omitempty"`
 	Retries   int    `json:"retries,omitempty"`
-	Error     string `json:"error,omitempty"`
+	// Prefix compares a model request with the one before it (see
+	// fingerprint), to tell why a call read nothing from the prompt cache.
+	Prefix *RequestPrefix `json:"prefix,omitempty"`
+	Error  string         `json:"error,omitempty"`
 
 	// Server and Tool are an MCP call's (Server also an mcp_start event's).
 	Server string `json:"server,omitempty"`
@@ -180,6 +185,57 @@ type modelCall struct {
 	start     time.Time
 	firstByte time.Duration
 	retries   int
+	// prefix says how much of the request matched the last one; see fingerprint.
+	prefix *RequestPrefix
+}
+
+// RequestPrefix is a model event's comparison of its request with the last.
+type RequestPrefix struct {
+	// System hashes the model and system prompt; SameSystem says whether
+	// they were the last request's.
+	System     string `json:"system"`
+	SameSystem bool   `json:"same_system"`
+	// Messages is how many messages the request sent, Last how many the last
+	// one did, and Kept how many from the start were sent unchanged.
+	Messages int `json:"messages"`
+	Kept     int `json:"kept"`
+	Last     int `json:"last"`
+}
+
+// sentPrint is what fingerprint keeps of a request: a hash of the model and
+// system prompt, and one per message.
+type sentPrint struct {
+	system   string
+	messages []string
+}
+
+// fingerprint hashes the request about to be sent and compares it with the
+// last one. The prompt cache only serves a request whose start is the same
+// bytes as an earlier one, so when a call reads nothing from the cache this
+// tells whose doing it was: with same_system true and kept equal to last, the
+// request only added to the last one and the API missed; otherwise the
+// request changed from message kept on (or in its system prompt or model).
+func (s *Session) fingerprint() *RequestPrefix {
+	short := func(b ...[]byte) string {
+		h := sha256.New()
+		for _, x := range b {
+			h.Write(x)
+			h.Write([]byte{0})
+		}
+		return hex.EncodeToString(h.Sum(nil))[:12]
+	}
+	cur := sentPrint{system: short([]byte(s.client.Model().Model), []byte(s.Meta.System))}
+	for _, m := range s.messages {
+		cur.messages = append(cur.messages, short(m))
+	}
+	prev := s.lastSent
+	kept := 0
+	for kept < len(prev.messages) && kept < len(cur.messages) && prev.messages[kept] == cur.messages[kept] {
+		kept++
+	}
+	s.lastSent = cur
+	return &RequestPrefix{System: cur.system, SameSystem: prev.system == cur.system,
+		Messages: len(cur.messages), Kept: kept, Last: len(prev.messages)}
 }
 
 // events wraps the streaming callbacks so the call's first byte and retries
@@ -199,6 +255,9 @@ func (c *modelCall) events(text, thought func(string), discard func(int)) llm.Ev
 func (s *Session) modelEvent(c *modelCall, took time.Duration, reply *llm.Reply, err error) {
 	f := map[string]any{"tier": s.Meta.Tier, "model": s.client.Model().Model, "turn": s.Meta.Turn + 1,
 		"first_byte_s": c.firstByte.Seconds(), "seconds": took.Seconds(), "retries": c.retries}
+	if c.prefix != nil {
+		f["prefix"] = c.prefix
+	}
 	if reply != nil {
 		f["usage"], f["cost"] = reply.Usage, reply.Usage.Cost(s.client.Model().PriceOf())
 		f["stop"], f["tool_calls"] = reply.Stop, len(reply.Calls)

@@ -245,3 +245,32 @@ func TestForkRefusedWhileWorkingIsQueued(t *testing.T) {
 		}
 	}
 }
+
+// A queued fork runs when the main session's turn ends even if a sub-agent is
+// on screen then, and is asked for as it was first asked (a sub-agent).
+func TestQueuedForkRunsWithASubAgentOnScreen(t *testing.T) {
+	m, f := forkModel(t)
+	m.subsOn = true
+	f.forkErr = "could not fork session main: it has not been saved yet"
+	m.busy = true
+	m.Update(typeLine(m, "/fork look elsewhere")())
+	if m.queuedFork == nil {
+		t.Fatalf("not queued:\n%s", text(m, &m.tr))
+	}
+	s := &sub{n: 1, id: "agent1", task: "other work", state: "running"}
+	m.subs = append(m.subs, s)
+	m.switchTo(s)
+	_, cmd := m.Update(turnDoneMsg{sid: "main"})
+	if cmd == nil {
+		t.Fatal("the queued fork waited although the turn ended")
+	}
+	cmd()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.forks) != 2 || string(f.forks[1].Meta["asSub"]) != "true" || string(f.forks[1].Meta["task"]) != `"look elsewhere"` {
+		t.Errorf("forks: %+v", f.forks)
+	}
+	if m.queuedFork != nil {
+		t.Error("still queued")
+	}
+}

@@ -87,3 +87,19 @@ func TestOpenListReplacesJobAndAgentLines(t *testing.T) {
 		t.Fatalf("job shown %d times:\n%s", n, m.View())
 	}
 }
+
+func TestUpWalksPastARecalledMultiLineEntry(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.hist.add("first\nsecond line")
+	m.hist.add("next")
+	press(m, tea.KeyUp)
+	press(m, tea.KeyUp)
+	if got := m.input.Value(); got != "first\nsecond line" {
+		t.Fatalf("two ups: %q", got)
+	}
+	press(m, tea.KeyDown)
+	if got := m.input.Value(); got != "next" {
+		t.Fatalf("down: %q", got)
+	}
+}

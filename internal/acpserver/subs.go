@@ -198,7 +198,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 
 // registerFork lists a fork as a sub-agent of the session it was copied from,
 // when the driver asked for sub-sessions. It is idle until the driver prompts it.
-func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agent.Session, task string) {
+func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agent.Session, task string) bool {
 	if len(task) > 200 {
 		task = agent.CutBytes(task, 200)
 	}
@@ -207,9 +207,12 @@ func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agen
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.subSessions || s.sessions[parent] == nil {
-		return
+		return false
 	}
+	// A sub-agent has no Confirm handler, so a flagged command must be refused.
+	fork.RefuseUnasked()
 	s.subOf[id] = info
 	s.subs[parent] = append(s.subs[parent], info)
 	s.prompted[id] = true
+	return true
 }
