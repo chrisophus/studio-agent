@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -212,6 +213,20 @@ func TestNoBrowserErrorNamesPaths(t *testing.T) {
 // processesWith lists the pids whose command line contains substr.
 func processesWith(t *testing.T, substr string) []string {
 	t.Helper()
+	if _, err := os.Stat("/proc/self"); err != nil {
+		// No /proc (macOS): ps lists the command lines instead.
+		out, err := exec.Command("ps", "-axww", "-o", "pid=,command=").Output()
+		if err != nil {
+			t.Fatalf("ps: %v", err)
+		}
+		var pids []string
+		for _, l := range strings.Split(string(out), "\n") {
+			if f := strings.Fields(l); len(f) > 1 && strings.Contains(l, substr) {
+				pids = append(pids, f[0])
+			}
+		}
+		return pids
+	}
 	ents, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	var pids []string
 	for _, e := range ents {

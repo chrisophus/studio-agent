@@ -20,7 +20,9 @@ s) unit=time.Second ;; m) unit=time.Minute ;;
 esac
 latency="$n * $unit"
 [ "$n" = 1 ] && latency=$unit
-sed -i "s/^const fixtureLatency = .*/const fixtureLatency = $latency/" billing/fixture_test.go
+# -i.bak and rm: GNU and BSD (macOS) sed differ on a bare -i.
+sed -i.bak "s/^const fixtureLatency = .*/const fixtureLatency = $latency/" billing/fixture_test.go
+rm billing/fixture_test.go.bak
 grep -qxF "const fixtureLatency = $latency" billing/fixture_test.go
 commit "ledger: invoices, credit notes and VAT summaries"
 git tag bench-start

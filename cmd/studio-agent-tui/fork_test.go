@@ -105,7 +105,7 @@ func TestForkWhileTheOriginalWorks(t *testing.T) {
 func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
 	r := newRig(t,
 		fakellm.Step{Text: "first answer"},
-		fakellm.Step{Commands: []string{"while [ ! -f go ]; do sleep 0.05; done"}},
+		fakellm.Step{Commands: []string{"touch started; while [ ! -f go ]; do sleep 0.05; done"}},
 		fakellm.Step{Text: "the fork is done"},
 		fakellm.Step{Text: "NOTE: what the fork did"})
 	r.waitFor("ready")
@@ -113,6 +113,7 @@ func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
 	r.waitForAfter("first answer", "ready")
 	r.type_("/fork a long side task\r")
 	r.waitFor("started: forked from this conversation")
+	r.waitForFile("started") // the fork's first request is in
 	r.type_("/join\r")
 	r.waitFor("agent 1 is working: it joins when its turn ends")
 	if n := r.llm.Requests(); n != 2 {
