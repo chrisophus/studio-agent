@@ -329,3 +329,23 @@ func TestQueuedForkRunsWithASubAgentOnScreen(t *testing.T) {
 		t.Error("still queued")
 	}
 }
+
+// ctrl+b in a fork's view moves the fork's running command to the
+// background, as it does in main.
+func TestCtrlBInAForkBackgroundsItsCommand(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Text: "first answer"},
+		fakellm.Step{Commands: []string{"touch started; sleep 20"}},
+		fakellm.Step{Text: "the fork carries on"})
+	r.waitFor("ready")
+	r.type_("main work\r")
+	r.waitForAfter("first answer", "ready")
+	r.type_("/fork a long side task\r")
+	r.waitFor("started: forked from this conversation")
+	r.type_("/agents 1\r")
+	r.waitForFile("started")
+	r.waitFor("ctrl+b backgrounds")
+	r.type_("\x02") // ctrl+b
+	r.waitFor("moved 1 running command")
+	r.waitFor("the fork carries on")
+}

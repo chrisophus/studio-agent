@@ -585,11 +585,11 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case backgroundMsg:
 		switch {
 		case msg.err != nil:
-			m.tr.add(entry{kind: kindError, text: "could not move to the background: " + errText(msg.err)})
+			m.cur().add(entry{kind: kindError, text: "could not move to the background: " + errText(msg.err)})
 		case msg.count == 0:
-			m.tr.add(entry{kind: kindNote, text: "no command is running in the foreground"})
+			m.cur().add(entry{kind: kindNote, text: "no command is running in the foreground"})
 		default:
-			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("moved %d running command(s) to the background", msg.count)})
+			m.cur().add(entry{kind: kindNote, text: fmt.Sprintf("moved %d running command(s) to the background", msg.count)})
 		}
 		m.refresh()
 		return m, nil
@@ -735,11 +735,12 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+b":
 		// While the agent works, ctrl-b moves its foreground commands to the
 		// background, as in Claude Code; idle, it pages up like pgup.
-		if m.viewing != nil {
-			return m, nil // main's commands only
-		}
-		if m.busy && m.sid != "" {
-			return m, m.backgroundCmd()
+		if sb := m.viewing; sb != nil {
+			if sb.state == "running" && !sb.over() {
+				return m, m.backgroundCmd(sb.id)
+			}
+		} else if m.busy && m.sid != "" {
+			return m, m.backgroundCmd(m.sid)
 		}
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(k)
@@ -889,8 +890,7 @@ func (m *model) quitView() string {
 }
 
 // backgroundCmd asks the agent to move the foreground commands to jobs.
-func (m *model) backgroundCmd() tea.Cmd {
-	sid := m.sid
+func (m *model) backgroundCmd(sid acp.SessionId) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1353,9 +1353,9 @@ func (m *model) statusLine() string {
 		st := "ready"
 		switch {
 		case sb.state == "running":
-			st = "working (esc stops)"
+			st = "working (esc stops · ctrl+b backgrounds commands)"
 			if !sb.since.IsZero() {
-				st = "working (" + workText(time.Since(sb.since), sb.streamed) + " · esc stops)"
+				st = "working (" + workText(time.Since(sb.since), sb.streamed) + " · esc stops · ctrl+b backgrounds commands)"
 			}
 			if sb.joinWait {
 				st += " · joins when the turn ends"

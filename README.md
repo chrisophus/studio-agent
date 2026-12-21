@@ -1350,7 +1350,7 @@ rejects it (or press the option's number).
 | `enter` | send; while the agent works, the message steers it: it waits above the input on a dim `queued:` line of its own (the newest four show; older ones are counted) until the model reads it, then shows in the conversation marked `(steer)` |
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
-| `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
+| `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
