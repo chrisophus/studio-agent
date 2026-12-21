@@ -391,9 +391,7 @@ func (m *model) layout() {
 	if m.jobsLine() != "" {
 		inputH++
 	}
-	if m.queueLine() != "" {
-		inputH++
-	}
+	inputH += m.queueHeight()
 	if m.agentsLine() != "" {
 		inputH++
 	}
@@ -504,8 +502,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.steered(msg)
 		return m, nil
 
-	case unsteerMsg:
-		m.unsteerDone(msg)
+	case takeBackMsg:
+		m.takeBackDone(msg)
 		return m, nil
 
 	case steerFailedMsg:
@@ -704,11 +702,11 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		if m.viewing != nil && m.viewing.state == "running" {
 			m.cancelSub()
-			return m, nil
+			return m, m.takeSteers()
 		}
 		if m.busy && !m.cancelling {
 			m.cancel()
-			return m, nil
+			return m, m.takeSteers()
 		}
 		return m.tryQuit()
 	case "ctrl+d":
@@ -756,9 +754,10 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.choose(k.String(), cs)
 			return m, nil
 		}
-		// Up from an empty input takes back what waits, newest first, before
-		// it walks the messages sent before.
-		if k.String() == "up" && m.input.Value() == "" {
+		// Up on the input's first row takes back what waits (all the
+		// messages, as Claude Code does) before it walks the messages sent
+		// before.
+		if k.String() == "up" && m.input.Line() == 0 {
 			if ok, cmd := m.takeQueued(); ok {
 				return m, cmd
 			}
@@ -801,12 +800,14 @@ type escConfirm struct{ since time.Time }
 
 // stop is what esc does: stop the turn, or the sub-agent being viewed.
 func (m *model) stop() (tea.Model, tea.Cmd) {
+	// Messages still queued come back into the input, as in Claude Code:
+	// the turn they were for has stopped.
 	if m.viewing != nil {
 		m.cancelSub()
-		return m, nil
+		return m, m.takeSteers()
 	}
 	m.cancel()
-	return m, nil
+	return m, m.takeSteers()
 }
 
 // tryQuit leaves, unless background jobs are running: quitting stops them, so

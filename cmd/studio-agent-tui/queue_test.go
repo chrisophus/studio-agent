@@ -44,11 +44,11 @@ func TestUpTakesBackAQueuedSteer(t *testing.T) {
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("drop this\r")
-	r.waitFor(`queued: "drop this"`)
+	r.waitFor(`queued: drop this`)
 	r.type_(upKey)
 	time.Sleep(300 * time.Millisecond) // the agent gives it back
 	r.type_(" edited\r")
-	r.waitFor(`queued: "drop this edited"`)
+	r.waitFor(`queued: drop this edited`)
 	r.touch("go")
 	r.waitFor("all done")
 	r.waitFor("drop this edited  (steer)")
@@ -133,5 +133,69 @@ func TestUpTakesBackAQueuedFork(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.forks) != 1 {
 		t.Errorf("%d forks asked: the fork taken back ran", len(f.forks))
+	}
+}
+
+// Queued items stand one a line, the hint on the newest; past four the older
+// ones are counted.
+func TestQueueLineListsEachItem(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width = 60
+	for i, text := range []string{"one", "two", "three", "four", "five", "six"} {
+		m.queue.steers = append(m.queue.steers, &pendingSteer{seq: i + 1, sid: m.sid, text: text})
+	}
+	got := strings.Split(m.queueLine(), "\n")
+	want := []string{"queued: 2 more before these", "queued: three", "queued: four", "queued: five", "queued: six  (↑ to edit)"}
+	if len(got) != len(want) {
+		t.Fatalf("lines %q", got)
+	}
+	for i := range want {
+		if !strings.Contains(got[i], want[i]) {
+			t.Errorf("line %d: %q, want %q", i, got[i], want[i])
+		}
+	}
+	if m.queueHeight() != 5 {
+		t.Errorf("height %d", m.queueHeight())
+	}
+}
+
+// Up brings back every queued message at once, one a line, above what is
+// typed; esc stopping the turn does the same.
+func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Commands: []string{"touch started; while [ ! -f go ]; do sleep 0.05; done"}},
+		fakellm.Step{Text: "all done"},
+		fakellm.Step{Commands: []string{"touch started2; while [ ! -f go2 ]; do sleep 0.05; done"}},
+		fakellm.Step{Text: "second done"})
+	r.waitFor("ready")
+	r.type_("long work\r")
+	r.waitForFile("started")
+	r.type_("first note\r")
+	r.type_("second note\r")
+	r.waitFor("queued: second note")
+	r.type_("draft")
+	r.type_(upKey)
+	time.Sleep(300 * time.Millisecond)
+	r.type_("\r") // sends the three lines as one steer
+	r.touch("go")
+	r.waitForAfter("all done", "ready")
+	msgs := r.llm.Messages(1)
+	last := msgs[len(msgs)-1]
+	if !strings.Contains(last, `first note\nsecond note\ndraft`) {
+		t.Errorf("the steer should be the queued messages and the draft, one a line: %s", last)
+	}
+
+	r.type_("more work\r")
+	r.waitForFile("started2")
+	r.type_("never sent\r")
+	r.waitFor("queued: never sent")
+	r.type_("\x1b")
+	r.waitFor("stopped")
+	time.Sleep(300 * time.Millisecond)
+	r.type_(" after all\r")
+	r.waitFor("second done")
+	all := strings.Join(r.llm.Messages(3), "\n")
+	if strings.Count(all, "never sent") != 1 || !strings.Contains(all, "never sent after all") {
+		t.Errorf("esc should have put the queued message back in the input: %s", all)
 	}
 }

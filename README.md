@@ -1347,7 +1347,7 @@ rejects it (or press the option's number).
 
 | key | does |
 | --- | --- |
-| `enter` | send; while the agent works, the message steers it: it waits on a dim `queued:` line above the input until the model reads it, then shows in the conversation marked `(steer)` |
+| `enter` | send; while the agent works, the message steers it: it waits above the input on a dim `queued:` line of its own (the newest four show; older ones are counted) until the model reads it, then shows in the conversation marked `(steer)` |
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
@@ -1355,7 +1355,7 @@ rejects it (or press the option's number).
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
-| `up` / `down` | `up` in an empty input first takes back the newest thing queued here (a steer the model has not read yet, a `/join` waiting for a fork's turn, a `/fork` waiting for the turn to end) and puts it in the input to edit and send again, or clear; a steer the model has read already is too late, and a note says so. Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
+| `up` / `down` | with something queued here, `up` on the input's first row takes it back, as in Claude Code: every message the model has not read yet comes back into the input together, one a line, above what is typed there, to edit and send again as one message, or clear (a message the model has read already is too late, and a note says so); with no message waiting, a `/join` waiting for a fork's turn or a `/fork` waiting for the turn to end comes back instead. esc (or `ctrl+c`) stopping a turn also brings its queued messages back into the input. Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
 | `/effort [value]` | the same for the `effort` option |
