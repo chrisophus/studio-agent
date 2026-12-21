@@ -289,7 +289,7 @@ func cut(s string, n int) string {
 
 // agentsLine is the line under the input box naming the running sub-agents.
 func (m *model) agentsLine() string {
-	if m.perm != nil || m.quitJobs != nil {
+	if m.perm != nil || m.quitAsk != nil {
 		return ""
 	}
 	var run []*sub
