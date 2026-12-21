@@ -130,7 +130,7 @@ func run() error {
 		}
 		m.reporter.resume = newResumeInfo(flags, cwd)
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithFilter(guard.filter))
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithFilter(guard.filter))
 	cl.send = p.Send
 	go func() {
 		<-connection.Done()

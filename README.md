@@ -782,7 +782,17 @@ automatic compaction happens.
   few hundred tokens. It is charged to the ledger as `suggest`. A prompt that
   starts on the session cancels it (the request then fails). The initialize
   `_meta` has `"suggest": true` while suggestions are on; set `"suggest":
-  false` in the config file to turn them off.
+  false` in the config file to turn them off. The ledger line has the model's
+  `reply` and what was `shown`; a skip is a `suggest` event with `skipped`.
+- `_studio-agent/recap`, params `{"sessionId", "force"}`, asks for a recap of
+  the session for a person coming back to it, after Claude Code's: under 40
+  words, the goal and current task, then the next action. It is asked and
+  answered like `_studio-agent/suggest` (same reply, same cache read, charged
+  as `recap`), from the first reply on and whatever the last prompt's end.
+  With `"force": true` (the person asked) it runs even with recaps off or the
+  cache cold; cold, it is sent with no cache marks and reads the whole context
+  at the full input price. `"recap": false` in the config file turns off the
+  ones a client asks for on its own. The initialize `_meta` has `"recap": true`.
 
 **Idle and topic compaction.** Before the first model call of a prompt, when
 the decision model is set up, the session looks at how long ago the last
@@ -1336,6 +1346,7 @@ rejects it (or press the option's number).
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
+| `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
 | `up` / `down` | in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |

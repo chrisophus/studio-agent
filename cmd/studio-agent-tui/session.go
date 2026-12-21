@@ -234,7 +234,7 @@ func (m *model) setDone(msg setDoneMsg) {
 func isSessionCommand(text string) bool {
 	name, _, _ := strings.Cut(text, " ")
 	switch name {
-	case "/model", "/effort", "/context", "/compact", "/clear", "/fork", "/join":
+	case "/model", "/effort", "/context", "/compact", "/recap", "/clear", "/fork", "/join":
 		return true
 	}
 	return false
@@ -283,6 +283,13 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			return true, nil
 		}
 		return true, m.setOption(kind, v, !keep)
+	case "/recap":
+		if !m.rec.ok {
+			m.note("this agent does not give recaps")
+			return true, nil
+		}
+		m.note("asking for a recap…")
+		return true, m.recapCmd(true)
 	case "/context":
 		if !m.sess.ctxOK {
 			m.note("this agent does not report its context")

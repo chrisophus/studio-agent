@@ -22,17 +22,24 @@ Never suggest praise or thanks, a question to them, something only you would say
 
 Format: 2 to 12 words, in the user's own style and language. Reply with ONLY the suggestion, no quotes or explanation, or with nothing at all.`
 
-// suggestMaxTokens caps a suggestion's output, thinking included.
+// recapAsk is the instruction of a recap, after Claude Code's session recap:
+// what the person sees when they come back to the session.
+const recapAsk = `[harness] RECAP MODE. Do not run any command and do not continue the work. The user stepped away and is coming back. Recap in under 40 words, 1-2 plain sentences, no markdown. Lead with the overall goal and current task, then the one next action. Skip root-cause narrative, fix internals, secondary to-dos, and tangents.`
+
+// suggestMaxTokens caps a suggestion's or a recap's output, thinking included.
 const suggestMaxTokens = 2048
 
 // SuggestCall is a prepared suggestion: a copy of what the request needs, so
 // it can run while the session goes on.
 type SuggestCall struct {
+	kind   string // "suggest" or "recap", the ledger's kind
 	dir    string
 	client llm.Client
 	system string
 	msgs   []json.RawMessage
-	prefix int
+	prefix int  // the cached messages; 0 with cold
+	cold   bool // a recap asked for although the cache may be cold: sent with no cache marks
+	filter func(string) string
 }
 
 // PrepareSuggest readies the request for the user's likely next message, or
@@ -42,23 +49,54 @@ type SuggestCall struct {
 // The caller must keep the session idle while it runs; the request itself
 // (SuggestCall.Run) need not.
 func (s *Session) PrepareSuggest() (*SuggestCall, string) {
-	call, why := s.prepareSuggest()
+	var call *SuggestCall
+	why := "off"
+	if s.cfg.Suggests() {
+		call, why = s.prepareAside("suggest", suggestAsk, 2, true, false)
+		if call != nil {
+			call.filter = suggestionText
+		}
+	}
 	if why != "" && why != "off" {
 		s.event("suggest", map[string]any{"skipped": why})
 	}
 	return call, why
 }
 
-func (s *Session) prepareSuggest() (*SuggestCall, string) {
+// PrepareRecap readies the request for a recap of the session (the goal, the
+// current task and the next step, in a sentence or two), as PrepareSuggest
+// does, from the first reply on and whatever the last prompt's end. With
+// force (the person asked for it) a cold cache does not stop it: the request
+// then reads the whole context at the full input price.
+func (s *Session) PrepareRecap(force bool) (*SuggestCall, string) {
+	var call *SuggestCall
+	why := "off"
+	if s.cfg.Recaps() || force {
+		call, why = s.prepareAside("recap", recapAsk, 1, false, force)
+		if call != nil {
+			call.filter = recapText
+		}
+	}
+	if why != "" && why != "off" {
+		s.event("recap", map[string]any{"skipped": why, "force": force})
+	}
+	return call, why
+}
+
+// prepareAside is a request in the conversation's own words with ask added:
+// a suggestion or a recap. minReplies is how many replies there must be,
+// needOK whether the last prompt must have ended with one, cold whether it
+// may go out with the cache cold.
+func (s *Session) prepareAside(kind, ask string, minReplies int, needOK, cold bool) (*SuggestCall, string) {
+	if s.client == nil {
+		return nil, "no model"
+	}
+	warm := anthropicAPI(s.client.Model().API) && !s.Meta.LastCallAt.IsZero() && time.Since(s.Meta.LastCallAt) <= s.cacheTTL()-idleMargin
 	switch {
-	case !s.cfg.Suggests():
-		return nil, "off"
-	case s.client == nil || !anthropicAPI(s.client.Model().API):
+	case !cold && !anthropicAPI(s.client.Model().API):
 		return nil, "no prompt cache"
-	case !s.lastPromptOK:
+	case needOK && !s.lastPromptOK:
 		return nil, "last prompt did not end with a reply"
-	case s.Meta.LastCallAt.IsZero() || time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin:
-		return nil, "cache cold"
 	}
 	replies, prefix := 0, 0
 	for i := len(s.messages) - 1; i >= 0; i-- {
@@ -67,7 +105,11 @@ func (s *Session) prepareSuggest() (*SuggestCall, string) {
 		}
 		if json.Unmarshal(s.messages[i], &m) == nil && m.Role == "assistant" {
 			if replies == 0 {
-				if i != len(s.messages)-1 {
+				// A suggestion follows a reply. A recap may follow a turn that
+				// failed or was cancelled after commands ran, which leaves the
+				// conversation ending with their results: the ask is then a
+				// second user message, which the API joins to the first.
+				if i != len(s.messages)-1 && needOK {
 					return nil, "conversation does not end with a reply"
 				}
 				prefix = i
@@ -75,44 +117,68 @@ func (s *Session) prepareSuggest() (*SuggestCall, string) {
 			replies++
 		}
 	}
-	if replies < 2 {
+	if replies < minReplies {
 		return nil, "too early"
 	}
 	// The cache holds exactly the messages the last call sent.
 	if prefix == 0 || s.warmPrint != s.printOf(s.messages[:prefix]) {
+		warm = false
+	}
+	if !warm && !cold {
 		return nil, "cache cold"
 	}
-	msgs := append(append([]json.RawMessage(nil), s.messages...), s.client.UserMessage(suggestAsk, nil))
-	return &SuggestCall{dir: s.Dir, client: s.client, system: s.Meta.System, msgs: msgs, prefix: prefix}, ""
+	msgs := append(append([]json.RawMessage(nil), s.messages...), s.client.UserMessage(ask, nil))
+	call := &SuggestCall{kind: kind, dir: s.Dir, client: s.client, system: s.Meta.System, msgs: msgs, prefix: prefix, cold: !warm}
+	if call.cold {
+		call.prefix = 0
+	}
+	return call, ""
 }
 
-// Run asks the session's model for the suggestion in the conversation's own
-// request, reading the prompt cache and writing nothing to it. The cost goes
-// to the session's ledger as "suggest". text is empty when the model had no
-// good guess or its reply did not pass suggestionText.
+// Run asks the session's model in the conversation's own request, reading the
+// prompt cache and writing nothing to it (a cold recap marks nothing at all).
+// The cost goes to the session's ledger as the call's kind. text is empty when
+// the model had nothing good to say or its reply did not pass the filter.
 func (c *SuggestCall) Run(ctx context.Context) (text string, cost float64, err error) {
-	ctx = llm.CapMaxTokens(llm.CachePrefix(ctx, c.prefix), suggestMaxTokens)
+	if c.cold {
+		ctx = llm.NoCache(ctx)
+	} else {
+		ctx = llm.CachePrefix(ctx, c.prefix)
+	}
+	ctx = llm.CapMaxTokens(ctx, suggestMaxTokens)
 	reply, err := c.client.Send(ctx, c.system, c.msgs, true, llm.Events{})
 	m := c.client.Model()
 	if err != nil {
 		if ctx.Err() == nil {
-			charge(c.dir, "suggest", m.Model, llm.Usage{}, 0, err, nil)
+			charge(c.dir, c.kind, m.Model, llm.Usage{}, 0, err, nil)
 		}
 		return "", 0, err
 	}
 	cost = reply.Usage.Cost(m.PriceOf())
 	if reply.Stop == llm.StopEnd && len(reply.Calls) == 0 {
-		text = suggestionText(reply.Text)
+		text = c.filter(reply.Text)
 	}
-	// The reply and what became of it, to see why a guess was not shown.
-	charge(c.dir, "suggest", m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{
-		"stop": reply.Stop, "calls": len(reply.Calls), "reply": CutBytes(reply.Text, 300), "shown": text}))
+	// The reply and what became of it, to see why nothing was shown.
+	charge(c.dir, c.kind, m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{
+		"stop": reply.Stop, "calls": len(reply.Calls), "reply": CutBytes(reply.Text, 300), "shown": text, "cold": c.cold}))
 	return text, cost, nil
 }
 
+// recapText is the model's reply as a recap: plain text, or "" when there is
+// none or it is far longer than asked.
+func recapText(reply string) string {
+	t := strings.TrimSpace(suggestTag.ReplaceAllString(reply, ""))
+	t = strings.TrimSpace(recapLabel.ReplaceAllString(t, ""))
+	if t == "" || len(t) > 600 {
+		return ""
+	}
+	return strings.Join(strings.Fields(t), " ")
+}
+
 var (
-	suggestTag       = regexp.MustCompile(`(?i)</?suggestion>`)
+	suggestTag       = regexp.MustCompile(`(?i)</?(suggestion|recap)>`)
 	suggestLabel     = regexp.MustCompile(`(?i)^suggestion:\s*`)
+	recapLabel       = regexp.MustCompile(`(?i)^(recap|summary):\s*`)
 	suggestSentences = regexp.MustCompile(`[.!?]\s+[A-Z]`)
 	suggestPrefixed  = regexp.MustCompile(`^\w+:\s`)
 	suggestPraise    = regexp.MustCompile(`(?i)^(thanks|thank you|looks good|sounds good|that works|that worked|that's all|nice|great|perfect|makes sense|awesome|excellent)\b`)

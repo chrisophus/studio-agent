@@ -68,6 +68,7 @@ type (
 		ctxOK, compactOK bool
 		forkOK, joinOK   bool
 		suggestOK        bool
+		recapOK          bool
 		err              error
 	}
 	// backgroundMsg is the answer to ctrl-b: how many commands moved.
@@ -156,6 +157,7 @@ type model struct {
 	hist historyState
 	sess sessState
 	sugg suggestState
+	rec  recapState
 }
 
 func newModel(c conn, o options) *model {
@@ -312,6 +314,7 @@ func (m *model) connect() tea.Cmd {
 		forkOK := ir.AgentCapabilities.SessionCapabilities.Fork != nil
 		joinOK := metaTrue(ir.Meta, "join") || metaTrue(ir.AgentCapabilities.Meta, "join")
 		suggestOK := metaTrue(ir.Meta, "suggest") || metaTrue(ir.AgentCapabilities.Meta, "suggest")
+		recapOK := metaTrue(ir.Meta, "recap") || metaTrue(ir.AgentCapabilities.Meta, "recap")
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
 			// The session keeps the directory it started in; ask which.
@@ -324,7 +327,7 @@ func (m *model) connect() tea.Cmd {
 				}
 			}
 			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK}
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -335,7 +338,7 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK}
 	}
 }
 
@@ -419,7 +422,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sess.apply(msg.opts)
 			m.sess.ctxOK, m.sess.compactOK = msg.ctxOK, msg.compactOK
 			m.sess.forkOK, m.sess.joinOK = msg.forkOK, msg.joinOK
-			m.sugg.ok = msg.suggestOK
+			m.sugg.ok, m.rec.ok = msg.suggestOK, msg.recapOK
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
@@ -570,7 +573,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.queuedFork = nil
 			return m, m.fork(q.prompt, q.asSub)
 		}
-		return m, m.askSuggestion(msg)
+		return m, tea.Batch(m.askSuggestion(msg), m.recapTurnEnded(msg))
 
 	case agentGoneMsg:
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
@@ -591,10 +594,26 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tea.KeyMsg:
+		m.recapInput()
 		return m.key(msg)
 
 	case suggestMsg:
 		m.showSuggestion(msg)
+		return m, nil
+
+	case recapTickMsg:
+		return m, m.recapTick(msg)
+
+	case recapMsg:
+		m.recapDone(msg)
+		return m, nil
+
+	case tea.FocusMsg:
+		m.recapFocus(true)
+		return m, nil
+
+	case tea.BlurMsg:
+		m.recapFocus(false)
 		return m, nil
 	}
 	if m.sessionMsg(msg) {
@@ -807,6 +826,7 @@ var builtins = []acp.AvailableCommand{
 	{Name: "effort", Description: "show or set the effort (/effort <value>)"},
 	{Name: "context", Description: "show what the context holds"},
 	{Name: "compact", Description: "compact the context now (/compact [note])"},
+	{Name: "recap", Description: "a sentence or two on what this session is doing"},
 	{Name: "clear", Description: "start a new session with the same model and effort"},
 	{Name: "fork", Description: "follow a side thought in a copy of this session (/fork [message])"},
 	{Name: "join", Description: "return from a /fork, bringing a short note of it back (/join [what to bring])"},

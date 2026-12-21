@@ -227,7 +227,7 @@ func submitText(m *model, text string) {
 
 func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 33}) // the help box is 28 lines
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 34}) // the help box is 29 lines
 	m.Update(connectedMsg{sid: "s"})
 	for i := 0; i < 100; i++ {
 		m.tr.add(entry{kind: kindNote, text: "filler"})
@@ -242,7 +242,7 @@ func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 
 func TestNoSessionAndConnectingKeepInputAndSayWhy(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 33}) // the help box is 28 lines
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 34}) // the help box is 29 lines
 	submitText(m, "hello")
 	if m.input.Value() != "hello" || !strings.Contains(m.vp.View(), "still connecting") {
 		t.Fatalf("connecting: input %q\n%s", m.input.Value(), m.vp.View())
@@ -418,8 +418,8 @@ func TestSlashCompletion(t *testing.T) {
 	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
 
 	key("/")
-	if n := len(m.completions()); n != 14 {
-		t.Fatalf("/ matches %d, want 14", n)
+	if n := len(m.completions()); n != 15 {
+		t.Fatalf("/ matches %d, want 15", n)
 	}
 	if v := m.View(); !strings.Contains(v, "/help") {
 		t.Errorf("list not shown:\n%s", v)
@@ -504,10 +504,10 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
-	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 43 more") {
+	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 44 more") {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
-	for i := 0; i < 18; i++ {
+	for i := 0; i < 19; i++ {
 		m.key(tea.KeyMsg{Type: tea.KeyDown})
 	}
 	v = m.View()

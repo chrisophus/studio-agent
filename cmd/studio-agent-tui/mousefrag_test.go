@@ -129,3 +129,26 @@ func TestEscWaitsForACutMouseReport(t *testing.T) {
 		t.Error("a lone esc did not stop the turn")
 	}
 }
+
+// A focus report (ESC [ I or ESC [ O) whose ESC was read apart from the rest
+// does not reach the input as typed text, and typing O or I alone still does.
+func TestMouseGuardDropsCutFocusReports(t *testing.T) {
+	g := &mouseGuard{}
+	for _, text := range []string{"O", "I"} {
+		g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("["), Alt: true})
+		if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}); got != nil {
+			t.Errorf("alt+[ then %q: the %q reached the input", text, text)
+		}
+	}
+	for _, text := range []string{"[O", "[I"} {
+		if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}); got != nil {
+			t.Errorf("%q reached the input", text)
+		}
+	}
+	g2 := &mouseGuard{}
+	for _, text := range []string{"O", "I", "5"} {
+		if got := g2.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}); got == nil {
+			t.Errorf("typed %q was dropped", text)
+		}
+	}
+}
