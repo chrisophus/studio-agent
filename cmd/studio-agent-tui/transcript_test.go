@@ -79,3 +79,27 @@ func TestUserLineHasBackgroundAndFullWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestRunningCommandWithoutOutputSaysSo(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width = 80
+	m.tr.apply(acp.StartToolCall("c0", "replayed, never finished", acp.WithStartStatus(acp.ToolCallStatusInProgress)))
+	if out := m.render(); strings.Contains(out, "no output yet") {
+		t.Fatalf("an idle session has no command running:\n%s", out)
+	}
+	m.busy = true
+	m.tr.entries = nil
+	m.tr.apply(acp.StartToolCall("c1", "sleep 9", acp.WithStartStatus(acp.ToolCallStatusInProgress)))
+	if out := m.render(); !strings.Contains(out, "no output yet") {
+		t.Fatalf("a running command with no output must say so:\n%s", out)
+	}
+	m.tr.apply(acp.UpdateToolCall("c1", acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("line 1\n"))})))
+	if out := m.render(); strings.Contains(out, "no output yet") || !strings.Contains(out, "line 1") {
+		t.Fatalf("once output arrives it replaces the line:\n%s", out)
+	}
+	m.tr.apply(acp.StartToolCall("c2", "true", acp.WithStartStatus(acp.ToolCallStatusInProgress)))
+	m.tr.apply(acp.UpdateToolCall("c2", acp.WithUpdateStatus(acp.ToolCallStatusCompleted)))
+	if out := m.render(); strings.Contains(out, "no output yet") {
+		t.Fatalf("a finished command with no output must not say it:\n%s", out)
+	}
+}

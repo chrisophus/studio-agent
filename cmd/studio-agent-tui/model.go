@@ -1131,6 +1131,12 @@ func (m *model) render() string {
 	w := max(m.width, 20)
 	wrap := lipgloss.NewStyle().Width(w)
 	var parts []string
+	// A replayed call that never got its result stays in progress: only a
+	// session at work can have a command running.
+	working := m.busy
+	if m.viewing != nil {
+		working = m.viewing.state == "running"
+	}
 	for _, e := range m.cur().entries {
 		switch e.kind {
 		case kindUser:
@@ -1146,7 +1152,7 @@ func (m *model) render() string {
 		case kindError:
 			parts = append(parts, wrap.Render(failSty.Render("error: "+e.text)))
 		case kindTool:
-			parts = append(parts, m.renderTool(e, wrap))
+			parts = append(parts, m.renderTool(e, wrap, working))
 		}
 	}
 	return strings.Join(parts, "\n\n")
@@ -1210,7 +1216,7 @@ func (m *model) helpView(w int) string {
 	return boxSty.Width(max(w-4, 20)).Render(b.String())
 }
 
-func (m *model) renderTool(e entry, wrap lipgloss.Style) string {
+func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
 	mark, sty := "●", toolSty
 	switch e.status {
 	case acp.ToolCallStatusCompleted:
@@ -1219,6 +1225,11 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style) string {
 		sty = failSty
 	}
 	s := sty.Render(mark) + " " + toolSty.Render("$ "+e.title)
+	if working && strings.TrimSpace(e.text) == "" && e.status == acp.ToolCallStatusInProgress {
+		// Output streams in as the command writes it; until then say so, or
+		// ctrl-o seems to show only the commands before this one.
+		return wrap.Render(s + "\n" + dim.Render("  no output yet"))
+	}
 	if out := strings.TrimRight(e.text, "\n"); out != "" {
 		lines := strings.Split(out, "\n")
 		if !m.expanded && len(lines) > toolTail {
