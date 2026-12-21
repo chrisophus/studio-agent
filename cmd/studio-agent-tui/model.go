@@ -567,6 +567,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case joinMsg:
 		return m, m.joinDone(msg)
 
+	case forkEndedMsg:
+		if msg.err != nil {
+			m.note("ending the fork failed: " + errText(msg.err))
+		}
+		return m, nil
+
 	case turnDoneMsg:
 		if msg.sid != "" && msg.sid != m.sid {
 			m.parkedTurnDone(msg)
@@ -984,6 +990,9 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	switch text {
 	case "/quit", "/exit":
 		m.input.Reset()
+		if sb := m.viewing; sb != nil {
+			return m, m.quitSub(sb)
+		}
 		return m.tryQuit()
 	case "/help":
 		m.input.Reset()
@@ -1035,8 +1044,8 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 func (m *model) send(text string) tea.Cmd {
 	m.hist.add(text)
 	if sb := m.viewing; sb != nil {
-		if sb.state == "joined" {
-			m.note(fmt.Sprintf("agent %d joined and has ended; /main goes back (-resume %s continues it)", sb.n, sb.id))
+		if sb.over() {
+			m.note(fmt.Sprintf("agent %d has ended; /main goes back (-resume %s continues it)", sb.n, sb.id))
 			return nil
 		}
 		steer := sb.state == "running"

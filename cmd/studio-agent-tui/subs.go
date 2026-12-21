@@ -61,6 +61,10 @@ type sub struct {
 	joinKeep string
 }
 
+// over says whether /join or /quit ended the fork: nothing changes its state
+// after that.
+func (s *sub) over() bool { return s.state == "joined" || s.state == "ended" }
+
 // subState is the model's part that concerns sub-agents.
 type subState struct {
 	subsOn     bool
@@ -181,8 +185,8 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
 		}
 		s.turns, s.cost = j.Turns, j.CostUSD
-		if s.pending > 0 {
-			continue // our own turn is still running: a poll may predate it
+		if s.pending > 0 || s.over() {
+			continue // our own turn is still running (a poll may predate it), or it has ended
 		}
 		if s.settling {
 			if j.State == "running" {
@@ -235,7 +239,7 @@ func (m *model) turnEnded(msg subTurnDoneMsg) tea.Cmd {
 	if msg.err != nil {
 		s.tr.add(entry{kind: kindError, text: errText(msg.err)})
 	}
-	if s.pending == 0 {
+	if s.pending == 0 && !s.over() {
 		switch {
 		case msg.err != nil:
 			s.state = "failed"

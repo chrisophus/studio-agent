@@ -126,9 +126,32 @@ func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
 	r.type_("/agents 1\r")
 	r.waitFor("joined")
 	r.type_("more please\r")
-	r.waitFor("agent 1 joined and has ended")
+	r.waitFor("agent 1 has ended")
 	if n := r.llm.Requests(); n != 4 {
 		t.Errorf("%d requests: a joined fork took a message", n)
+	}
+}
+
+// /quit with a fork on screen ends the fork, not the program.
+func TestQuitInAForkEndsTheForkOnly(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Text: "first answer"},
+		fakellm.Step{Text: "the fork answers"},
+		fakellm.Step{Text: "main goes on"})
+	r.waitFor("ready")
+	r.type_("main work\r")
+	r.waitForAfter("first answer", "ready")
+	r.type_("/fork a side question\r")
+	r.waitFor("started: forked from this conversation")
+	r.type_("/agents 1\r")
+	r.waitFor("the fork answers")
+	r.waitForAfter("the fork answers", "ready")
+	r.type_("/quit\r")
+	r.waitFor("agent 1 ended without bringing a note back")
+	r.type_("carry on\r")
+	r.waitFor("main goes on")
+	if all := strings.Join(r.llm.Messages(2), "\n"); strings.Contains(all, "a side question") {
+		t.Errorf("main got the fork: %s", all)
 	}
 }
 

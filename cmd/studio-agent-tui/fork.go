@@ -365,8 +365,8 @@ func (m *model) joinSub(s *sub, keep string) tea.Cmd {
 	case !m.sess.joinOK:
 		m.note("this agent cannot join a side thread")
 		return nil
-	case s.state == "joined":
-		m.note(fmt.Sprintf("agent %d has joined already", s.n))
+	case s.over():
+		m.note(fmt.Sprintf("agent %d has ended already", s.n))
 		return nil
 	case m.sess.working == "joining":
 		m.note("a join is under way")
@@ -382,12 +382,48 @@ func (m *model) joinSub(s *sub, keep string) tea.Cmd {
 	return m.joinCall(s.id, m.sid, keep)
 }
 
+// forkEndedMsg says the fork /quit ended has closed.
+type forkEndedMsg struct {
+	fork acp.SessionId
+	err  error
+}
+
+// quitSub runs /quit with a sub-agent on screen: it does not quit the
+// program. A fork ends without bringing anything back (its turn, if any, is
+// stopped) and main is shown; any other sub-agent belongs to main's work, so
+// /quit only says how to leave it.
+func (m *model) quitSub(s *sub) tea.Cmd {
+	if !s.fork {
+		m.note("/quit quits from main: /main goes back to it")
+		return nil
+	}
+	if s.over() {
+		m.switchTo(nil)
+		return nil
+	}
+	running := s.state == "running"
+	s.state, s.joinWait = "ended", false
+	m.switchTo(nil)
+	m.note(fmt.Sprintf("agent %d ended without bringing a note back (-resume %s continues it); /quit here quits studio-agent", s.n, s.id))
+	m.layout()
+	id := s.id
+	return func() tea.Msg {
+		if running {
+			_ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id})
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := m.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: id})
+		return forkEndedMsg{id, err}
+	}
+}
+
 // joinMain runs /join in the main session: with one fork that has not joined
 // among the sub-agents, it joins that one.
 func (m *model) joinMain(keep string) tea.Cmd {
 	var open []*sub
 	for _, s := range m.subs {
-		if s.fork && s.state != "joined" {
+		if s.fork && !s.over() {
 			open = append(open, s)
 		}
 	}
