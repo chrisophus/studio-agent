@@ -252,6 +252,10 @@ func TestParentCancelKeepsTheOldSubAgentText(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-done
+	// Close the session so the sub-agent stops writing before the temp dir is removed.
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: parent}); err != nil {
+		t.Fatal(err)
+	}
 	events, _ := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(parent), agent.EventsFile))
 	if strings.Contains(string(events), `"by":"driver"`) {
 		t.Errorf("by driver on a parent cancel: %s", events)

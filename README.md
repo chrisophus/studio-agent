@@ -591,8 +591,10 @@ With the gate on, each command is checked before it runs:
    pushed, or change something outside the working directory that cannot be
    undone?" At or above `decision.confirm_threshold` (default 0.6) it is
    flagged. This costs one decision-model call per command (recorded in the
-   ledger). If the call fails the command runs, and the failure is in the
-   event log.
+   ledger). If the call fails it is tried once more (20 seconds each); if that
+   fails too, the command is put to the client like a flagged one, with the
+   reason "the decision model could not judge it (...)", so a slow or broken
+   decision model does not open the gate.
 
 A flagged command is put to the client with `session/request_permission`
 (allow once, allow for this session, reject). Allow for this session covers
@@ -771,11 +773,14 @@ the decision model is set up, the session looks at how long ago the last
 model call ended and what the new request is about. The prompt cache lives
 5 minutes (1 hour with `cache_ttl`), so after a longer pause the next call
 pays for the whole context again, and that is the cheap moment to shrink it.
-One question goes to the decision model (is the request a continuation of the
-recent messages?; event `idle_compact` with `p_related`). A request about
-something else compacts keeping the last 2 turns, at 20k tokens or more
-(cache cold) or 30k or more (cache warm). A related request after a cold
-cache compacts, keeping 6 turns, at 60k or more. When the decision model
+Two questions go to the decision model in one call: is the request a
+continuation of the recent messages, and does it ask for any work at all
+(event `idle_compact` with `p_related` and `p_task`)? A request about
+something else (below 0.3) that asks for work (0.5 or more) compacts keeping
+the last 2 turns, at 20k tokens or more
+(cache cold) or 30k or more (cache warm). A request that asks for nothing, a
+greeting or a test message, counts as related, so it does not throw away the
+work before it. A related request after a cold cache compacts, keeping 6 turns, at 60k or more. When the decision model
 fails, a cold cache compacts at 100k or more. The new request is given to the
 summary as what to keep, the compact event has `reason` `topic` or `idle`,
 and the conversation is saved first like any compaction. Set
@@ -793,7 +798,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `type` | When | Fields |
 | --- | --- | --- |
 | `prompt` | a prompt starts and ends | `phase` (`start` or `end`); at the end `stop` (a stop reason, `cancelled` or `error`), `seconds`, `usage` and `cost` (this prompt's, helpers included), and `error` when it failed |
-| `model` | each request to the loop's model that got a reply or failed | `tier`, `model`, `turn`, `first_byte_s` (seconds to the first streamed byte), `seconds` (retries included), `usage` (`in` uncached, `cache_read`, `cache_write`, `out`), `cost`, `stop`, `tool_calls`, `retries`, and `error` when it failed |
+| `model` | each request to the loop's model that got a reply or failed | `tier`, `model`, `turn`, `first_byte_s` (seconds to the first streamed byte), `seconds` (retries included), `usage` (`in` uncached, `cache_read`, `cache_write`, `out`), `cost`, `stop`, `tool_calls`, `retries`, `error` when it failed, and `prefix`, which compares the request with the session's last one: `system` (a hash of the model and system prompt), `same_system`, `messages` (sent), `last` (sent by the last request) and `kept` (unchanged from the start). A call that read nothing from the cache with `same_system` true and `kept` equal to `last` only added to the last request, so the API missed; otherwise the request changed from message `kept` on |
 | `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled` |
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone), `unsettled` (the next request failed for another reason, such as a network or server error or a cancel; the edit stays in the transcript but is not measured or watched) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported), `results_tokens` (an estimate of the tokens of the command results that followed the edit, from their bytes at the conversation's tokens per byte) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
 | `steer` | a message sent to a running prompt (`_meta.steer` on `session/prompt`) was added to the conversation | `length` (of the text), `iteration` (the model call of this prompt it joined) |
@@ -805,7 +810,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
-| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client; the decision model failed on a command | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list` or `model`), `reason`, `answer` (`allow_once`, `allow_session` or `reject`) and, for `model`, `p` and `threshold`; on failure `flagged: false` and `error` |
+| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session` or `reject`), for `model` `p` and `threshold`, and for `model_error` `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
 | `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |

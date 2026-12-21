@@ -61,3 +61,22 @@ func TestSettleHelpersWaitsOnlyForHungUpCallers(t *testing.T) {
 	}
 	s.untrackHelper(live)
 }
+
+// Stopping the session closes each helper's connection, which the reader also
+// sees as a hang-up: the reason logged is the stop.
+func TestHelperEndReasonPutsTheSessionStopFirst(t *testing.T) {
+	live, stop := context.WithCancel(context.Background())
+	defer stop()
+	open, closed := make(chan struct{}), make(chan struct{})
+	close(closed)
+	if got := helperEndReason(live, open); got != "answered" {
+		t.Errorf("answered: %q", got)
+	}
+	if got := helperEndReason(live, closed); got != "caller hung up" {
+		t.Errorf("hung up: %q", got)
+	}
+	stop()
+	if got := helperEndReason(live, closed); got != "session stopped serving helpers" {
+		t.Errorf("session closed, connection closed with it: %q", got)
+	}
+}

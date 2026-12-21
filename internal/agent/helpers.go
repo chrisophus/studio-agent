@@ -237,6 +237,11 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	// A sub-agent has no one to ask: with the gate on in the config, a flagged
 	// command counts as declined, so `studio-agent sub` is no way round it.
 	s.refuseUnasked = true
+	if parent == nil || parent.subHost == nil {
+		// No host keeps this session, so nothing else would close it: its helper
+		// socket and jobs end with the call.
+		defer s.Close()
+	}
 	ev := Events{}
 	var done func(string, error) bool
 	byDriver := false
@@ -434,20 +439,11 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	started := time.Now()
 	defer func() {
 		// Why the request ended is what a dropped connection cannot say.
-		why := "answered"
-		select {
-		case <-hungUp:
-			why = "caller hung up"
-		default:
-			if served.Err() != nil {
-				why = "session stopped serving helpers"
-			}
-		}
-		f := map[string]any{"kind": req.Kind, "why": why, "seconds": time.Since(started).Seconds()}
+		f := map[string]any{"kind": req.Kind, "why": helperEndReason(served, hungUp), "seconds": time.Since(started).Seconds()}
 		if res.Error != "" {
 			f["error"] = res.Error
 		}
-		s.event("helper_end", f)
+		s.mcpEvent("helper_end", f)
 		// Answered after the event, so a caller that reads the event log
 		// next finds the request there.
 		b, _ := json.Marshal(res)
@@ -456,7 +452,7 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	if err := json.Unmarshal(line, &req); err != nil {
 		res.Error = "bad helper request: " + err.Error()
 	} else {
-		s.event("helper_start", map[string]any{"kind": req.Kind})
+		s.mcpEvent("helper_start", map[string]any{"kind": req.Kind})
 		if strings.HasPrefix(req.Kind, "mcp_") {
 			res = s.runMCP(ctx, req)
 		} else if req.Kind == "browser" {
@@ -569,5 +565,20 @@ func (s *Session) settleHelpers() {
 		case <-c.done:
 		case <-time.After(helperSettleWait):
 		}
+	}
+}
+
+// helperEndReason says why a helper request ended. The session's stop comes
+// first: stopping closes the connection, which the reader also sees as a
+// hang-up.
+func helperEndReason(served context.Context, hungUp <-chan struct{}) string {
+	if served.Err() != nil {
+		return "session stopped serving helpers"
+	}
+	select {
+	case <-hungUp:
+		return "caller hung up"
+	default:
+		return "answered"
 	}
 }
