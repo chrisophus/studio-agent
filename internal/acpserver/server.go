@@ -56,11 +56,14 @@ type server struct {
 	// finds one by its own id.
 	subs  map[acp.SessionId][]*subInfo
 	subOf map[acp.SessionId]*subInfo
+	// suggests stop the running suggestion of a session; a prompt that
+	// starts on it does (see suggest).
+	suggests map[acp.SessionId]*context.CancelFunc
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, suggests: map[acp.SessionId]*context.CancelFunc{}}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
@@ -96,7 +99,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "suggest": s.cfg.Suggests(), "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -547,6 +550,10 @@ func (s *server) idle(ctx context.Context, id acp.SessionId) (func(), error) {
 		s.mu.Lock()
 		if !s.busy[id] {
 			s.busy[id] = true
+			if stop := s.suggests[id]; stop != nil {
+				(*stop)()
+				delete(s.suggests, id)
+			}
 			s.mu.Unlock()
 			return func() {
 				s.mu.Lock()
@@ -775,6 +782,50 @@ const ContextMethod = "_studio-agent/context"
 // runs on the session. A usage update follows with the new size.
 const CompactMethod = "_studio-agent/compact"
 
+// SuggestMethod is the extension method a client sends, when a prompt has
+// ended, for the message the user would likely type next. Params
+// {"sessionId": ...}; the reply is {"text": ..., "costUSD": ...}, with text
+// empty and "skipped" saying why when there is none (suggestions off, the
+// cache cold, a prompt running). A prompt that starts on the session cancels
+// the request, which then fails.
+const SuggestMethod = "_studio-agent/suggest"
+
+func (s *server) suggest(ctx context.Context, id acp.SessionId, sess *agent.Session) (any, error) {
+	// The request is prepared from the conversation while nothing else runs
+	// on it, and sent without holding the session.
+	s.mu.Lock()
+	if s.busy[id] {
+		s.mu.Unlock()
+		return map[string]any{"text": "", "skipped": "busy"}, nil
+	}
+	call, skipped := sess.PrepareSuggest()
+	if call == nil {
+		s.mu.Unlock()
+		return map[string]any{"text": "", "skipped": skipped}, nil
+	}
+	if stop := s.suggests[id]; stop != nil {
+		(*stop)()
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	mine := &cancel
+	s.suggests[id] = mine
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		// A newer request may have taken the slot.
+		if s.suggests[id] == mine {
+			delete(s.suggests, id)
+		}
+		s.mu.Unlock()
+		cancel()
+	}()
+	text, cost, err := call.Run(sctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": text, "costUSD": cost}, nil
+}
+
 func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
 	s.mu.Lock()
 	if s.busy[id] {
@@ -807,7 +858,7 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -834,6 +885,8 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return sess.Context(), nil
 	case CompactMethod:
 		return s.compactSession(ctx, p.SessionId, sess, p.Note)
+	case SuggestMethod:
+		return s.suggest(ctx, p.SessionId, sess)
 	case JoinMethod:
 		return s.joinSession(ctx, p.SessionId, sess, p.Parent, p.Note)
 	case JobStopMethod:
@@ -992,6 +1045,11 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			}
 			// Registered with busy, so a cancel cannot fall between them.
 			ctx, endPrompt = s.promptContext(ctx, p.SessionId)
+			// A suggestion for this message is no longer wanted.
+			if stop := s.suggests[p.SessionId]; stop != nil {
+				(*stop)()
+				delete(s.suggests, p.SessionId)
+			}
 			s.mu.Unlock()
 			if woke {
 				// Tell the client a turn it did not ask for has begun.

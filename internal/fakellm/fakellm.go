@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Step is one scripted model reply: bash commands to call, or final text.
@@ -23,6 +24,9 @@ type Step struct {
 	// Usage, when set, is the token counts the reply reports instead of
 	// the fixed defaults (10 uncached, 100 read, 5 written, 20 out).
 	Usage *Usage
+	// Delay holds the reply back this long, or until the request is
+	// cancelled, when it fails.
+	Delay time.Duration
 }
 
 // Usage is the tokens a scripted reply reports.
@@ -92,6 +96,13 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Unlock()
+	if st.Delay > 0 {
+		select {
+		case <-time.After(st.Delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if st.Status != 0 {
 		w.WriteHeader(st.Status)
 		_, _ = io.WriteString(w, st.Body)

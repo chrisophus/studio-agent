@@ -139,6 +139,7 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 	m.tr = transcript{entries: slices.Clone(p.tr.entries), usage: p.tr.usage}
 	m.tr.settle()
 	m.busy, m.cancelling, m.unprompted, m.turnFailed = false, false, false, false
+	m.dropSuggestion(false)
 	m.subState = subState{subsOn: p.subs.subsOn}
 	m.running = nil
 	if len(msg.opts) > 0 {
@@ -208,6 +209,7 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	m.parents = m.parents[:len(m.parents)-1]
 	m.sid, m.tr = p.sid, p.tr
 	m.busy, m.cancelling, m.unprompted, m.turnFailed = p.busy, p.cancelling, p.unprompted, p.turnFailed
+	m.dropSuggestion(false)
 	m.busySince, m.streamed = p.busySince, p.streamed
 	m.subState, m.running, m.sess = p.subs, p.running, p.sess
 	m.switchTo(m.viewing)

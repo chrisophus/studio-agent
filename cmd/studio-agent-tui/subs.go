@@ -306,7 +306,7 @@ func (m *model) switchTo(s *sub) {
 	m.viewing, m.agentsOpen = s, false
 	if s == nil {
 		m.mainReady = false
-		m.input.Placeholder = mainPlaceholder
+		m.input.Placeholder = m.mainPlaceholder()
 	} else {
 		m.input.Placeholder = fmt.Sprintf("Message agent %d (enter %s)", s.n, "steers it while it runs, else starts a new turn")
 	}
