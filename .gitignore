@@ -3,3 +3,5 @@ bin/
 dist/
 /cmd/studio-agent/studio-agent
 /cmd/studio-agent-tui/studio-agent-tui
+/studio-agent
+/studio-agent-tui
