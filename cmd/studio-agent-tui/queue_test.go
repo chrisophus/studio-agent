@@ -145,7 +145,7 @@ func TestQueueLineListsEachItem(t *testing.T) {
 		m.queue.steers = append(m.queue.steers, &pendingSteer{seq: i + 1, sid: m.sid, text: text})
 	}
 	got := strings.Split(m.queueLine(), "\n")
-	want := []string{"queued: 2 more before these", "queued: three", "queued: four", "queued: five", "queued: six  (↑ takes it back)"}
+	want := []string{"queued: 2 more before these", "queued: three", "queued: four", "queued: five", "queued: six  (↑ to edit)"}
 	if len(got) != len(want) {
 		t.Fatalf("lines %q", got)
 	}
@@ -156,5 +156,46 @@ func TestQueueLineListsEachItem(t *testing.T) {
 	}
 	if m.queueHeight() != 5 {
 		t.Errorf("height %d", m.queueHeight())
+	}
+}
+
+// Up brings back every queued message at once, one a line, above what is
+// typed; esc stopping the turn does the same.
+func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Commands: []string{"touch started; while [ ! -f go ]; do sleep 0.05; done"}},
+		fakellm.Step{Text: "all done"},
+		fakellm.Step{Commands: []string{"touch started2; while [ ! -f go2 ]; do sleep 0.05; done"}},
+		fakellm.Step{Text: "second done"})
+	r.waitFor("ready")
+	r.type_("long work\r")
+	r.waitForFile("started")
+	r.type_("first note\r")
+	r.type_("second note\r")
+	r.waitFor("queued: second note")
+	r.type_("draft")
+	r.type_(upKey)
+	time.Sleep(300 * time.Millisecond)
+	r.type_("\r") // sends the three lines as one steer
+	r.touch("go")
+	r.waitForAfter("all done", "ready")
+	msgs := r.llm.Messages(1)
+	last := msgs[len(msgs)-1]
+	if !strings.Contains(last, `first note\nsecond note\ndraft`) {
+		t.Errorf("the steer should be the queued messages and the draft, one a line: %s", last)
+	}
+
+	r.type_("more work\r")
+	r.waitForFile("started2")
+	r.type_("never sent\r")
+	r.waitFor("queued: never sent")
+	r.type_("\x1b")
+	r.waitFor("stopped")
+	time.Sleep(300 * time.Millisecond)
+	r.type_(" after all\r")
+	r.waitFor("second done")
+	all := strings.Join(r.llm.Messages(3), "\n")
+	if strings.Count(all, "never sent") != 1 || !strings.Contains(all, "never sent after all") {
+		t.Errorf("esc should have put the queued message back in the input: %s", all)
 	}
 }

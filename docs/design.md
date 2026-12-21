@@ -165,7 +165,10 @@ when the loop adds steers to the conversation (or runs one as a prompt), and
 `_studio-agent/unsteer` (`{"sessionId", "steerId"}`) removes one still queued,
 answering `{"removed": bool}`. The terminal client shows steers on `queued:`
 lines above the input, one each, until they are read, with the `/join` and `/fork` it
-holds for a turn's end; `up` in an empty input takes back the newest. Stopping
+holds for a turn's end; `up` on the input's first row takes back every
+unread message at once, one a line above the draft (as Claude Code does), or
+with none the newest `/join` or `/fork`, and esc stopping the turn takes the
+messages back the same way. Stopping
 a fork with esc does not run a `/join` waiting on it: the `/join` returns to
 the input.
 

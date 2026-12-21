@@ -39,10 +39,11 @@ type (
 		sid acp.SessionId
 		ids []string
 	}
-	// unsteerMsg is the agent's answer to taking a steer back.
-	unsteerMsg struct {
-		id      string
-		removed bool
+	// takeBackMsg is the agent's answer to taking messages back: which it
+	// gave back (the others its model has read).
+	takeBackMsg struct {
+		steers  []*pendingSteer
+		removed []bool
 		err     error
 	}
 	// steerFailedMsg is a steer the agent refused.
@@ -61,7 +62,8 @@ func (m *model) nextSeq() int {
 type queuedItem struct {
 	seq   int
 	label string
-	take  func() tea.Cmd // takes it off the queue
+	steer *pendingSteer  // set for a message
+	take  func() tea.Cmd // takes a command (/join, /fork) off the queue
 }
 
 // queuedHere is what waits for the session on screen, oldest first. In main
@@ -74,7 +76,7 @@ func (m *model) queuedHere() []queuedItem {
 	}
 	for _, p := range m.queue.steers {
 		if p.sid == here {
-			items = append(items, queuedItem{p.seq, oneLine(p.text), func() tea.Cmd { return m.takeSteer(p) }})
+			items = append(items, queuedItem{seq: p.seq, label: oneLine(p.text), steer: p})
 		}
 	}
 	for _, s := range m.subs {
@@ -83,7 +85,7 @@ func (m *model) queuedHere() []queuedItem {
 			if m.viewing == nil {
 				label = fmt.Sprintf("/join agent %d", s.n)
 			}
-			items = append(items, queuedItem{s.joinSeq, label, func() tea.Cmd {
+			items = append(items, queuedItem{seq: s.joinSeq, label: label, take: func() tea.Cmd {
 				s.joinWait = false
 				m.putBack(strings.TrimSpace("/join " + s.joinKeep))
 				return nil
@@ -91,7 +93,7 @@ func (m *model) queuedHere() []queuedItem {
 		}
 	}
 	if q := m.queuedFork; q != nil && m.viewing == nil {
-		items = append(items, queuedItem{q.seq, "/fork", func() tea.Cmd {
+		items = append(items, queuedItem{seq: q.seq, label: "/fork", take: func() tea.Cmd {
 			m.queuedFork = nil
 			m.putBack(strings.TrimSpace("/fork " + q.prompt))
 			return nil
@@ -120,7 +122,7 @@ func (m *model) queueLine() string {
 	for i, it := range items {
 		l := "queued: " + it.label
 		if i == len(items)-1 {
-			l = "queued: " + it.label + "  (↑ takes it back)"
+			l = "queued: " + it.label + "  (↑ to edit)"
 		}
 		lines = append(lines, l)
 	}
@@ -139,16 +141,58 @@ func (m *model) queueHeight() int {
 	return 0
 }
 
-// takeQueued takes the newest queued item back into the input. It says false
-// when nothing waits here.
+// takeQueued is up with something queued, as in Claude Code: every message
+// waiting here comes back into the input together, one a line, above what
+// is typed there already. With no message waiting it takes the newest /join
+// or /fork. It says false when nothing waits here.
 func (m *model) takeQueued() (bool, tea.Cmd) {
 	items := m.queuedHere()
 	if len(items) == 0 {
 		return false, nil
 	}
-	cmd := items[len(items)-1].take()
-	m.layout()
-	return true, cmd
+	if cmd := m.takeSteers(); cmd != nil {
+		return true, cmd
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].take != nil {
+			cmd := items[i].take()
+			m.layout()
+			return true, cmd
+		}
+	}
+	return true, nil // only messages already being taken back
+}
+
+// takeSteers asks the agent for every message queued here that its model has
+// not read; nil when there is none to ask for.
+func (m *model) takeSteers() tea.Cmd {
+	var ps []*pendingSteer
+	for _, it := range m.queuedHere() {
+		if it.steer != nil && !it.steer.taking {
+			it.steer.taking = true
+			ps = append(ps, it.steer)
+		}
+	}
+	if len(ps) == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		out := takeBackMsg{steers: ps, removed: make([]bool, len(ps))}
+		for i, p := range ps {
+			raw, err := m.conn.CallExtension(context.Background(), "_studio-agent/unsteer", map[string]any{"sessionId": p.sid, "steerId": p.id})
+			var r struct {
+				Removed bool `json:"removed"`
+			}
+			if err == nil {
+				err = json.Unmarshal(raw, &r)
+			}
+			if err != nil && out.err == nil {
+				out.err = err
+			}
+			out.removed[i] = r.Removed
+		}
+		return out
+	}
 }
 
 // putBack puts taken-back text in the input, or says where it went when the
@@ -160,25 +204,6 @@ func (m *model) putBack(text string) {
 		return
 	}
 	m.note("taken back: " + text)
-}
-
-// takeSteer asks the agent for a steer back; the text returns to the input
-// only once the agent says its model has not read it.
-func (m *model) takeSteer(p *pendingSteer) tea.Cmd {
-	if p.taking {
-		return nil
-	}
-	p.taking = true
-	return func() tea.Msg {
-		raw, err := m.conn.CallExtension(context.Background(), "_studio-agent/unsteer", map[string]any{"sessionId": p.sid, "steerId": p.id})
-		var r struct {
-			Removed bool `json:"removed"`
-		}
-		if err == nil {
-			err = json.Unmarshal(raw, &r)
-		}
-		return unsteerMsg{p.id, r.Removed, err}
-	}
 }
 
 // steerByID finds a pending steer, with its place in the list.
@@ -195,21 +220,39 @@ func (m *model) dropSteer(i int) {
 	m.queue.steers = append(m.queue.steers[:i:i], m.queue.steers[i+1:]...)
 }
 
-func (m *model) unsteerDone(msg unsteerMsg) {
-	i, p := m.steerByID(msg.id)
-	if p == nil {
-		m.note("too late to take that back: the agent has read it")
-		return
+// takeBackDone puts the messages the agent gave back into the input, in the
+// order they were sent, above what is typed there.
+func (m *model) takeBackDone(msg takeBackMsg) {
+	var texts []string
+	late := 0
+	for i, p := range msg.steers {
+		p.taking = false
+		j, still := m.steerByID(p.id)
+		if !msg.removed[i] {
+			if still == nil || msg.err == nil {
+				late++
+			}
+			continue
+		}
+		if still != nil {
+			m.dropSteer(j)
+		}
+		texts = append(texts, p.text)
 	}
-	p.taking = false
+	if len(texts) > 0 {
+		if cur := m.input.Value(); cur != "" {
+			texts = append(texts, cur)
+		}
+		m.input.SetValue(strings.Join(texts, "\n"))
+		m.input.CursorEnd()
+	}
 	switch {
 	case msg.err != nil:
-		m.note("could not take the message back: " + errText(msg.err))
-	case !msg.removed:
+		m.note("could not take every message back: " + errText(msg.err))
+	case late == 1 && len(msg.steers) == 1:
 		m.note("too late to take that back: the agent has read it")
-	default:
-		m.dropSteer(i)
-		m.putBack(p.text)
+	case late > 0:
+		m.note(fmt.Sprintf("%d of the messages were read already; the rest are back in the input", late))
 	}
 	m.layout()
 }
