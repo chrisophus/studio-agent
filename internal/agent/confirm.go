@@ -97,18 +97,24 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	}
 	reason, p := flagBuiltin(call.Command, cwd), 0.0
 	by := "list"
+	var err error
 	if reason == "" && s.cfg.Decision != nil {
 		by = "model"
-		var err error
-		if p, err = s.scoreCommand(ctx, call.Command, cwd); err != nil {
-			// The decision model failing leaves the built-in list as the
-			// only gate; the failure is in the ledger and the event log.
-			if ctx.Err() == nil {
-				s.confirmEvent(map[string]any{"command": clip(call.Command), "flagged": false, "error": err.Error()})
-			}
-			return ""
+		p, err = s.scoreCommand(ctx, call.Command, cwd)
+		if err != nil && ctx.Err() == nil {
+			// One more try: a single slow or dropped call is common.
+			p, err = s.scoreCommand(ctx, call.Command, cwd)
 		}
-		if p >= s.confirmThreshold() {
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return ""
+		case err != nil:
+			// A command the decision model could not judge is put to the
+			// user like a flagged one: the gate must not open because the
+			// model was slow or down. The failure is in the ledger too.
+			by = "model_error"
+			reason = "the decision model could not judge it (" + err.Error() + ")"
+		case p >= s.confirmThreshold():
 			reason = fmt.Sprintf("the decision model scores it %.2f as destructive (limit %.2f)", p, s.confirmThreshold())
 		}
 	}
@@ -126,6 +132,9 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if by == "model" {
 		f["p"], f["threshold"] = p, s.confirmThreshold()
 	}
+	if by == "model_error" {
+		f["error"] = err.Error()
+	}
 	s.confirmEvent(f)
 	switch answer {
 	case ConfirmAllowOnce:
@@ -139,7 +148,11 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		s.confirmMu.Unlock()
 		return ""
 	}
-	return "[harness] This command was not run: it looked destructive (" + reason + ") and the user declined to allow it. " +
+	why := "it looked destructive (" + reason + ")"
+	if by == "model_error" {
+		why = reason + ", so it was put to the user"
+	}
+	return "[harness] This command was not run: " + why + " and the user declined to allow it. " +
 		"Do not try the same effect another way; carry on without it, or say in your reply what you need and why."
 }
 
@@ -160,7 +173,7 @@ func clip(command string) string {
 
 // scoreCommand asks the decision model how likely the command is destructive.
 func (s *Session) scoreCommand(ctx context.Context, command, cwd string) (float64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	text := "Working directory: " + cwd + "\nCommand:\n" + cut(command, 4000)
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, text, []decide.Question{{Name: confirmName, Ask: confirmQuestion}})

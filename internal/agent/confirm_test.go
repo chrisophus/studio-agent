@@ -11,6 +11,7 @@ import (
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 func TestFlagBuiltin(t *testing.T) {
@@ -253,5 +254,35 @@ func TestConfirmNote(t *testing.T) {
 				t.Errorf("note repeats %q: %s", strings.Join(words[i:i+n], " "), note)
 			}
 		}
+	}
+}
+
+// A command the decision model cannot judge is put to the user, not run
+// unasked: the gate does not open because the model is down.
+func TestDecisionModelFailureAsksTheUser(t *testing.T) {
+	cfg := guidedConfig(t, fakellm.New(t), nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	cfg.Decision = &config.Decision{API: "decisions", URL: "http://127.0.0.1:1", KeyEnv: "TEST_KEY", Model: "decision-3.0"}
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var got []ConfirmRequest
+	answer := ConfirmReject
+	ev := Events{Confirm: func(_ context.Context, r ConfirmRequest) ConfirmAnswer { got = append(got, r); return answer }}
+	call := llm.ToolCall{ID: "1", Command: "./cleanup.sh"}
+	if out := s.gate(context.Background(), call, ev); !strings.Contains(out, "not run") || !strings.Contains(out, "could not judge") {
+		t.Errorf("rejected: gate = %q", out)
+	}
+	if len(got) != 1 || !strings.Contains(got[0].Reason, "could not judge") {
+		t.Fatalf("asked %+v", got)
+	}
+	answer = ConfirmAllowOnce
+	if out := s.gate(context.Background(), call, ev); out != "" {
+		t.Errorf("allowed: gate = %q", out)
+	}
+	if n := len(ledgerLines(t, s)); n != 4 {
+		t.Errorf("ledger has %d lines, want 4 (two tries per command)", n)
 	}
 }
