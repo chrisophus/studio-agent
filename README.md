@@ -1347,7 +1347,7 @@ rejects it (or press the option's number).
 
 | key | does |
 | --- | --- |
-| `enter` | send; while the agent works, the message steers it: it waits on a dim `queued:` line above the input until the model reads it, then shows in the conversation marked `(steer)` |
+| `enter` | send; while the agent works, the message steers it: it waits above the input on a dim `queued:` line of its own (the newest four show; older ones are counted) until the model reads it, then shows in the conversation marked `(steer)` |
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |

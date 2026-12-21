@@ -391,9 +391,7 @@ func (m *model) layout() {
 	if m.jobsLine() != "" {
 		inputH++
 	}
-	if m.queueLine() != "" {
-		inputH++
-	}
+	inputH += m.queueHeight()
 	if m.agentsLine() != "" {
 		inputH++
 	}

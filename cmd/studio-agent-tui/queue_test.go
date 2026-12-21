@@ -44,11 +44,11 @@ func TestUpTakesBackAQueuedSteer(t *testing.T) {
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("drop this\r")
-	r.waitFor(`queued: "drop this"`)
+	r.waitFor(`queued: drop this`)
 	r.type_(upKey)
 	time.Sleep(300 * time.Millisecond) // the agent gives it back
 	r.type_(" edited\r")
-	r.waitFor(`queued: "drop this edited"`)
+	r.waitFor(`queued: drop this edited`)
 	r.touch("go")
 	r.waitFor("all done")
 	r.waitFor("drop this edited  (steer)")
@@ -133,5 +133,28 @@ func TestUpTakesBackAQueuedFork(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.forks) != 1 {
 		t.Errorf("%d forks asked: the fork taken back ran", len(f.forks))
+	}
+}
+
+// Queued items stand one a line, the hint on the newest; past four the older
+// ones are counted.
+func TestQueueLineListsEachItem(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width = 60
+	for i, text := range []string{"one", "two", "three", "four", "five", "six"} {
+		m.queue.steers = append(m.queue.steers, &pendingSteer{seq: i + 1, sid: m.sid, text: text})
+	}
+	got := strings.Split(m.queueLine(), "\n")
+	want := []string{"queued: 2 more before these", "queued: three", "queued: four", "queued: five", "queued: six  (↑ takes it back)"}
+	if len(got) != len(want) {
+		t.Fatalf("lines %q", got)
+	}
+	for i := range want {
+		if !strings.Contains(got[i], want[i]) {
+			t.Errorf("line %d: %q, want %q", i, got[i], want[i])
+		}
+	}
+	if m.queueHeight() != 5 {
+		t.Errorf("height %d", m.queueHeight())
 	}
 }

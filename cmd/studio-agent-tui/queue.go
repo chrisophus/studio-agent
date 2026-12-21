@@ -74,7 +74,7 @@ func (m *model) queuedHere() []queuedItem {
 	}
 	for _, p := range m.queue.steers {
 		if p.sid == here {
-			items = append(items, queuedItem{p.seq, fmt.Sprintf("%q", cut(p.text, 40)), func() tea.Cmd { return m.takeSteer(p) }})
+			items = append(items, queuedItem{p.seq, oneLine(p.text), func() tea.Cmd { return m.takeSteer(p) }})
 		}
 	}
 	for _, s := range m.subs {
@@ -101,17 +101,42 @@ func (m *model) queuedHere() []queuedItem {
 	return items
 }
 
-// queueLine shows what waits, above the input.
+// maxQueueLines is how many queued items show above the input; older ones
+// are counted on one line.
+const maxQueueLines = 4
+
+// queueLine shows what waits above the input, one item a line, oldest first;
+// "" when nothing does.
 func (m *model) queueLine() string {
 	items := m.queuedHere()
 	if len(items) == 0 || m.perm != nil || m.quitJobs != nil {
 		return ""
 	}
-	labels := make([]string, len(items))
-	for i, it := range items {
-		labels[i] = it.label
+	var lines []string
+	if n := len(items) - maxQueueLines; n > 0 {
+		lines = append(lines, fmt.Sprintf("queued: %d more before these", n))
+		items = items[n:]
 	}
-	return dim.MaxWidth(max(m.width, 1)).Render("queued: " + strings.Join(labels, " · ") + "  (↑ takes back the last)")
+	for i, it := range items {
+		l := "queued: " + it.label
+		if i == len(items)-1 {
+			l = "queued: " + it.label + "  (↑ takes it back)"
+		}
+		lines = append(lines, l)
+	}
+	sty := dim.MaxWidth(max(m.width, 1))
+	for i, l := range lines {
+		lines[i] = sty.Render(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// queueHeight is the rows queueLine takes.
+func (m *model) queueHeight() int {
+	if l := m.queueLine(); l != "" {
+		return strings.Count(l, "\n") + 1
+	}
+	return 0
 }
 
 // takeQueued takes the newest queued item back into the input. It says false
