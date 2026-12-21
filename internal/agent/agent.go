@@ -178,6 +178,14 @@ type Session struct {
 	EndsWithTurn bool
 	// noHelpers is why the socket could not be served, for this prompt.
 	noHelpers string
+	// helpersMu guards stopHelpers, which ends the socket server (nil when
+	// none is running).
+	helpersMu   sync.Mutex
+	stopHelpers func()
+	// helperCalls are the helper requests being answered (guarded by
+	// helpersMu), so a prompt can wait at its end for those its commands
+	// left behind (see settleHelpers).
+	helperCalls map[*helperCall]struct{}
 	// eventErr is set once writing the event log has failed and been reported.
 	eventErr bool
 	// idleKeep is the number of turns the compaction running now keeps, when
@@ -1218,14 +1226,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 	}
 	s.ensureMCP(ctx, ev)
-	stopHelpers, err := s.serveHelpers(ctx)
-	if err != nil {
-		// The prompt still runs; the helpers answer that they are unavailable.
-		s.noHelpers = err.Error()
-		s.event("helpers_unavailable", map[string]any{"error": s.noHelpers})
-		stopHelpers = func() {}
-	}
-	defer func() { stopHelpers(); s.noHelpers = "" }()
+	// The socket outlives the turn: a sub-agent or job started in this turn
+	// still has to reach the session when the turn is over. Close ends it.
+	s.ensureHelpers()
+	defer func() { s.noHelpers = "" }()
+	defer s.settleHelpers()
 	// What background jobs said while the agent was idle comes with the prompt.
 	request := text
 	if note := s.jobNote(); note != "" {

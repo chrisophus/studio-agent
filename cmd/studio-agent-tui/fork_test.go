@@ -28,9 +28,9 @@ func TestForkAndJoinAnIdleSession(t *testing.T) {
 	r.waitForAfter("first answer", "ready")
 
 	r.type_("/fork a side question\r")
-	r.waitFor("forked from")
+	r.waitFor("started: forked from this conversation")
+	r.type_("/agents 1\r")
 	r.waitFor("the fork answers")
-	r.waitForAfter("the fork answers", "· side thread ·")
 	r.waitForAfter("the fork answers", "ready")
 	side := strings.Join(r.llm.Messages(1), "\n")
 	if !strings.Contains(side, "main work") || !strings.Contains(side, "first answer") || !strings.Contains(side, "a side question") {
@@ -75,7 +75,8 @@ func TestForkWhileTheOriginalWorks(t *testing.T) {
 		}
 	}
 	r.type_("/fork a side question\r")
-	r.waitFor("is working and goes on")
+	r.waitFor("the fork starts from its last completed step")
+	r.type_("/agents 1\r")
 	r.waitFor("the fork answers")
 	side := strings.Join(r.llm.Messages(1), "\n")
 	if !strings.Contains(side, "the long task") || !strings.Contains(side, "a side question") || strings.Contains(side, "touch started") {
@@ -85,17 +86,16 @@ func TestForkWhileTheOriginalWorks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.cwd, "go"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r.waitFor("finished its turn")
-	if strings.Contains(r.scr.text(), "the original is done") {
-		t.Error("the original's reply was drawn in the side thread")
-	}
+	r.waitFor("the fork answers")
+	r.type_("/main\r")
+	r.waitFor("the original is done") // the original kept working, on its own screen
 	if rest := strings.Join(r.llm.Messages(2), "\n"); strings.Contains(rest, "a side question") {
 		t.Errorf("the original's turn was disturbed:\n%s", rest)
 	}
 
+	r.type_("/agents 1\r")
 	r.type_("/join\r")
-	r.waitFor("back in")
-	r.waitFor("the original is done") // the original's own conversation is on screen again
+	r.waitFor("back in the main session")
 	r.waitFor("NOTE: from the side")
 	r.waitFor("is in this")
 }
@@ -211,5 +211,66 @@ func TestForkAndJoinAreListed(t *testing.T) {
 	m2.Update(m2.connect()())
 	if cmd := typeLine(m2, "/fork"); cmd != nil || !strings.Contains(text(m2, &m2.tr), "cannot fork") {
 		t.Errorf("/fork with an agent that cannot fork:\n%s", text(m2, &m2.tr))
+	}
+}
+
+// A fork the agent refuses because the session is mid-command is queued and
+// asked again, with its message, when the turn ends.
+func TestForkRefusedWhileWorkingIsQueued(t *testing.T) {
+	for _, why := range []string{
+		"session main is working on a prompt and its saved conversation ends with a command that has no result yet; fork it when the prompt ends",
+		"could not fork session main: it has not been saved yet",
+	} {
+		m, f := forkModel(t)
+		f.forkErr = why
+		m.busy = true
+
+		m.Update(typeLine(m, "/fork look elsewhere")())
+		if !strings.Contains(text(m, &m.tr), "queued") || m.queuedFork == nil || len(m.parents) != 0 {
+			t.Fatalf("%q: not queued:\n%s", why, text(m, &m.tr))
+		}
+		if cmd := typeLine(m, "/fork"); cmd != nil && len(f.forks) > 1 {
+			t.Fatalf("a second fork went out while the first waits")
+		}
+		_, cmd := m.Update(turnDoneMsg{sid: "main"})
+		if cmd == nil {
+			t.Fatalf("%q: the queued fork did not run when the turn ended", why)
+		}
+		m.Update(cmd())
+		f.mu.Lock()
+		n := len(f.forks)
+		f.mu.Unlock()
+		if n != 2 || m.queuedFork != nil {
+			t.Errorf("%q: forks asked %d, still queued %v", why, n, m.queuedFork != nil)
+		}
+	}
+}
+
+// A queued fork runs when the main session's turn ends even if a sub-agent is
+// on screen then, and is asked for as it was first asked (a sub-agent).
+func TestQueuedForkRunsWithASubAgentOnScreen(t *testing.T) {
+	m, f := forkModel(t)
+	m.subsOn = true
+	f.forkErr = "could not fork session main: it has not been saved yet"
+	m.busy = true
+	m.Update(typeLine(m, "/fork look elsewhere")())
+	if m.queuedFork == nil {
+		t.Fatalf("not queued:\n%s", text(m, &m.tr))
+	}
+	s := &sub{n: 1, id: "agent1", task: "other work", state: "running"}
+	m.subs = append(m.subs, s)
+	m.switchTo(s)
+	_, cmd := m.Update(turnDoneMsg{sid: "main"})
+	if cmd == nil {
+		t.Fatal("the queued fork waited although the turn ended")
+	}
+	cmd()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.forks) != 2 || string(f.forks[1].Meta["asSub"]) != "true" || string(f.forks[1].Meta["task"]) != `"look elsewhere"` {
+		t.Errorf("forks: %+v", f.forks)
+	}
+	if m.queuedFork != nil {
+		t.Error("still queued")
 	}
 }

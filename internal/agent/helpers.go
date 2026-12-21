@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/decide"
@@ -235,6 +237,11 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	// A sub-agent has no one to ask: with the gate on in the config, a flagged
 	// command counts as declined, so `studio-agent sub` is no way round it.
 	s.refuseUnasked = true
+	if parent == nil || parent.subHost == nil {
+		// No host keeps this session, so nothing else would close it: its helper
+		// socket and jobs end with the call.
+		defer s.Close()
+	}
 	ev := Events{}
 	var done func(string, error) bool
 	byDriver := false
@@ -339,6 +346,9 @@ func CallHelper(ctx context.Context, socket string, req HelperRequest) (HelperRe
 		if ctx.Err() != nil {
 			return HelperResult{}, ctx.Err()
 		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return HelperResult{}, fmt.Errorf("the agent closed the connection before it answered (it stopped serving helpers, or its session ended; helper_end in its events.jsonl says which): %w", err)
+		}
 		return HelperResult{}, fmt.Errorf("reading the agent's answer: %w", err)
 	}
 	return res, nil
@@ -409,20 +419,40 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	if err != nil {
 		return
 	}
+	call := s.trackHelper()
+	defer s.untrackHelper(call)
+	served := ctx // ends when the session stops serving
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	hungUp := make(chan struct{})
 	go func() {
 		// The helper sends nothing more; a read ends when it hangs up.
 		_, _ = rd.ReadByte()
+		close(hungUp)
+		close(call.hungUp)
 		cancel()
 	}()
 	var req HelperRequest
 	var res HelperResult
+	started := time.Now()
+	defer func() {
+		// Why the request ended is what a dropped connection cannot say.
+		f := map[string]any{"kind": req.Kind, "why": helperEndReason(served, hungUp), "seconds": time.Since(started).Seconds()}
+		if res.Error != "" {
+			f["error"] = res.Error
+		}
+		s.mcpEvent("helper_end", f)
+		// Answered after the event, so a caller that reads the event log
+		// next finds the request there.
+		b, _ := json.Marshal(res)
+		_, _ = conn.Write(append(b, '\n'))
+	}()
 	if err := json.Unmarshal(line, &req); err != nil {
 		res.Error = "bad helper request: " + err.Error()
 	} else {
+		s.mcpEvent("helper_start", map[string]any{"kind": req.Kind})
 		if strings.HasPrefix(req.Kind, "mcp_") {
 			res = s.runMCP(ctx, req)
 		} else if req.Kind == "browser" {
@@ -439,8 +469,6 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 			}
 		}
 	}
-	b, _ := json.Marshal(res)
-	_, _ = conn.Write(append(b, '\n'))
 }
 
 // runSub is RunHelper for a sub-agent started from this session.
@@ -450,4 +478,107 @@ func (s *Session) runSub(ctx context.Context, req HelperRequest) HelperResult {
 		res.Error = err.Error()
 	}
 	return res
+}
+
+// ensureHelpers starts the socket server if it is not running. A failure
+// is noted for the prompt and in the events; the prompt still runs.
+func (s *Session) ensureHelpers() {
+	s.helpersMu.Lock()
+	defer s.helpersMu.Unlock()
+	if s.stopHelpers != nil {
+		return
+	}
+	stop, err := s.serveHelpers(context.Background())
+	if err != nil {
+		s.noHelpers = err.Error()
+		s.event("helpers_unavailable", map[string]any{"error": s.noHelpers})
+		return
+	}
+	s.stopHelpers = stop
+}
+
+// closeHelpers ends the socket server; requests still running are cancelled
+// and recorded as ended by the session closing.
+func (s *Session) closeHelpers() {
+	s.helpersMu.Lock()
+	stop := s.stopHelpers
+	s.stopHelpers = nil
+	s.helpersMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+// helperCall is one helper request being answered.
+type helperCall struct {
+	hungUp chan struct{} // closed when the caller hangs up
+	done   chan struct{} // closed when the answer is over and logged
+}
+
+func (s *Session) trackHelper() *helperCall {
+	c := &helperCall{hungUp: make(chan struct{}), done: make(chan struct{})}
+	s.helpersMu.Lock()
+	if s.helperCalls == nil {
+		s.helperCalls = map[*helperCall]struct{}{}
+	}
+	s.helperCalls[c] = struct{}{}
+	s.helpersMu.Unlock()
+	return c
+}
+
+func (s *Session) untrackHelper(c *helperCall) {
+	s.helpersMu.Lock()
+	delete(s.helperCalls, c)
+	s.helpersMu.Unlock()
+	close(c.done)
+}
+
+// How long settleHelpers waits: for a caller's hang-up to arrive, and for a
+// request whose caller hung up to wind down.
+const (
+	helperHangUpWait = 300 * time.Millisecond
+	helperSettleWait = 10 * time.Second
+)
+
+// settleHelpers runs at the end of a prompt. The socket outlives the turn,
+// but a request whose caller was one of the turn's commands, killed or
+// finished, must not go on writing to the session after the prompt has
+// returned: it waits for those. A caller still there (a background job's
+// sub-agent) is left running.
+func (s *Session) settleHelpers() {
+	s.helpersMu.Lock()
+	calls := make([]*helperCall, 0, len(s.helperCalls))
+	for c := range s.helperCalls {
+		calls = append(calls, c)
+	}
+	s.helpersMu.Unlock()
+	deadline := time.Now().Add(helperHangUpWait)
+	for _, c := range calls {
+		select {
+		case <-c.done:
+			continue
+		case <-c.hungUp:
+		case <-time.After(time.Until(deadline)):
+			continue
+		}
+		select {
+		case <-c.done:
+		case <-time.After(helperSettleWait):
+		}
+	}
+}
+
+// helperEndReason says why a helper request ended. The session's stop comes
+// first: stopping closes the connection, which the reader also sees as a
+// hang-up.
+func helperEndReason(served context.Context, hungUp <-chan struct{}) string {
+	if served.Err() != nil {
+		return "session stopped serving helpers"
+	}
+	select {
+	case <-hungUp:
+		return "caller hung up"
+	default:
+		return "answered"
+	}
 }

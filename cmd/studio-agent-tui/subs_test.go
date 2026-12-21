@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,8 @@ type fakeAgent struct {
 	forks   []acp.UnstableForkSessionRequest
 	// forkMeta is the _meta of the answer to session/fork.
 	forkMeta acp.Meta
+	// forkErr, when set, fails the first session/fork with that message.
+	forkErr string
 }
 
 func (f *fakeAgent) Initialize(_ context.Context, r acp.InitializeRequest) (acp.InitializeResponse, error) {
@@ -45,6 +48,9 @@ func (f *fakeAgent) UnstableForkSession(_ context.Context, r acp.UnstableForkSes
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.forks = append(f.forks, r)
+	if f.forkErr != "" && len(f.forks) == 1 {
+		return acp.UnstableForkSessionResponse{}, errors.New(f.forkErr)
+	}
 	return acp.UnstableForkSessionResponse{SessionId: "fork1", Meta: f.forkMeta}, nil
 }
 func (f *fakeAgent) ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
