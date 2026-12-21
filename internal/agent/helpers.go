@@ -237,6 +237,11 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	// A sub-agent has no one to ask: with the gate on in the config, a flagged
 	// command counts as declined, so `studio-agent sub` is no way round it.
 	s.refuseUnasked = true
+	if parent == nil || parent.subHost == nil {
+		// No host keeps this session, so nothing else would close it: its helper
+		// socket and jobs end with the call.
+		defer s.Close()
+	}
 	ev := Events{}
 	var done func(string, error) bool
 	byDriver := false
@@ -438,7 +443,7 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 		if res.Error != "" {
 			f["error"] = res.Error
 		}
-		s.event("helper_end", f)
+		s.mcpEvent("helper_end", f)
 		// Answered after the event, so a caller that reads the event log
 		// next finds the request there.
 		b, _ := json.Marshal(res)
@@ -447,7 +452,7 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	if err := json.Unmarshal(line, &req); err != nil {
 		res.Error = "bad helper request: " + err.Error()
 	} else {
-		s.event("helper_start", map[string]any{"kind": req.Kind})
+		s.mcpEvent("helper_start", map[string]any{"kind": req.Kind})
 		if strings.HasPrefix(req.Kind, "mcp_") {
 			res = s.runMCP(ctx, req)
 		} else if req.Kind == "browser" {

@@ -77,7 +77,7 @@ func run() error {
 	// The agent's stderr is also kept in a file, the last run's, so a failure
 	// that leaves nothing on screen can still be read afterwards.
 	logPath := agentLogFile()
-	if logPath != "" {
+	if logPath != "" && !*list { // -list must not empty the last run's log
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err == nil {
 			if lf, err := os.Create(logPath); err == nil {
 				defer lf.Close()
