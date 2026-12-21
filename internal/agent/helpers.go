@@ -434,16 +434,7 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	started := time.Now()
 	defer func() {
 		// Why the request ended is what a dropped connection cannot say.
-		why := "answered"
-		select {
-		case <-hungUp:
-			why = "caller hung up"
-		default:
-			if served.Err() != nil {
-				why = "session stopped serving helpers"
-			}
-		}
-		f := map[string]any{"kind": req.Kind, "why": why, "seconds": time.Since(started).Seconds()}
+		f := map[string]any{"kind": req.Kind, "why": helperEndReason(served, hungUp), "seconds": time.Since(started).Seconds()}
 		if res.Error != "" {
 			f["error"] = res.Error
 		}
@@ -569,5 +560,20 @@ func (s *Session) settleHelpers() {
 		case <-c.done:
 		case <-time.After(helperSettleWait):
 		}
+	}
+}
+
+// helperEndReason says why a helper request ended. The session's stop comes
+// first: stopping closes the connection, which the reader also sees as a
+// hang-up.
+func helperEndReason(served context.Context, hungUp <-chan struct{}) string {
+	if served.Err() != nil {
+		return "session stopped serving helpers"
+	}
+	select {
+	case <-hungUp:
+		return "caller hung up"
+	default:
+		return "answered"
 	}
 }
