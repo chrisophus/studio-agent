@@ -143,8 +143,9 @@ type model struct {
 	expanded  bool
 	// perm is the question the agent is waiting on, if any.
 	perm *permMsg
-	// quitJobs is the running jobs quitting would stop, while the user is asked.
-	quitJobs []string
+	// quitAsk is what quitting would stop (a turn, sub-agents, open forks,
+	// jobs), one a line, while the user is asked.
+	quitAsk []string
 	// running is the background jobs now running, shown under the input box.
 	running []string
 	// quit is set once the user asked to leave while a turn ran.
@@ -284,7 +285,7 @@ func (m *model) fetchJobs() tea.Cmd {
 // jobsLine is the one line under the input box naming the running jobs, or
 // "" when there are none.
 func (m *model) jobsLine() string {
-	if len(m.running) == 0 || m.perm != nil || m.quitJobs != nil {
+	if len(m.running) == 0 || m.perm != nil || m.quitAsk != nil {
 		return ""
 	}
 	text := m.running[0]
@@ -401,7 +402,7 @@ func (m *model) layout() {
 	}
 	if m.perm != nil {
 		inputH = m.permHeight()
-	} else if m.quitJobs != nil {
+	} else if m.quitAsk != nil {
 		inputH = strings.Count(m.quitView(), "\n") + 1
 	}
 	m.vp.Width = m.width
@@ -568,10 +569,16 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case jobsMsg:
-		if msg.err != nil || len(msg.jobs) == 0 {
+		ask := m.quitStops()
+		if msg.err == nil {
+			for _, j := range msg.jobs {
+				ask = append(ask, "job "+j)
+			}
+		}
+		if len(ask) == 0 {
 			return m, tea.Quit
 		}
-		m.quitJobs = msg.jobs
+		m.quitAsk = ask
 		m.layout()
 		return m, nil
 
@@ -683,7 +690,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.perm != nil {
 		return m.permKey(k)
 	}
-	if m.quitJobs != nil {
+	if m.quitAsk != nil {
 		return m.quitKey(k)
 	}
 	if m.jobView != nil {
@@ -831,13 +838,36 @@ func (m *model) tryQuit() (tea.Model, tea.Cmd) {
 	}
 }
 
-// quitKey answers the question of whether to quit and stop the jobs.
+// quitStops is what quitting would stop besides the jobs: main's turn, the
+// sub-agents at work, and the forks not joined or ended.
+func (m *model) quitStops() []string {
+	var out []string
+	if m.busy {
+		out = append(out, "main's turn, at work now")
+	}
+	for _, s := range m.subs {
+		working := s.state == "running" || s.pending > 0
+		switch {
+		case s.fork && !s.over():
+			l := fmt.Sprintf("agent %d, a fork, not joined", s.n)
+			if working {
+				l += ", at work now"
+			}
+			out = append(out, l+" (-resume "+string(s.id)+" continues it)")
+		case !s.fork && working:
+			out = append(out, fmt.Sprintf("agent %d, a sub-agent at work: %s", s.n, oneLine(s.task)))
+		}
+	}
+	return out
+}
+
+// quitKey answers the question of whether to quit and stop what still runs.
 func (m *model) quitKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "y", "Y", "ctrl+c":
 		return m, tea.Quit
 	case "n", "N", "esc":
-		m.quitJobs = nil
+		m.quitAsk = nil
 		m.layout()
 	}
 	return m, nil
@@ -845,15 +875,16 @@ func (m *model) quitKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) quitView() string {
 	var b strings.Builder
-	b.WriteString(toolSty.Render(fmt.Sprintf("%d background job(s) still running; quitting stops them:", len(m.quitJobs))) + "\n")
-	for i, j := range m.quitJobs {
-		if i == 5 {
-			b.WriteString(fmt.Sprintf("  … and %d more\n", len(m.quitJobs)-5))
+	b.WriteString(toolSty.Render("quitting stops what still runs here:") + "\n")
+	w := max(m.width-8, 16)
+	for i, j := range m.quitAsk {
+		if i == 6 {
+			b.WriteString(fmt.Sprintf("  … and %d more\n", len(m.quitAsk)-6))
 			break
 		}
-		b.WriteString("  " + j + "\n")
+		b.WriteString("  " + cut(j, w) + "\n")
 	}
-	b.WriteString("y) quit and stop them   n) stay")
+	b.WriteString("y) quit and stop it all   n) stay")
 	return boxSty.Width(max(m.width-4, 20)).Render(b.String())
 }
 
@@ -1376,7 +1407,7 @@ func (m *model) View() string {
 	bottom := inputSty.Render(m.input.View())
 	if m.perm != nil {
 		bottom = m.permView()
-	} else if m.quitJobs != nil {
+	} else if m.quitAsk != nil {
 		bottom = m.quitView()
 	} else if m.jobView != nil {
 		return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.jobViewView()

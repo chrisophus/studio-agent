@@ -1426,10 +1426,12 @@ Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 
 Without the method none of this is shown, and the TUI behaves as before.
 
-Quitting (`/quit`, `ctrl+c` or `ctrl+d` when idle) stops the session's jobs, so
-the TUI first asks the agent which are running (`_studio-agent/jobs`, answered
-with `{"jobs": ["job 1: make test", ...]}`) and, if any are, shows them in a box:
-`y` quits and stops them, `n` or `esc` stays.
+Quitting (`/quit` in main, `ctrl+c` when idle, `ctrl+d` in an empty input)
+stops whatever still runs: main's turn, sub-agents at work, forks not joined
+(with the `-resume` that continues each), and the session's jobs (the TUI asks
+the agent which are running: `_studio-agent/jobs`, answered with
+`{"jobs": ["job 1: make test", ...]}`). If any of these are there, a box lists
+them first: `y` quits and stops it all, `n` or `esc` stays.
 
 `install.sh` installs it. Each release also has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or

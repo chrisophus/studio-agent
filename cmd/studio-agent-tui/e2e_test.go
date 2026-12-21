@@ -374,7 +374,8 @@ func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
 	r.waitFor("ready")
 
 	r.type_("/quit\r")
-	r.waitFor("1 background job(s) still running")
+	r.waitFor("quitting stops what still runs here")
+	r.waitFor("job ")
 	r.type_("n")
 	select {
 	case <-r.result:
@@ -633,5 +634,44 @@ func TestArrowKeysStayWithTheCursorInAMultiLineInput(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyUp})
 	if m.vp.YOffset != at {
 		t.Errorf("up scrolled the conversation from a multi-line input: %d -> %d", at, m.vp.YOffset)
+	}
+}
+
+// Quitting with a fork not joined, or with main at work, asks first, though
+// no job runs.
+func TestQuitWithAnOpenForkOrABusyTurnAsksFirst(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Text: "first answer"},
+		fakellm.Step{Text: "the fork answers"},
+		fakellm.Step{Commands: []string{"touch started; sleep 20"}},
+		fakellm.Step{Text: "stopped early"})
+	r.waitFor("ready")
+	r.type_("main work\r")
+	r.waitForAfter("first answer", "ready")
+	r.type_("/fork a side question\r")
+	r.waitFor("started: forked from this conversation")
+	r.type_("/agents 1\r")
+	r.waitForAfter("the fork answers", "ready")
+	r.type_("/main\r")
+	time.Sleep(300 * time.Millisecond)
+
+	r.type_("/quit\r")
+	r.waitFor("agent 1, a fork, not joined")
+	r.type_("n")
+	select {
+	case <-r.result:
+		t.Fatal("quit although the user said to stay")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	r.type_("long work\r")
+	r.waitForFile("started")
+	r.type_("\x04") // ctrl+d in an empty input
+	r.waitFor("main's turn, at work now")
+	r.type_("y")
+	select {
+	case <-r.result:
+	case <-time.After(10 * time.Second):
+		t.Fatal("did not quit after y")
 	}
 }

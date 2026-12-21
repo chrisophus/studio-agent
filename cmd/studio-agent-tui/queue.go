@@ -111,7 +111,7 @@ const maxQueueLines = 4
 // "" when nothing does.
 func (m *model) queueLine() string {
 	items := m.queuedHere()
-	if len(items) == 0 || m.perm != nil || m.quitJobs != nil {
+	if len(items) == 0 || m.perm != nil || m.quitAsk != nil {
 		return ""
 	}
 	var lines []string
