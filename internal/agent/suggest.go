@@ -42,6 +42,14 @@ type SuggestCall struct {
 // The caller must keep the session idle while it runs; the request itself
 // (SuggestCall.Run) need not.
 func (s *Session) PrepareSuggest() (*SuggestCall, string) {
+	call, why := s.prepareSuggest()
+	if why != "" && why != "off" {
+		s.event("suggest", map[string]any{"skipped": why})
+	}
+	return call, why
+}
+
+func (s *Session) prepareSuggest() (*SuggestCall, string) {
 	switch {
 	case !s.cfg.Suggests():
 		return nil, "off"
@@ -93,11 +101,13 @@ func (c *SuggestCall) Run(ctx context.Context) (text string, cost float64, err e
 		return "", 0, err
 	}
 	cost = reply.Usage.Cost(m.PriceOf())
-	charge(c.dir, "suggest", m.Model, reply.Usage, cost, nil, pricedExtra(m, nil))
-	if reply.Stop != llm.StopEnd || len(reply.Calls) > 0 {
-		return "", cost, nil
+	if reply.Stop == llm.StopEnd && len(reply.Calls) == 0 {
+		text = suggestionText(reply.Text)
 	}
-	return suggestionText(reply.Text), cost, nil
+	// The reply and what became of it, to see why a guess was not shown.
+	charge(c.dir, "suggest", m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{
+		"stop": reply.Stop, "calls": len(reply.Calls), "reply": CutBytes(reply.Text, 300), "shown": text}))
+	return text, cost, nil
 }
 
 var (
