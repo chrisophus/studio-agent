@@ -804,3 +804,7 @@ func unpushedWork(cwd string) bool {
 	out, err := run("rev-list", "--count", "@{upstream}..HEAD")
 	return err != nil || out != "0"
 }
+
+// RefuseUnasked makes a flagged command count as declined when no driver can
+// be asked, as for a sub-agent.
+func (s *Session) RefuseUnasked() { s.refuseUnasked = true }
