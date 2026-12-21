@@ -90,6 +90,7 @@ type job struct {
 	tail    []byte // the latest output, up to jobTail*4 bytes
 	flagged map[string]bool
 	exit    int
+	ended   time.Time
 	// stopped is set when the model stopped the job: its exit is no news.
 	stopped bool
 }
@@ -99,6 +100,9 @@ type notice struct {
 	job       int
 	text      string
 	delivered bool
+	// quiet: news the user made (a stop), which rides with the next prompt
+	// but does not wake the agent.
+	quiet bool
 }
 
 // jobSet is a session's jobs and their notices.
@@ -273,7 +277,7 @@ func (s *Session) HasJobNotices() bool {
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	for _, n := range js.notices {
-		if !n.delivered {
+		if !n.delivered && !n.quiet {
 			return true
 		}
 	}
@@ -406,6 +410,7 @@ func (s *Session) reapJob(j *job, wait func() error) {
 	}
 	j.mu.Lock()
 	j.exit = code
+	j.ended = time.Now()
 	stopped := j.stopped
 	j.mu.Unlock()
 	if !stopped {
@@ -830,4 +835,99 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 		return HelperResult{Stdout: strings.Join(ns, "\n") + "\n"}
 	}
 	return HelperResult{Error: "unknown job request " + req.Kind}
+}
+
+// JobDetail is what a client shows of one job: its state, how long it has
+// run, the command and the end of its output.
+type JobDetail struct {
+	ID      int     `json:"id"`
+	Name    string  `json:"name,omitempty"`
+	Command string  `json:"command"`
+	Watch   string  `json:"watch,omitempty"`
+	State   string  `json:"state"` // "running", "exited", "stopped"
+	Exit    int     `json:"exit"`
+	Seconds float64 `json:"seconds"`
+	// Draining: bash has exited but a process it started still holds the output.
+	Draining bool   `json:"draining,omitempty"`
+	Log      string `json:"log"`
+	// Output is the end of the job's log, at most jobDetailBytes, from a line start.
+	Output string `json:"output"`
+}
+
+// jobDetailBytes is how much of a job's log JobDetails returns.
+const jobDetailBytes = 16 << 10
+
+// JobDetails describes the session's jobs, oldest first, with the end of
+// each one's output when output is true.
+func (s *Session) JobDetails(output bool) []JobDetail {
+	js := s.jobSet()
+	js.mu.Lock()
+	jobs := slices.Clone(js.jobs)
+	js.mu.Unlock()
+	out := []JobDetail{}
+	for _, j := range jobs {
+		d := JobDetail{ID: j.id, Name: j.name, Command: j.command, Watch: j.watch, Log: j.log, State: "running"}
+		end := time.Now()
+		if !j.running() {
+			j.mu.Lock()
+			d.Exit, d.State = j.exit, "exited"
+			if j.stopped {
+				d.State = "stopped"
+			}
+			end = j.ended
+			j.mu.Unlock()
+			d.Draining = j.draining()
+		}
+		d.Seconds = end.Sub(j.started).Seconds()
+		if output {
+			d.Output = tailOfFile(j.log, jobDetailBytes)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// tailOfFile is the last max bytes of the file, from a line start where
+// there is one; "" when it cannot be read.
+func tailOfFile(path string, limit int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	from := max(st.Size()-limit, 0)
+	b := make([]byte, st.Size()-from)
+	n, _ := f.ReadAt(b, from)
+	t := string(b[:n])
+	if from > 0 {
+		if i := strings.IndexByte(t, '\n'); i >= 0 && i < len(t)-1 {
+			t = t[i+1:]
+		}
+	}
+	return strings.TrimRight(t, "\n")
+}
+
+// StopJobByUser stops job id for the person at the client. Unlike a stop by
+// the model, which asked for it, the model is told, with the next prompt; the
+// stop does not start a turn of its own.
+func (s *Session) StopJobByUser(id int) error {
+	j := s.findJob(id)
+	if j == nil {
+		return fmt.Errorf("no job %d", id)
+	}
+	if !j.running() && !j.draining() {
+		return fmt.Errorf("%s is not running", j.label())
+	}
+	stopJob(j)
+	js := s.jobSet()
+	js.mu.Lock()
+	js.notices = append(js.notices, notice{job: j.id, quiet: true,
+		text: fmt.Sprintf("%s `%s`: stopped by the user\nFull output: %s", j.label(), oneLine(j.command, 80), j.log)})
+	js.mu.Unlock()
+	s.mcpEvent("job", map[string]any{"id": j.id, "notice": "stopped by the user"})
+	return nil
 }

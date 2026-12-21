@@ -26,6 +26,9 @@ type fakeAgent struct {
 	forkMeta acp.Meta
 	// forkErr, when set, fails the first session/fork with that message.
 	forkErr string
+	// jobs is the answer to _studio-agent/jobs; stops records job_stop params.
+	jobs  string
+	stops []any
 }
 
 func (f *fakeAgent) Initialize(_ context.Context, r acp.InitializeRequest) (acp.InitializeResponse, error) {
@@ -74,9 +77,19 @@ func (f *fakeAgent) Cancel(_ context.Context, r acp.CancelNotification) error {
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeAgent) CallExtension(_ context.Context, method string, _ any) (json.RawMessage, error) {
+func (f *fakeAgent) CallExtension(_ context.Context, method string, p any) (json.RawMessage, error) {
 	if method == subsMethod {
 		return json.RawMessage(f.subs), nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if method == "_studio-agent/jobs" && f.jobs != "" {
+		return json.RawMessage(f.jobs), nil
+	}
+	if method == "_studio-agent/job_stop" {
+		f.stops = append(f.stops, p)
+		f.jobs = strings.Replace(f.jobs, `"state":"running"`, `"state":"stopped"`, 1)
+		return json.RawMessage(`{"stopped":4}`), nil
 	}
 	return json.RawMessage(`{}`), nil
 }

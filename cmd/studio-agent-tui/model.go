@@ -255,14 +255,15 @@ func (m *model) fetchJobs() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		raw, err := m.conn.CallExtension(ctx, "_studio-agent/jobs", map[string]any{"sessionId": sid})
+		raw, err := m.conn.CallExtension(ctx, "_studio-agent/jobs", map[string]any{"sessionId": sid, "details": true})
 		var r struct {
-			Jobs []string `json:"jobs"`
+			Jobs    []string    `json:"jobs"`
+			Details []jobDetail `json:"details"`
 		}
 		if err != nil || json.Unmarshal(raw, &r) != nil {
 			return nil
 		}
-		return runningJobsMsg{r.Jobs}
+		return jobsInfoMsg{r.Jobs, r.Details}
 	}
 }
 
@@ -368,6 +369,9 @@ func (m *model) layout() {
 		inputH++
 	}
 	inputH += m.agentsListHeight()
+	if m.jobView != nil {
+		inputH = m.jobViewHeight() + 3 // blank line + status bar
+	}
 	if m.perm != nil {
 		inputH = m.permHeight()
 	} else if m.quitJobs != nil {
@@ -496,6 +500,18 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnEnded(msg)
 		return m, nil
 
+	case jobsInfoMsg:
+		if !slices.Equal(m.jobs, msg.details) {
+			m.jobs = msg.details
+			m.agentsPick = min(m.agentsPick, max(m.agentsPicks()-1, 0))
+			m.layout()
+		}
+		return m.update(runningJobsMsg{msg.jobs})
+
+	case jobViewMsg, jobViewTickMsg, jobStoppedMsg:
+		cmd, _ := m.jobViewUpdate(msg)
+		return m, cmd
+
 	case runningJobsMsg:
 		if !slices.Equal(m.running, msg.jobs) {
 			m.running = msg.jobs
@@ -595,6 +611,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.quitJobs != nil {
 		return m.quitKey(k)
+	}
+	if m.jobView != nil {
+		return m.jobViewKey(k)
 	}
 	if m.agentsOpen {
 		return m.agentsKey(k)
@@ -1232,6 +1251,8 @@ func (m *model) View() string {
 		bottom = m.permView()
 	} else if m.quitJobs != nil {
 		bottom = m.quitView()
+	} else if m.jobView != nil {
+		return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.jobViewView()
 	}
 	if !m.agentsOpen { // the open list already shows the jobs and agents
 		if line := m.jobsLine(); line != "" {
