@@ -99,7 +99,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "suggest": s.cfg.Suggests(), "recap": true, "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "unsteer": true, "suggest": s.cfg.Suggests(), "recap": true, "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -124,6 +124,8 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 		// session/request_permission.
 		// "steer" tells a driver it may send a session/prompt with _meta.steer to a busy session
 		// (Prompt). A build without the field may refuse such a prompt.
+		// "unsteer": a steer sent with _meta.steerId can be taken back with
+		// UnsteerMethod until SteeredMethod says the model has it.
 		Meta: meta(agentMeta),
 	}, nil
 }
@@ -790,6 +792,21 @@ const CompactMethod = "_studio-agent/compact"
 // the request, which then fails.
 const SuggestMethod = "_studio-agent/suggest"
 
+// UnsteerMethod is the extension method a client sends to take back a steer
+// it sent with _meta.steerId: {"sessionId": ..., "steerId": ...}. The reply
+// is {"removed": bool}; false means the model has seen it already (or it
+// never queued). SteeredMethod tells the client when a steer is past taking
+// back: {"sessionId": ..., "steerIds": [...]}.
+const (
+	UnsteerMethod = "_studio-agent/unsteer"
+	SteeredMethod = "_studio-agent/steered"
+)
+
+// notifySteered tells the client its steers are in the conversation.
+func (s *server) notifySteered(id acp.SessionId, ids []string) {
+	_ = s.conn.NotifyExtension(s.ctx, SteeredMethod, map[string]any{"sessionId": id, "steerIds": ids})
+}
+
 // RecapMethod is the extension method a client sends for a sentence or two
 // on what the session is doing, to show a person coming back to it. Params
 // {"sessionId": ..., "force": bool}; the reply is as SuggestMethod's. With
@@ -883,7 +900,7 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -894,6 +911,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		Output    bool          `json:"output"`
 		ID        int           `json:"id"`
 		Force     bool          `json:"force"`
+		SteerID   string        `json:"steerId"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, invalid("bad params: %v", err)
@@ -915,6 +933,8 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return s.aside(ctx, p.SessionId, "suggest", sess.PrepareSuggest)
 	case RecapMethod:
 		return s.aside(ctx, p.SessionId, "recap", func() (*agent.SuggestCall, string) { return sess.PrepareRecap(p.Force) })
+	case UnsteerMethod:
+		return map[string]bool{"removed": sess.Unsteer(p.SteerID)}, nil
 	case JoinMethod:
 		return s.joinSession(ctx, p.SessionId, sess, p.Parent, p.Note)
 	case JobStopMethod:
@@ -1055,7 +1075,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		}
 	}
 	var steer bool
+	var steerID string
 	_ = json.Unmarshal(p.Meta["steer"], &steer)
+	_ = json.Unmarshal(p.Meta["steerId"], &steerID)
 	var endPrompt func()
 	for {
 		s.mu.Lock()
@@ -1097,7 +1119,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			s.mu.Unlock()
 			return acp.PromptResponse{}, invalid("a steer needs text or an image")
 		}
-		queued := sess.Steer(text, images)
+		queued := sess.SteerID(steerID, text, images)
 		s.mu.Unlock()
 		if queued {
 			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
@@ -1117,6 +1139,10 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		s.mu.Unlock()
 	}()
 	defer endPrompt()
+	if steerID != "" {
+		// A steer that runs as a prompt of its own is past taking back too.
+		s.notifySteered(p.SessionId, []string{steerID})
+	}
 
 	text, images := promptParts(p.Prompt)
 	text = expandSkill(text, sess.Skills())
@@ -1223,6 +1249,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 	var snapMu sync.Mutex
 	snaps := map[string]*snapshot{}
 	ev := agent.Events{
+		Steered:  func(ids []string) { s.notifySteered(id, ids) },
 		Deadline: deadline,
 		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },

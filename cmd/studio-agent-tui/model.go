@@ -69,6 +69,7 @@ type (
 		forkOK, joinOK   bool
 		suggestOK        bool
 		recapOK          bool
+		unsteerOK        bool
 		err              error
 	}
 	// backgroundMsg is the answer to ctrl-b: how many commands moved.
@@ -154,10 +155,11 @@ type model struct {
 	pick int
 	subState
 	forkState
-	hist historyState
-	sess sessState
-	sugg suggestState
-	rec  recapState
+	hist  historyState
+	queue queueState
+	sess  sessState
+	sugg  suggestState
+	rec   recapState
 }
 
 func newModel(c conn, o options) *model {
@@ -323,6 +325,7 @@ func (m *model) connect() tea.Cmd {
 		joinOK := metaTrue(ir.Meta, "join") || metaTrue(ir.AgentCapabilities.Meta, "join")
 		suggestOK := metaTrue(ir.Meta, "suggest") || metaTrue(ir.AgentCapabilities.Meta, "suggest")
 		recapOK := metaTrue(ir.Meta, "recap") || metaTrue(ir.AgentCapabilities.Meta, "recap")
+		unsteerOK := metaTrue(ir.Meta, "unsteer") || metaTrue(ir.AgentCapabilities.Meta, "unsteer")
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
 			// The session keeps the directory it started in; ask which.
@@ -335,7 +338,7 @@ func (m *model) connect() tea.Cmd {
 				}
 			}
 			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK}
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -346,11 +349,13 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 	}
 }
 
-func (m *model) promptCmd(sid acp.SessionId, text string, steer bool) tea.Cmd {
+// promptCmd sends a prompt, or a steer when steer is set; steerID names a
+// steer the user may take back.
+func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID string) tea.Cmd {
 	// Decided now: by the time the turn ends another session may be on screen
 	// (/fork), and the turn still ended in this one.
 	isSub := sid != m.sid
@@ -358,9 +363,16 @@ func (m *model) promptCmd(sid acp.SessionId, text string, steer bool) tea.Cmd {
 		req := acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
 		if steer {
 			req.Meta = acp.Meta{"steer": json.RawMessage("true")}
+			if steerID != "" {
+				id, _ := json.Marshal(steerID)
+				req.Meta["steerId"] = id
+			}
 		}
 		resp, err := m.conn.Prompt(context.Background(), req)
 		if steer {
+			if err != nil && steerID != "" {
+				return steerFailedMsg{steerID, err}
+			}
 			return nil // the running turn took it; that turn's end is what matters
 		}
 		if isSub {
@@ -377,6 +389,9 @@ func (m *model) layout() {
 	m.input.SetWidth(m.width - 2)
 	inputH := m.input.Height() + 4 + m.completionHeight() // box borders + blank line + status bar + list
 	if m.jobsLine() != "" {
+		inputH++
+	}
+	if m.queueLine() != "" {
 		inputH++
 	}
 	if m.agentsLine() != "" {
@@ -431,6 +446,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sess.ctxOK, m.sess.compactOK = msg.ctxOK, msg.compactOK
 			m.sess.forkOK, m.sess.joinOK = msg.forkOK, msg.joinOK
 			m.sugg.ok, m.rec.ok = msg.suggestOK, msg.recapOK
+			m.queue.unsteerOK = msg.unsteerOK
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
@@ -482,6 +498,18 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.refresh()
+		return m, nil
+
+	case steeredMsg:
+		m.steered(msg)
+		return m, nil
+
+	case unsteerMsg:
+		m.unsteerDone(msg)
+		return m, nil
+
+	case steerFailedMsg:
+		m.steerFailed(msg)
 		return m, nil
 
 	case wokenMsg:
@@ -727,6 +755,13 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if cs := m.completions(); len(cs) > 0 {
 			m.choose(k.String(), cs)
 			return m, nil
+		}
+		// Up from an empty input takes back what waits, newest first, before
+		// it walks the messages sent before.
+		if k.String() == "up" && m.input.Value() == "" {
+			if ok, cmd := m.takeQueued(); ok {
+				return m, cmd
+			}
 		}
 		// With one visual row typed (no newline, no soft wrap) the arrows have no cursor to move: up and down
 		// walk the messages sent before, and down from an empty input opens the agents and jobs. In a longer
@@ -1049,11 +1084,14 @@ func (m *model) send(text string) tea.Cmd {
 			return nil
 		}
 		steer := sb.state == "running"
-		label := text
-		if steer {
-			label += "  (steer)"
+		steerID := m.queueSteer(sb.id, text, steer)
+		if steerID == "" {
+			label := text
+			if steer {
+				label += "  (steer)"
+			}
+			sb.tr.add(entry{kind: kindUser, text: label})
 		}
-		sb.tr.add(entry{kind: kindUser, text: label})
 		sb.state = "running"
 		var tick tea.Cmd
 		if !steer {
@@ -1064,15 +1102,18 @@ func (m *model) send(text string) tea.Cmd {
 		m.vp.GotoBottom()
 		m.refresh()
 		m.layout()
-		return tea.Batch(tick, m.promptCmd(sb.id, text, steer))
+		return tea.Batch(tick, m.promptCmd(sb.id, text, steer, steerID))
 	}
 	m.turnFailed = false
 	steer := m.busy
-	label := text
-	if steer {
-		label += "  (steer)"
+	steerID := m.queueSteer(m.sid, text, steer)
+	if steerID == "" {
+		label := text
+		if steer {
+			label += "  (steer)"
+		}
+		m.tr.add(entry{kind: kindUser, text: label})
 	}
-	m.tr.add(entry{kind: kindUser, text: label})
 	var tick tea.Cmd
 	if !m.busy {
 		tick = m.startWork()
@@ -1081,7 +1122,8 @@ func (m *model) send(text string) tea.Cmd {
 	m.dropSuggestion(false)
 	m.vp.GotoBottom()
 	m.refresh()
-	return tea.Batch(tick, m.promptCmd(m.sid, text, steer))
+	m.layout()
+	return tea.Batch(tick, m.promptCmd(m.sid, text, steer, steerID))
 }
 
 // permKey answers the agent's question: the number of an option, or the
@@ -1337,6 +1379,9 @@ func (m *model) View() string {
 		bottom = m.quitView()
 	} else if m.jobView != nil {
 		return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.jobViewView()
+	}
+	if line := m.queueLine(); line != "" {
+		bottom = line + "\n" + bottom
 	}
 	if !m.agentsOpen { // the open list already shows the jobs and agents
 		if line := m.jobsLine(); line != "" {

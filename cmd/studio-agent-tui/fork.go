@@ -48,6 +48,7 @@ type forkState struct {
 
 // queuedFork is a /fork waiting for the turn to end, as it was asked.
 type queuedFork struct {
+	seq    int
 	prompt string
 	asSub  bool
 }
@@ -121,7 +122,7 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 	defer m.layout()
 	if msg.err != nil {
 		if msg.from == m.sid && m.busy && refusedWhileWorking(msg.err) {
-			m.queuedFork = &queuedFork{prompt: msg.prompt, asSub: msg.askedSub}
+			m.queuedFork = &queuedFork{seq: m.nextSeq(), prompt: msg.prompt, asSub: msg.askedSub}
 			m.note("the session is mid-command; /fork is queued and runs when the turn ends")
 			return nil
 		}
@@ -214,6 +215,7 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	}
 	if s := m.subByID(msg.fork); s != nil && s.fork {
 		s.state, s.joinWait = "joined", false
+		m.forgetSteers(s.id)
 		if m.viewing == s {
 			m.switchTo(nil)
 		}
@@ -351,7 +353,7 @@ func (m *model) forkAsSub(msg forkMsg) tea.Cmd {
 	}
 	s.state, s.pending = "running", s.pending+1
 	s.tr.add(entry{kind: kindUser, text: msg.prompt})
-	return m.promptCmd(s.id, msg.prompt, false)
+	return m.promptCmd(s.id, msg.prompt, false, "")
 }
 
 // joinSub runs /join for a fork that is a sub-agent: the agent writes a note
@@ -372,8 +374,8 @@ func (m *model) joinSub(s *sub, keep string) tea.Cmd {
 		m.note("a join is under way")
 		return nil
 	case s.state == "running":
-		s.joinWait, s.joinKeep = true, keep
-		m.note(fmt.Sprintf("agent %d is working: it joins when its turn ends (esc in its view stops the turn)", s.n))
+		s.joinWait, s.joinKeep, s.joinSeq = true, keep, m.nextSeq()
+		m.note(fmt.Sprintf("agent %d is working: it joins when its turn ends (↑ takes the /join back)", s.n))
 		m.layout()
 		return nil
 	}
@@ -403,6 +405,7 @@ func (m *model) quitSub(s *sub) tea.Cmd {
 	}
 	running := s.state == "running"
 	s.state, s.joinWait = "ended", false
+	m.forgetSteers(s.id)
 	m.switchTo(nil)
 	m.note(fmt.Sprintf("agent %d ended without bringing a note back (-resume %s continues it); /quit here quits studio-agent", s.n, s.id))
 	m.layout()

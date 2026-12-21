@@ -158,6 +158,17 @@ for the next prompt (in memory only), and the event log says so
 prompt. Without the flag a busy session still refuses. This is the agent's
 only mid-turn input; interrupting is `session/cancel`.
 
+A steer can be taken back until the model has read it. A client that sees
+`"unsteer": true` on `initialize` names each steer (`_meta.steerId`); the
+server tells it with `_studio-agent/steered` (`{"sessionId", "steerIds"}`)
+when the loop adds steers to the conversation (or runs one as a prompt), and
+`_studio-agent/unsteer` (`{"sessionId", "steerId"}`) removes one still queued,
+answering `{"removed": bool}`. The terminal client shows steers on a `queued:`
+line above the input until they are read, with the `/join` and `/fork` it
+holds for a turn's end; `up` in an empty input takes back the newest. Stopping
+a fork with esc does not run a `/join` waiting on it: the `/join` returns to
+the input.
+
 A sub-agent is a session in the same process. When the driver sent
 `clientCapabilities._meta.subSessions`, each session gets a `SubHost` (the ACP
 server): `helperSub` tells it before the sub-agent's first turn, and the server

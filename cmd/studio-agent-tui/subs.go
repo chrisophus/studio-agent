@@ -59,6 +59,7 @@ type sub struct {
 	// joinKeep, when its turn ends.
 	joinWait bool
 	joinKeep string
+	joinSeq  int // its place among what is queued
 }
 
 // over says whether /join or /quit ended the fork: nothing changes its state
@@ -256,6 +257,18 @@ func (m *model) turnEnded(msg subTurnDoneMsg) tea.Cmd {
 	m.layout()
 	if s.pending == 0 && s.joinWait {
 		s.joinWait = false
+		if msg.stop == acp.StopReasonCancelled && msg.err == nil {
+			// Stopped by hand: whether to join still is the user's call.
+			text := strings.TrimSpace("/join " + s.joinKeep)
+			if m.viewing == s && m.input.Value() == "" {
+				m.input.SetValue(text)
+				m.input.CursorEnd()
+				m.note(fmt.Sprintf("agent %d stopped; the queued /join is back in the input (enter joins)", s.n))
+			} else {
+				m.note(fmt.Sprintf("agent %d stopped; the queued /join did not run", s.n))
+			}
+			return nil
+		}
 		return m.joinSub(s, s.joinKeep)
 	}
 	return nil
