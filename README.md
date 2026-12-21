@@ -765,6 +765,22 @@ automatic compaction happens.
   "skipped": "nothing to compact"}` when there is nothing before the kept turns.
   Unlike the automatic one it never falls back to cutting command results: if
   the note cannot be written, it is an error and the conversation is unchanged.
+- `_studio-agent/suggest`, params `{"sessionId"}`, asks for the message the
+  user would likely type next, as Claude Code's prompt suggestions do: 2 to 12
+  words such as `run the tests` or `commit this`, or nothing. A client sends it
+  when a prompt has ended. It answers `{"text", "costUSD"}`, with `text` empty
+  when the model had no good guess or the guess failed the filters (praise,
+  questions, the agent's own voice, more than one sentence, single words other
+  than `yes`, `push` and the like), or `{"text": "", "skipped": <why>}` with no
+  model call: suggestions off, a prompt running, fewer than two replies, the
+  last prompt ended in an error, a cancel or a limit, or the prompt cache may
+  be cold. The request is the conversation's own with one more message, on the
+  session's model, so it reads the cache the last call left and writes nothing
+  new: about one cache read of the context (a tenth of the input price), plus a
+  few hundred tokens. It is charged to the ledger as `suggest`. A prompt that
+  starts on the session cancels it (the request then fails). The initialize
+  `_meta` has `"suggest": true` while suggestions are on; set `"suggest":
+  false` in the config file to turn them off.
 
 **Idle and topic compaction.** Before the first model call of a prompt, when
 the decision model is set up, the session looks at how long ago the last
@@ -1315,6 +1331,7 @@ rejects it (or press the option's number).
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
+| `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
 | `up` / `down` | in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |

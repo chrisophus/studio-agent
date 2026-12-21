@@ -67,6 +67,7 @@ type (
 		opts             []acp.SessionConfigOption
 		ctxOK, compactOK bool
 		forkOK, joinOK   bool
+		suggestOK        bool
 		err              error
 	}
 	// backgroundMsg is the answer to ctrl-b: how many commands moved.
@@ -154,6 +155,7 @@ type model struct {
 	forkState
 	hist historyState
 	sess sessState
+	sugg suggestState
 }
 
 func newModel(c conn, o options) *model {
@@ -309,6 +311,7 @@ func (m *model) connect() tea.Cmd {
 		ctxOK, compactOK := metaTrue(ir.Meta, "context") || metaTrue(ir.AgentCapabilities.Meta, "context"), metaTrue(ir.Meta, "compact") || metaTrue(ir.AgentCapabilities.Meta, "compact")
 		forkOK := ir.AgentCapabilities.SessionCapabilities.Fork != nil
 		joinOK := metaTrue(ir.Meta, "join") || metaTrue(ir.AgentCapabilities.Meta, "join")
+		suggestOK := metaTrue(ir.Meta, "suggest") || metaTrue(ir.AgentCapabilities.Meta, "suggest")
 		if m.opts.resume != "" {
 			sid := acp.SessionId(sessionID(m.opts.resume))
 			// The session keeps the directory it started in; ask which.
@@ -321,7 +324,7 @@ func (m *model) connect() tea.Cmd {
 				}
 			}
 			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK}
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -332,7 +335,7 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK}
 	}
 }
 
@@ -416,6 +419,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sess.apply(msg.opts)
 			m.sess.ctxOK, m.sess.compactOK = msg.ctxOK, msg.compactOK
 			m.sess.forkOK, m.sess.joinOK = msg.forkOK, msg.joinOK
+			m.sugg.ok = msg.suggestOK
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
@@ -466,6 +470,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.unprompted = msg.running
 			if msg.running {
 				m.turnFailed = false
+				m.dropSuggestion(false)
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running
@@ -564,7 +569,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.queuedFork = nil
 			return m, m.forkCommand(*q)
 		}
-		return m, nil
+		return m, m.askSuggestion(msg)
 
 	case agentGoneMsg:
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
@@ -586,6 +591,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return m.key(msg)
+
+	case suggestMsg:
+		m.showSuggestion(msg)
+		return m, nil
 	}
 	if m.sessionMsg(msg) {
 		return m, nil
@@ -619,6 +628,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.sess.pickKind != "" {
 		return m.pickKey(k)
+	}
+	if m.acceptSuggestion(k.String()) {
+		return m, nil
 	}
 	switch k.String() {
 	case "ctrl+c":
@@ -698,6 +710,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	m.pick = -1
+	if m.input.Value() != "" {
+		m.dropSuggestion(true)
+	}
 	m.layout()
 	return m, cmd
 }
@@ -1011,6 +1026,7 @@ func (m *model) send(text string) tea.Cmd {
 		tick = m.startWork()
 	}
 	m.busy = true
+	m.dropSuggestion(false)
 	m.vp.GotoBottom()
 	m.refresh()
 	return tea.Batch(tick, m.promptCmd(m.sid, text, steer))
@@ -1136,6 +1152,7 @@ var helpKeys = [][2]string{
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
 	{"ctrl+o", "all / last lines of command output"},
+	{"tab or →", "take the suggested message shown in the empty input"},
 	{"pgup/pgdn", "scroll a page"},
 	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
 	{"/help", "show this list"},

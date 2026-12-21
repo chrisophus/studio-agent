@@ -239,6 +239,9 @@ type Session struct {
 	warning string
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
+	// lastPromptOK is whether the last prompt ended with the model's reply,
+	// not an error, a cancel or a limit; only then is a suggestion asked.
+	lastPromptOK bool
 	// warmPrint identifies the model and messages of the last call, which the
 	// prompt cache holds (see warmNote). Empty after a resume: cold.
 	warmPrint string
@@ -1179,6 +1182,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if err != nil {
 			end["stop"], end["error"] = "error", err.Error()
 		}
+		s.lastPromptOK = err == nil && res.Stop == llm.StopEnd
 		s.closeSteering(false)
 		if n := s.steerPending(); n > 0 {
 			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; kept for the next prompt"})

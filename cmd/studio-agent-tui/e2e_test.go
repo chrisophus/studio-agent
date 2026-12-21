@@ -65,12 +65,24 @@ func newRig(t *testing.T, script ...fakellm.Step) *rig {
 // cwd is a fresh directory unless o names one).
 func newRigWith(t *testing.T, home string, o options, script ...fakellm.Step) *rig {
 	t.Helper()
+	return newRigTuned(t, home, o, nil, script...)
+}
+
+// newRigTuned is newRigWith with tune applied to the agent's config.
+// Suggestions are off unless tune turns them on: each would take a step of
+// the script.
+func newRigTuned(t *testing.T, home string, o options, tune func(*config.Config), script ...fakellm.Step) *rig {
+	t.Helper()
 	llm.Retries = 0
 	t.Setenv("STUDIO_AGENT_HOME", home)
 	t.Setenv("TEST_KEY", "k")
 	f := fakellm.New(t, script...)
-	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, MaxParallel: 4,
+	off := false
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, MaxParallel: 4, Suggest: &off,
 		Tiers: map[string]llm.Model{"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}}}
+	if tune != nil {
+		tune(cfg)
+	}
 
 	toAgentR, toAgentW := io.Pipe()
 	fromAgentR, fromAgentW := io.Pipe()
@@ -215,7 +227,7 @@ func submitText(m *model, text string) {
 
 func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32}) // the help box is 27 lines
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 33}) // the help box is 28 lines
 	m.Update(connectedMsg{sid: "s"})
 	for i := 0; i < 100; i++ {
 		m.tr.add(entry{kind: kindNote, text: "filler"})
@@ -230,7 +242,7 @@ func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 
 func TestNoSessionAndConnectingKeepInputAndSayWhy(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 32}) // the help box is 27 lines
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 33}) // the help box is 28 lines
 	submitText(m, "hello")
 	if m.input.Value() != "hello" || !strings.Contains(m.vp.View(), "still connecting") {
 		t.Fatalf("connecting: input %q\n%s", m.input.Value(), m.vp.View())

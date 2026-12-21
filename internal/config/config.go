@@ -143,7 +143,14 @@ type Config struct {
 	// Zero (the default) sets no limit. The ACP prompt field _meta.maxCostUSD
 	// wins over it.
 	MaxCost float64 `json:"max_cost,omitempty"`
+	// Suggest lets a client ask for the message the user would likely type
+	// next (the terminal client shows it in the empty input). Each costs about
+	// one read of the prompt cache. Default: on.
+	Suggest *bool `json:"suggest,omitempty"`
 }
+
+// Suggests reports whether next-message suggestions are on.
+func (c *Config) Suggests() bool { return c.Suggest == nil || *c.Suggest }
 
 // Defaults of the context limit and its two steps.
 const (
