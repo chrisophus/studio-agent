@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
@@ -37,4 +38,26 @@ func TestHelperSocketOutlivesTheTurn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "reaching the agent") {
 		t.Errorf("after Close: %v", err)
 	}
+}
+
+// At a prompt's end the session waits for a helper request whose caller hung
+// up (a command of the turn, killed) to wind down, so nothing writes to the
+// session after the prompt returns; a caller still there is not waited for.
+func TestSettleHelpersWaitsOnlyForHungUpCallers(t *testing.T) {
+	s := &Session{}
+	gone := s.trackHelper()
+	close(gone.hungUp)
+	go func() { time.Sleep(200 * time.Millisecond); s.untrackHelper(gone) }()
+	live := s.trackHelper()
+	start := time.Now()
+	s.settleHelpers()
+	select {
+	case <-gone.done:
+	default:
+		t.Error("returned before the hung-up request ended")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("waited %s for a caller still there", d)
+	}
+	s.untrackHelper(live)
 }

@@ -414,6 +414,8 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	if err != nil {
 		return
 	}
+	call := s.trackHelper()
+	defer s.untrackHelper(call)
 	served := ctx // ends when the session stops serving
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -424,6 +426,7 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 		// The helper sends nothing more; a read ends when it hangs up.
 		_, _ = rd.ReadByte()
 		close(hungUp)
+		close(call.hungUp)
 		cancel()
 	}()
 	var req HelperRequest
@@ -445,6 +448,10 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 			f["error"] = res.Error
 		}
 		s.event("helper_end", f)
+		// Answered after the event, so a caller that reads the event log
+		// next finds the request there.
+		b, _ := json.Marshal(res)
+		_, _ = conn.Write(append(b, '\n'))
 	}()
 	if err := json.Unmarshal(line, &req); err != nil {
 		res.Error = "bad helper request: " + err.Error()
@@ -466,8 +473,6 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 			}
 		}
 	}
-	b, _ := json.Marshal(res)
-	_, _ = conn.Write(append(b, '\n'))
 }
 
 // runSub is RunHelper for a sub-agent started from this session.
@@ -505,5 +510,64 @@ func (s *Session) closeHelpers() {
 	s.helpersMu.Unlock()
 	if stop != nil {
 		stop()
+	}
+}
+
+// helperCall is one helper request being answered.
+type helperCall struct {
+	hungUp chan struct{} // closed when the caller hangs up
+	done   chan struct{} // closed when the answer is over and logged
+}
+
+func (s *Session) trackHelper() *helperCall {
+	c := &helperCall{hungUp: make(chan struct{}), done: make(chan struct{})}
+	s.helpersMu.Lock()
+	if s.helperCalls == nil {
+		s.helperCalls = map[*helperCall]struct{}{}
+	}
+	s.helperCalls[c] = struct{}{}
+	s.helpersMu.Unlock()
+	return c
+}
+
+func (s *Session) untrackHelper(c *helperCall) {
+	s.helpersMu.Lock()
+	delete(s.helperCalls, c)
+	s.helpersMu.Unlock()
+	close(c.done)
+}
+
+// How long settleHelpers waits: for a caller's hang-up to arrive, and for a
+// request whose caller hung up to wind down.
+const (
+	helperHangUpWait = 300 * time.Millisecond
+	helperSettleWait = 10 * time.Second
+)
+
+// settleHelpers runs at the end of a prompt. The socket outlives the turn,
+// but a request whose caller was one of the turn's commands, killed or
+// finished, must not go on writing to the session after the prompt has
+// returned: it waits for those. A caller still there (a background job's
+// sub-agent) is left running.
+func (s *Session) settleHelpers() {
+	s.helpersMu.Lock()
+	calls := make([]*helperCall, 0, len(s.helperCalls))
+	for c := range s.helperCalls {
+		calls = append(calls, c)
+	}
+	s.helpersMu.Unlock()
+	deadline := time.Now().Add(helperHangUpWait)
+	for _, c := range calls {
+		select {
+		case <-c.done:
+			continue
+		case <-c.hungUp:
+		case <-time.After(time.Until(deadline)):
+			continue
+		}
+		select {
+		case <-c.done:
+		case <-time.After(helperSettleWait):
+		}
 	}
 }
