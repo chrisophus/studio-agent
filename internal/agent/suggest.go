@@ -217,3 +217,29 @@ func suggestionText(reply string) string {
 	}
 	return t
 }
+
+// warmPrefix says how many of the conversation's messages the prompt cache
+// holds, or why it may not: not an Anthropic model, the cache possibly cold,
+// or the conversation does not end with the model's reply (the cache holds
+// exactly the messages the last call sent, which is all but that reply). A
+// request that sends the conversation as it is, plus a message, reads them
+// from the cache.
+func (s *Session) warmPrefix() (int, string) {
+	switch {
+	case s.client == nil || !anthropicAPI(s.client.Model().API):
+		return 0, "no prompt cache"
+	case s.Meta.LastCallAt.IsZero() || time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin:
+		return 0, "cache cold"
+	}
+	last := len(s.messages) - 1
+	var m struct {
+		Role string `json:"role"`
+	}
+	if last < 1 || json.Unmarshal(s.messages[last], &m) != nil || m.Role != "assistant" {
+		return 0, "conversation does not end with a reply"
+	}
+	if s.warmPrint != s.printOf(s.messages[:last]) {
+		return 0, "cache cold"
+	}
+	return last, ""
+}

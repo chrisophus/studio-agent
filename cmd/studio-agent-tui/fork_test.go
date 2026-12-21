@@ -38,10 +38,10 @@ func TestForkAndJoinAnIdleSession(t *testing.T) {
 	}
 
 	r.type_("/join only the gist\r")
-	r.waitFor("back in")
+	r.waitFor("agent 1 joined; it has ended")
 	r.waitFor("NOTE: bring this back")
-	r.waitForAfter("back in", "ready")
-	if !strings.Contains(r.llm.System(2), "only the gist") {
+	r.waitForAfter("agent 1 joined", "ready")
+	if !strings.Contains(r.llm.System(2)+strings.Join(r.llm.Messages(2), "\n"), "only the gist") {
 		t.Errorf("the note request lacks what to bring: %s", r.llm.System(2))
 	}
 
@@ -95,9 +95,64 @@ func TestForkWhileTheOriginalWorks(t *testing.T) {
 
 	r.type_("/agents 1\r")
 	r.type_("/join\r")
-	r.waitFor("back in the main session")
+	r.waitFor("agent 1 joined")
 	r.waitFor("NOTE: from the side")
 	r.waitFor("is in this")
+}
+
+// /join while the fork works waits for its turn to end, here typed in main;
+// the joined fork has ended and takes no more messages.
+func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Text: "first answer"},
+		fakellm.Step{Commands: []string{"while [ ! -f go ]; do sleep 0.05; done"}},
+		fakellm.Step{Text: "the fork is done"},
+		fakellm.Step{Text: "NOTE: what the fork did"})
+	r.waitFor("ready")
+	r.type_("main work\r")
+	r.waitForAfter("first answer", "ready")
+	r.type_("/fork a long side task\r")
+	r.waitFor("started: forked from this conversation")
+	r.type_("/join\r")
+	r.waitFor("agent 1 is working: it joins when its turn ends")
+	if n := r.llm.Requests(); n != 2 {
+		t.Errorf("%d requests: the join must wait for the fork's turn", n)
+	}
+	if err := os.WriteFile(filepath.Join(r.cwd, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor("agent 1 joined; it has ended")
+	r.waitFor("NOTE: what the fork did")
+	r.type_("/agents 1\r")
+	r.waitFor("joined")
+	r.type_("more please\r")
+	r.waitFor("agent 1 has ended")
+	if n := r.llm.Requests(); n != 4 {
+		t.Errorf("%d requests: a joined fork took a message", n)
+	}
+}
+
+// /quit with a fork on screen ends the fork, not the program.
+func TestQuitInAForkEndsTheForkOnly(t *testing.T) {
+	r := newRig(t,
+		fakellm.Step{Text: "first answer"},
+		fakellm.Step{Text: "the fork answers"},
+		fakellm.Step{Text: "main goes on"})
+	r.waitFor("ready")
+	r.type_("main work\r")
+	r.waitForAfter("first answer", "ready")
+	r.type_("/fork a side question\r")
+	r.waitFor("started: forked from this conversation")
+	r.type_("/agents 1\r")
+	r.waitFor("the fork answers")
+	r.waitForAfter("the fork answers", "ready")
+	r.type_("/quit\r")
+	r.waitFor("agent 1 ended without bringing a note back")
+	r.type_("carry on\r")
+	r.waitFor("main goes on")
+	if all := strings.Join(r.llm.Messages(2), "\n"); strings.Contains(all, "a side question") {
+		t.Errorf("main got the fork: %s", all)
+	}
 }
 
 // forkModel is a connected model whose fake agent forks and joins.
@@ -116,7 +171,7 @@ func TestJoinRefusedOutsideAFork(t *testing.T) {
 	if cmd := typeLine(m, "/join bring it"); cmd != nil {
 		t.Error("/join outside a fork sent something")
 	}
-	if got := text(m, &m.tr); !strings.Contains(got, "not a side thread") {
+	if got := text(m, &m.tr); !strings.Contains(got, "there is no fork to join") {
 		t.Errorf("transcript:\n%s", got)
 	}
 	if len(f.calls) != 0 || m.sid != "main" {

@@ -503,10 +503,15 @@ or changed to another model is forked the same way.
 `_meta` as `"join": true`, takes params `{"sessionId", "parentSessionId",
 "note"}`: the fork, the session it was forked from (optional; one that is not
 the fork's `forked_from` is refused) and, optionally, what the user wants
-brought back. It makes one model call on the fork, without tools and with no
-cache marks, on the fork's model: the conversation since the fork point as
-text, with the last 32 kB of what came before it for understanding, asking for
-a short note of what the fork found, decided and changed. The call is charged
+brought back. It makes one model call on the fork, on the fork's model,
+asking for a short note of what the fork found, decided and changed. While
+the fork's prompt cache is warm (as for suggestions: an Anthropic model, the
+last call within the cache's lifetime, the conversation ending with the
+model's reply) the call is the fork's own request plus one message that says
+where the side thread starts, so the cache serves the conversation. Otherwise,
+or when that reply is unusable, it is one call without tools and with no cache
+marks: the conversation since the fork point as text, with the last 32 kB of
+what came before it for understanding. The call is charged
 to the fork's ledger as `join`. The note is then added to the parent's
 conversation as a user message that starts `[from a side thread, session
 <fork id>]`. An idle parent gets it in its transcript and no turn starts: its
@@ -829,6 +834,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone), `unsettled` (the next request failed for another reason, such as a network or server error or a cancel; the edit stays in the transcript but is not measured or watched) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported), `results_tokens` (an estimate of the tokens of the command results that followed the edit, from their bytes at the conversation's tokens per byte) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
 | `steer` | a message sent to a running prompt (`_meta.steer` on `session/prompt`) was added to the conversation | `length` (of the text), `iteration` (the model call of this prompt it joined) |
 | `sub_start` | a session started a sub-agent (`studio-agent sub`) | `session` (the sub-agent's id), `tier`, `task` (first 200 characters) |
+| `unsteer` | the client took back a steer the model had not read (`_studio-agent/unsteer`) | `length` |
 | `sub_end` | that sub-agent's first turn ended | `session`, `stop`, `turns`, `cost` |
 | `steer_kept` | a prompt ended with steers still queued; they wait for the next prompt | `count`, `note` |
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
@@ -1341,7 +1347,7 @@ rejects it (or press the option's number).
 
 | key | does |
 | --- | --- |
-| `enter` | send; while the agent works, the message steers it |
+| `enter` | send; while the agent works, the message steers it: it waits on a dim `queued:` line above the input until the model reads it, then shows in the conversation marked `(steer)` |
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
@@ -1349,7 +1355,7 @@ rejects it (or press the option's number).
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
-| `up` / `down` | in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
+| `up` / `down` | `up` in an empty input first takes back the newest thing queued here (a steer the model has not read yet, a `/join` waiting for a fork's turn, a `/fork` waiting for the turn to end) and puts it in the input to edit and send again, or clear; a steer the model has read already is too late, and a note says so. Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
 | `/effort [value]` | the same for the `effort` option |
@@ -1357,8 +1363,8 @@ rejects it (or press the option's number).
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
 | `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
-| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>`, the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), `/join [what to bring]` adds its note to the main conversation and returns to it |
-| `/join [what to bring]` | only in a side thread made with `/fork`, when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread stays on disk (`-resume <id>`). Anywhere else `/join` says the session is not a side thread; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
+| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>`, the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it is listed as `joined` and takes no more messages) and returns to main. `/join` while the fork works waits for its turn to end (`up` takes it back; esc stopping the fork puts it back in the input instead of running it). `/quit` in a fork ends the fork without a note and returns to main (in another sub-agent it only says `/main` goes back); `/quit` in main quits |
+| `/join [what to bring]` | only in a side thread made with `/fork` (or in a session with one open fork among its agents), when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread's session then ends (`session/close`); its files stay on disk, so `-resume <id>` continues it. Anywhere else `/join` says there is no fork to join; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
 
 The status line shows the model (without `claude-`) and the effort (not when
 `default`) after the state: `ready · opus-5-5 high · context 42k/300k · $0.31`,

@@ -55,7 +55,16 @@ type sub struct {
 	// seen) and the bytes of reply and reasoning streamed in since.
 	since    time.Time
 	streamed int
+	// joinWait is set by /join while the fork works: it joins, bringing
+	// joinKeep, when its turn ends.
+	joinWait bool
+	joinKeep string
+	joinSeq  int // its place among what is queued
 }
+
+// over says whether /join or /quit ended the fork: nothing changes its state
+// after that.
+func (s *sub) over() bool { return s.state == "joined" || s.state == "ended" }
 
 // subState is the model's part that concerns sub-agents.
 type subState struct {
@@ -177,8 +186,8 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
 		}
 		s.turns, s.cost = j.Turns, j.CostUSD
-		if s.pending > 0 {
-			continue // our own turn is still running: a poll may predate it
+		if s.pending > 0 || s.over() {
+			continue // our own turn is still running (a poll may predate it), or it has ended
 		}
 		if s.settling {
 			if j.State == "running" {
@@ -218,11 +227,12 @@ func (m *model) endLine(s *sub) {
 		s.n, endWord(s.state), s.turns, plural(s.turns, "turn", "turns"), costText(s.cost))})
 }
 
-// turnEnded takes the end of a turn the TUI started in a sub-agent.
-func (m *model) turnEnded(msg subTurnDoneMsg) {
+// turnEnded takes the end of a turn the TUI started in a sub-agent, and runs
+// the /join that waited for it.
+func (m *model) turnEnded(msg subTurnDoneMsg) tea.Cmd {
 	s := m.subByID(msg.sid)
 	if s == nil {
-		return
+		return nil
 	}
 	if s.pending > 0 {
 		s.pending--
@@ -230,7 +240,7 @@ func (m *model) turnEnded(msg subTurnDoneMsg) {
 	if msg.err != nil {
 		s.tr.add(entry{kind: kindError, text: errText(msg.err)})
 	}
-	if s.pending == 0 {
+	if s.pending == 0 && !s.over() {
 		switch {
 		case msg.err != nil:
 			s.state = "failed"
@@ -245,6 +255,23 @@ func (m *model) turnEnded(msg subTurnDoneMsg) {
 		m.refresh()
 	}
 	m.layout()
+	if s.pending == 0 && s.joinWait {
+		s.joinWait = false
+		if msg.stop == acp.StopReasonCancelled && msg.err == nil {
+			// Stopped by hand: whether to join still is the user's call.
+			text := strings.TrimSpace("/join " + s.joinKeep)
+			if m.viewing == s && m.input.Value() == "" {
+				m.input.SetValue(text)
+				m.input.CursorEnd()
+				m.note(fmt.Sprintf("agent %d stopped; the queued /join is back in the input (enter joins)", s.n))
+			} else {
+				m.note(fmt.Sprintf("agent %d stopped; the queued /join did not run", s.n))
+			}
+			return nil
+		}
+		return m.joinSub(s, s.joinKeep)
+	}
+	return nil
 }
 
 func oneLine(s string) string {

@@ -83,18 +83,24 @@ func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNot
 	return nil
 }
 
-// HandleExtensionMethod hears of turns the agent starts on its own.
+// HandleExtensionMethod hears of turns the agent starts on its own, and of
+// steers its model has read.
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
-	if method != "_studio-agent/woken_turn" {
+	if method != "_studio-agent/woken_turn" && method != "_studio-agent/steered" {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
 		SessionID acp.SessionId `json:"sessionId"`
 		Running   bool          `json:"running"`
+		SteerIDs  []string      `json:"steerIds"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, err
 	}
-	c.send(wokenMsg{p.SessionID, p.Running})
+	if method == "_studio-agent/steered" {
+		c.send(steeredMsg{p.SessionID, p.SteerIDs})
+	} else {
+		c.send(wokenMsg{p.SessionID, p.Running})
+	}
 	return nil, nil
 }

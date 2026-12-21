@@ -27,6 +27,9 @@ import (
 // Events reports a turn's progress to whoever is driving the agent. Any field
 // may be nil.
 type Events struct {
+	// Steered names the steers (by SteerID's id) just added to the
+	// conversation: past taking back.
+	Steered func(ids []string)
 	Text    func(delta string)
 	Thought func(delta string)
 	// Discard is called when a failed model call had already shown chars
@@ -1125,6 +1128,7 @@ func (s *Session) timeout(call llm.ToolCall) int {
 }
 
 type steerMsg struct {
+	id     string // the client's name for it, for Unsteer; may be empty
 	text   string
 	images []llm.Image
 }
@@ -1134,13 +1138,38 @@ type steerMsg struct {
 // false, queuing nothing, when no prompt can take it (none is running, or its
 // loop has just finished): the caller then sends the text as a prompt.
 func (s *Session) Steer(text string, images []llm.Image) bool {
+	return s.SteerID("", text, images)
+}
+
+// SteerID is Steer with the client's name for the message, which Unsteer
+// takes and Events.Steered reports.
+func (s *Session) SteerID(id, text string, images []llm.Image) bool {
 	s.steerMu.Lock()
 	defer s.steerMu.Unlock()
 	if !s.steering {
 		return false
 	}
-	s.steers = append(s.steers, steerMsg{text, images})
+	s.steers = append(s.steers, steerMsg{id, text, images})
 	return true
+}
+
+// Unsteer takes back a queued steer the model has not seen yet. It says false
+// when there is none by that id: the loop has added it to the conversation,
+// or it never queued.
+func (s *Session) Unsteer(id string) bool {
+	if id == "" {
+		return false
+	}
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	for i, m := range s.steers {
+		if m.id == id {
+			s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
+			s.event("unsteer", map[string]any{"length": len(m.text)})
+			return true
+		}
+	}
+	return false
 }
 
 // closeSteering ends the prompt's intake of steers. With onlyIfEmpty it does
@@ -1162,20 +1191,25 @@ func (s *Session) steerPending() int {
 }
 
 // drainSteers adds the queued messages to the conversation, in order, and
-// returns them. iteration is the model call they join.
-func (s *Session) drainSteers(iteration int) []json.RawMessage {
+// returns them with the ids of those that had one. iteration is the model call
+// they join.
+func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string) {
 	s.steerMu.Lock()
 	q := s.steers
 	s.steers = nil
 	s.steerMu.Unlock()
 	var added []json.RawMessage
+	var ids []string
 	for _, m := range q {
+		if m.id != "" {
+			ids = append(ids, m.id)
+		}
 		msg := s.client.UserMessage(m.text, m.images)
 		added = append(added, msg)
 		s.messages = append(s.messages, msg)
 		s.event("steer", map[string]any{"length": len(m.text), "iteration": iteration})
 	}
-	return added
+	return added, ids
 }
 
 // Prompt gives the session a user message and runs the loop until the model
@@ -1306,13 +1340,16 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	failures := map[string]int{}
 	promptTurns := 0
 	for {
-		if added := s.drainSteers(promptTurns + 1); len(added) > 0 {
+		if added, ids := s.drainSteers(promptTurns + 1); len(added) > 0 {
 			if fallback != nil {
 				// A refused edit returns to the fallback; it must keep the steer.
 				fallback = append(fallback, added...)
 			}
 			if err := s.save(); err != nil {
 				return Result{}, err
+			}
+			if len(ids) > 0 && ev.Steered != nil {
+				ev.Steered(ids)
 			}
 		}
 		if reason := s.escalation(failures, promptTurns); reason != "" {

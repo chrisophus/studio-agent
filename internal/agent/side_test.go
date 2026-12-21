@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -126,4 +127,40 @@ func countLines(t *testing.T, path string) int {
 		t.Fatal(err)
 	}
 	return strings.Count(string(data), "\n")
+}
+
+// A side thread's note reads the conversation from the prompt cache while it
+// is warm; once it may be cold, the note is asked from a plain-text copy, a
+// smaller request without tools.
+func TestSideSummaryUsesTheCacheWhileWarm(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "done"}, fakellm.Step{Text: "found it"},
+		fakellm.Step{Text: "warm note"}, fakellm.Step{Text: "cold note"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	side, err := ForkSaved(s.cfg, s, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := side.Prompt(context.Background(), "a side question", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	note, cost, err := side.SideSummary(context.Background(), "")
+	if err != nil || !strings.HasSuffix(note, "]\nwarm note") || cost <= 0 {
+		t.Fatalf("warm: %q, %v, %v", note, cost, err)
+	}
+	if n := len(f.Messages(2)); n != len(f.Messages(1))+2 || f.Tools(2) == "" {
+		t.Errorf("warm request: %d messages after %d, tools %q", n, len(f.Messages(1)), f.Tools(2))
+	}
+
+	side.Meta.LastCallAt = time.Time{}
+	note, _, err = side.SideSummary(context.Background(), "")
+	if err != nil || !strings.HasSuffix(note, "]\ncold note") {
+		t.Fatalf("cold: %q, %v", note, err)
+	}
+	ask := strings.Join(f.Messages(3), "\n")
+	if len(f.Messages(3)) != 1 || f.Tools(3) != "" || !strings.Contains(ask, "THE SIDE THREAD (write") || !strings.Contains(ask, "a side question") {
+		t.Errorf("cold request (tools %q): %s", f.Tools(3), ask)
+	}
 }

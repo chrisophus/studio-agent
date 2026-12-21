@@ -158,6 +158,17 @@ for the next prompt (in memory only), and the event log says so
 prompt. Without the flag a busy session still refuses. This is the agent's
 only mid-turn input; interrupting is `session/cancel`.
 
+A steer can be taken back until the model has read it. A client that sees
+`"unsteer": true` on `initialize` names each steer (`_meta.steerId`); the
+server tells it with `_studio-agent/steered` (`{"sessionId", "steerIds"}`)
+when the loop adds steers to the conversation (or runs one as a prompt), and
+`_studio-agent/unsteer` (`{"sessionId", "steerId"}`) removes one still queued,
+answering `{"removed": bool}`. The terminal client shows steers on a `queued:`
+line above the input until they are read, with the `/join` and `/fork` it
+holds for a turn's end; `up` in an empty input takes back the newest. Stopping
+a fork with esc does not run a `/join` waiting on it: the `/join` returns to
+the input.
+
 A sub-agent is a session in the same process. When the driver sent
 `clientCapabilities._meta.subSessions`, each session gets a `SubHost` (the ACP
 server): `helperSub` tells it before the sub-agent's first turn, and the server
@@ -271,9 +282,12 @@ returns with a short note. Three choices:
   editing. The check for a call without a result stays as a guard.
 - **The way back is a note, not a merge.** The parent gets one user message,
   marked `[from a side thread, session <id>]`, written by one model call on
-  the fork. Appending it to an idle parent starts no turn and breaks no cache
-  prefix; a working parent takes it as any steer. The fork is kept, so nothing
-  the note left out is lost.
+  the fork, in the fork's own request while its prompt cache is warm (a fork
+  joined right after its turn pays for the note, not its whole conversation
+  again). Appending it to an idle parent starts no turn and breaks no cache
+  prefix; a working parent takes it as any steer. The terminal client then
+  closes the fork: a joined fork is done. Its files stay, so nothing the note
+  left out is lost and `-resume` continues it.
 - **The fork knows where it started.** `forked_from`, `forked_at` and
   `forked_mark` in `meta.json`. A count alone would go stale when a compaction
   or an edit moves the messages, so the last message before the fork is

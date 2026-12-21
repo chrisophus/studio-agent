@@ -151,18 +151,24 @@ func TestJoinPutsTheNoteInAnIdleParentAndChargesTheFork(t *testing.T) {
 	if !strings.HasPrefix(r.Summary, mark) || !strings.Contains(r.Summary, "NOTE: the cause is in parse.go") || r.Delivered != "conversation" || r.Parent != string(id) || r.Cost <= 0 {
 		t.Errorf("join reply = %+v", r)
 	}
-	// One call, without tools, that tells the side thread from what came before.
+	// One call, the fork's own request plus the ask, so the prompt cache
+	// serves the conversation; the ask says where the side thread starts.
 	if f.Requests() != 3 {
 		t.Fatalf("%d requests after the join: it must make one call and start no turn", f.Requests())
 	}
-	ask := strings.Join(f.Messages(2), "\n")
-	before, side, ok := strings.Cut(ask, "THE SIDE THREAD (write")
-	if f.Tools(2) != "" || !ok || !strings.Contains(before, "main work") || strings.Contains(before, "why does it fail?") ||
-		!strings.Contains(side, "why does it fail?") || !strings.Contains(side, "the fork found the cause") {
-		t.Errorf("the note request (tools %q):\n%s", f.Tools(2), ask)
+	turn, ask := f.Messages(1), f.Messages(2)
+	if len(ask) != len(turn)+2 || f.Tools(2) != f.Tools(1) || f.System(2) != f.System(1) {
+		t.Fatalf("the note request is not the fork's own request plus one message: %d messages after %d", len(ask), len(turn))
 	}
-	if !strings.Contains(f.System(2), "only the cause") {
-		t.Errorf("the user's note is not in the request: %s", f.System(2))
+	for i := range turn {
+		if ask[i] != turn[i] {
+			t.Errorf("message %d differs from the fork's request:\n%s\n%s", i, ask[i], turn[i])
+		}
+	}
+	last := ask[len(ask)-1]
+	if !strings.Contains(ask[len(ask)-2], "the fork found the cause") || !strings.Contains(last, "SIDE THREAD NOTE") ||
+		!strings.Contains(last, `\"why does it fail?\"`) || !strings.Contains(last, "only the cause") {
+		t.Errorf("the ask: %s", last)
 	}
 	ledger, _ := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(fk.SessionId), "ledger.jsonl"))
 	if !strings.Contains(string(ledger), `"kind":"join"`) || agent.LedgerCost(filepath.Join(agent.Home(), "sessions", string(fk.SessionId))) != r.Cost {
