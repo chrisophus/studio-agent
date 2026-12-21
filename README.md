@@ -1316,7 +1316,7 @@ rejects it (or press the option's number).
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
-| `up` / `down` | in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches, up from the top or esc closes); elsewhere they scroll |
+| `up` / `down` | in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
 | `/effort [value]` | the same for the `effort` option |
@@ -1346,6 +1346,20 @@ told when it exits. With no free job slot the command stays in the foreground.
 While background jobs run, a dim line under the input box names them
 (`job 1: sleep 120`, or `jobs: 1: sleep 120 · 2: make test` for several); it is gone when none run. The
 TUI asks the agent every 2 seconds (`_studio-agent/jobs`, below).
+
+The agents and jobs list (`down` from an empty input) also lists every job of
+the session, finished ones too: `job 1 · running · 1m5s · make test`. Enter
+on one opens its details: state, runtime, command, watch, log path and the
+end of its output in a box (as many lines as fit, up to 20; the whole output
+is in the log), refreshed each second. `x` stops a running job, `←` goes back
+to the list, and `esc`, `enter` or `space` close both. A job the user stops
+does not start a turn; the agent is told with the next message
+(`job 1 ...: stopped by the user`). The TUI gets the jobs from
+`_studio-agent/jobs` with `"details": true` (and `"output": true` for the open
+job), which adds `"details"`: a list of `{id, name, command, watch, state`
+(`running`, `exited` or `stopped`)`, exit, seconds, draining, log, output}`;
+it stops one with `_studio-agent/job_stop` `{"sessionId", "id"}`. With an
+agent that has no details, jobs are listed but cannot be opened.
 
 Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 `initialize`; when the agent names `_studio-agent/subs` in its reply's `_meta`

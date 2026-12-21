@@ -748,8 +748,15 @@ const BackgroundMethod = "_studio-agent/background"
 // JobsMethod is the extension method a client sends to learn which jobs the
 // session has running (the terminal client asks before it quits, since
 // closing the session stops them). Params {"sessionId": ...}; the reply is
-// {"jobs": ["job 1: make test", ...]}.
+// {"jobs": ["job 1: make test", ...]}. With "details": true it also has
+// "details": every job of the session, finished ones too, as agent.JobDetail;
+// with "output": true as well, each with the end of its output.
 const JobsMethod = "_studio-agent/jobs"
+
+// JobStopMethod is the extension method a client sends when the user stops a
+// job. Params {"sessionId": ..., "id": n}; the reply is {"stopped": n}. The
+// model is told with the session's next prompt.
+const JobStopMethod = "_studio-agent/job_stop"
 
 // SubsMethod is the extension method that lists a session's sub-agents
 // started in this process. Params {"sessionId": <parent>}.
@@ -799,13 +806,16 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
 		SessionId acp.SessionId `json:"sessionId"`
 		Parent    acp.SessionId `json:"parentSessionId"`
 		Note      string        `json:"note"`
+		Details   bool          `json:"details"`
+		Output    bool          `json:"output"`
+		ID        int           `json:"id"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, invalid("bad params: %v", err)
@@ -825,11 +835,19 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return s.compactSession(ctx, p.SessionId, sess, p.Note)
 	case JoinMethod:
 		return s.joinSession(ctx, p.SessionId, sess, p.Parent, p.Note)
+	case JobStopMethod:
+		if err := sess.StopJobByUser(p.ID); err != nil {
+			return nil, invalid("%v", err)
+		}
+		return map[string]int{"stopped": p.ID}, nil
 	}
 	if method == JobsMethod {
 		jobs := sess.RunningJobs()
 		if jobs == nil {
 			jobs = []string{}
+		}
+		if p.Details {
+			return map[string]any{"jobs": jobs, "details": sess.JobDetails(p.Output)}, nil
 		}
 		return map[string][]string{"jobs": jobs}, nil
 	}

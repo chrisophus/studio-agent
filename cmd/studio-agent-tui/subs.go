@@ -59,6 +59,10 @@ type subState struct {
 	viewing    *sub // nil: main is on screen
 	agentsOpen bool
 	agentsPick int
+	// jobs is every job of the session, from an agent that describes them;
+	// they follow the sub-agents in the list and enter opens jobView.
+	jobs    []jobDetail
+	jobView *jobView
 	// mainReady is set when main's turn ended while a sub-agent was on screen.
 	mainReady bool
 }
@@ -258,8 +262,15 @@ func (m *model) agentsListHeight() int {
 	if !m.agentsOpen {
 		return 0
 	}
+	if m.jobs != nil {
+		return len(m.subs) + 1 + len(m.jobs)
+	}
 	return len(m.subs) + 1 + len(m.running)
 }
+
+// agentsPicks is how many lines of the list can be chosen: main, the
+// sub-agents and the jobs the agent described.
+func (m *model) agentsPicks() int { return 1 + len(m.subs) + len(m.jobs) }
 
 func (m *model) agentsListView() string {
 	if !m.agentsOpen {
@@ -270,8 +281,13 @@ func (m *model) agentsListView() string {
 		lines = append(lines, fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
 			s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task)))
 	}
+	for _, j := range m.jobs {
+		lines = append(lines, j.listLine())
+	}
 	picks := len(lines)
-	lines = append(lines, m.running...) // jobs are listed, not chosen
+	if m.jobs == nil {
+		lines = append(lines, m.running...) // an older agent: jobs are listed, not chosen
+	}
 	for i, l := range lines {
 		l = lipglossMax(l, m.width)
 		if i == m.agentsPick && i < picks {
@@ -301,7 +317,7 @@ func (m *model) switchTo(s *sub) {
 // openAgents opens the list of agents and jobs, if there is anything but main
 // to show. It says whether it did.
 func (m *model) openAgents() bool {
-	if (!m.subsOn || len(m.subs) == 0) && len(m.running) == 0 {
+	if (!m.subsOn || len(m.subs) == 0) && len(m.running) == 0 && len(m.jobs) == 0 {
 		return false
 	}
 	m.agentsOpen, m.agentsPick = true, 0
@@ -348,12 +364,15 @@ func (m *model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.agentsPick--
 	case "down":
-		m.agentsPick = min(m.agentsPick+1, len(m.subs))
-	case "enter":
-		if m.agentsPick == 0 {
+		m.agentsPick = min(m.agentsPick+1, m.agentsPicks()-1)
+	case "enter", "right":
+		switch p := m.agentsPick; {
+		case p == 0:
 			m.switchTo(nil)
-		} else {
-			m.switchTo(m.subs[m.agentsPick-1])
+		case p <= len(m.subs):
+			m.switchTo(m.subs[p-1])
+		case p-1-len(m.subs) < len(m.jobs):
+			return m, m.openJob(m.jobs[p-1-len(m.subs)].ID)
 		}
 		return m, nil
 	case "esc":
