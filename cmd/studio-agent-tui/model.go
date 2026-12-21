@@ -459,6 +459,11 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if sb := m.subFor(msg.sid); sb != nil {
+			var tick tea.Cmd
+			if sb.state == "running" && sb.since.IsZero() {
+				// First seen through its updates: its turn counts from now.
+				sb.since, tick = time.Now(), m.workTicker()
+			}
 			if sb.state == "running" {
 				switch {
 				case msg.u.AgentMessageChunk != nil:
@@ -471,7 +476,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.viewing == sb {
 				m.refresh()
 			}
-			return m, nil
+			return m, tick
 		}
 		if c := msg.u.AvailableCommandsUpdate; c != nil {
 			m.commands = c.AvailableCommands

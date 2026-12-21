@@ -246,11 +246,10 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	default:
 		m.note(fmt.Sprintf("back in %s; %s. Its note (%s) is in this conversation for your next message:\n%s", p.sid, kept, costText(msg.r.Cost), msg.r.Summary))
 	}
-	if !m.busy {
+	if !m.busy && !m.subRunning() {
 		return nil
 	}
-	m.workGen++
-	return workTick(m.workGen)
+	return m.workTicker()
 }
 
 func (m *model) parkedByID(id acp.SessionId) *parked {
@@ -292,7 +291,7 @@ func (m *model) parkedUpdate(msg updateMsg) bool {
 	}
 	for i := len(m.parents) - 1; i >= 0; i-- {
 		if p := m.parents[i]; p.busy {
-			s := &sub{n: len(p.subs.subs) + 1, id: msg.sid, state: "running"}
+			s := &sub{n: len(p.subs.subs) + 1, id: msg.sid, state: "running", since: time.Now()}
 			p.subs.subs = append(p.subs.subs, s)
 			s.tr.apply(msg.u)
 			return true
@@ -352,8 +351,9 @@ func (m *model) forkAsSub(msg forkMsg) tea.Cmd {
 		return nil
 	}
 	s.state, s.pending = "running", s.pending+1
+	s.since = time.Now()
 	s.tr.add(entry{kind: kindUser, text: msg.prompt})
-	return m.promptCmd(s.id, msg.prompt, false, "")
+	return tea.Batch(m.promptCmd(s.id, msg.prompt, false, ""), m.workTicker())
 }
 
 // joinSub runs /join for a fork that is a sub-agent: the agent writes a note
