@@ -229,8 +229,8 @@ stderr: OpenShell's supervisor has to inspect a process to decide what it may
 do, and refuses a non-dumpable one its sockets and connections. There the
 protection is the sandbox's, so keep the model key out of the agent's
 environment altogether (an OpenShell provider or a relay token).
-The helpers still work: while a prompt runs, the session listens on a unix
-socket, `helpers.sock` in the session directory (or in a private temporary
+The helpers still work: the session listens on a unix
+socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `helpers.sock` in the session directory (or in a private temporary
 directory when that path is too long for a socket), and gives commands its
 path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
@@ -1316,6 +1316,7 @@ rejects it (or press the option's number).
 | `ctrl+b` | while the agent works: move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | all or the last lines of command output |
 | `pgup` / `pgdn` | scroll |
+| `up` / `down` | in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
 | `/effort [value]` | the same for the `effort` option |
@@ -1323,6 +1324,7 @@ rejects it (or press the option's number).
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
 | `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
+| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>`, the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), `/join [what to bring]` adds its note to the main conversation and returns to it |
 | `/join [what to bring]` | only in a side thread made with `/fork`, when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread stays on disk (`-resume <id>`). Anywhere else `/join` says the session is not a side thread; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
 
 The status line shows the model (without `claude-`) and the effort (not when
@@ -1355,6 +1357,7 @@ Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 - keeps a transcript for each sub-agent, routing updates by session id, and
   marks each start and end in the main transcript (`agent 1 started: <task>`,
   `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`);
+- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
 - `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
   above the input box: up and down choose, enter switches, esc closes.
   `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`

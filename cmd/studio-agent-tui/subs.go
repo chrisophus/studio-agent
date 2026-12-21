@@ -48,6 +48,8 @@ type sub struct {
 	pending int
 	// settling is set when our turn ended: a poll issued before may still say running.
 	settling bool
+	// fork is set for a sub-agent made with /fork.
+	fork bool
 }
 
 // subState is the model's part that concerns sub-agents.
@@ -256,7 +258,7 @@ func (m *model) agentsListHeight() int {
 	if !m.agentsOpen {
 		return 0
 	}
-	return len(m.subs) + 1
+	return len(m.subs) + 1 + len(m.running)
 }
 
 func (m *model) agentsListView() string {
@@ -268,15 +270,17 @@ func (m *model) agentsListView() string {
 		lines = append(lines, fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
 			s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task)))
 	}
+	picks := len(lines)
+	lines = append(lines, m.running...) // jobs are listed, not chosen
 	for i, l := range lines {
 		l = lipglossMax(l, m.width)
-		if i == m.agentsPick {
+		if i == m.agentsPick && i < picks {
 			lines[i] = statusSt.Render(l)
 		} else {
 			lines[i] = dim.Render(l)
 		}
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return "\n" + strings.Join(lines, "\n")
 }
 
 func lipglossMax(s string, w int) string { return dim.MaxWidth(max(w-2, 20)).Render(s) }
@@ -292,6 +296,20 @@ func (m *model) switchTo(s *sub) {
 	}
 	m.layout()
 	m.vp.GotoBottom()
+}
+
+// openAgents opens the list of agents and jobs, if there is anything but main
+// to show. It says whether it did.
+func (m *model) openAgents() bool {
+	if (!m.subsOn || len(m.subs) == 0) && len(m.running) == 0 {
+		return false
+	}
+	m.agentsOpen, m.agentsPick = true, 0
+	if m.viewing != nil {
+		m.agentsPick = m.viewing.n
+	}
+	m.layout()
+	return true
 }
 
 // agentsCommand handles /agents, /agents <n>, /agents main and /main.
@@ -323,7 +341,12 @@ func (m *model) agentsCommand(arg string, isMain bool) {
 func (m *model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "up":
-		m.agentsPick = max(m.agentsPick-1, 0)
+		if m.agentsPick == 0 {
+			m.agentsOpen = false // up from the top goes back to the input
+			m.layout()
+			return m, nil
+		}
+		m.agentsPick--
 	case "down":
 		m.agentsPick = min(m.agentsPick+1, len(m.subs))
 	case "enter":

@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/decide"
@@ -339,6 +341,9 @@ func CallHelper(ctx context.Context, socket string, req HelperRequest) (HelperRe
 		if ctx.Err() != nil {
 			return HelperResult{}, ctx.Err()
 		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return HelperResult{}, fmt.Errorf("the agent closed the connection before it answered (it stopped serving helpers, or its session ended; helper_end in its events.jsonl says which): %w", err)
+		}
 		return HelperResult{}, fmt.Errorf("reading the agent's answer: %w", err)
 	}
 	return res, nil
@@ -409,20 +414,42 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 	if err != nil {
 		return
 	}
+	served := ctx // ends when the session stops serving
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	hungUp := make(chan struct{})
 	go func() {
 		// The helper sends nothing more; a read ends when it hangs up.
 		_, _ = rd.ReadByte()
+		close(hungUp)
 		cancel()
 	}()
 	var req HelperRequest
 	var res HelperResult
+	started := time.Now()
+	defer func() {
+		// Why the request ended is what a dropped connection cannot say.
+		why := "answered"
+		select {
+		case <-hungUp:
+			why = "caller hung up"
+		default:
+			if served.Err() != nil {
+				why = "session stopped serving helpers"
+			}
+		}
+		f := map[string]any{"kind": req.Kind, "why": why, "seconds": time.Since(started).Seconds()}
+		if res.Error != "" {
+			f["error"] = res.Error
+		}
+		s.event("helper_end", f)
+	}()
 	if err := json.Unmarshal(line, &req); err != nil {
 		res.Error = "bad helper request: " + err.Error()
 	} else {
+		s.event("helper_start", map[string]any{"kind": req.Kind})
 		if strings.HasPrefix(req.Kind, "mcp_") {
 			res = s.runMCP(ctx, req)
 		} else if req.Kind == "browser" {
@@ -450,4 +477,33 @@ func (s *Session) runSub(ctx context.Context, req HelperRequest) HelperResult {
 		res.Error = err.Error()
 	}
 	return res
+}
+
+// ensureHelpers starts the socket server if it is not running. A failure
+// is noted for the prompt and in the events; the prompt still runs.
+func (s *Session) ensureHelpers() {
+	s.helpersMu.Lock()
+	defer s.helpersMu.Unlock()
+	if s.stopHelpers != nil {
+		return
+	}
+	stop, err := s.serveHelpers(context.Background())
+	if err != nil {
+		s.noHelpers = err.Error()
+		s.event("helpers_unavailable", map[string]any{"error": s.noHelpers})
+		return
+	}
+	s.stopHelpers = stop
+}
+
+// closeHelpers ends the socket server; requests still running are cancelled
+// and recorded as ended by the session closing.
+func (s *Session) closeHelpers() {
+	s.helpersMu.Lock()
+	stop := s.stopHelpers
+	s.stopHelpers = nil
+	s.helpersMu.Unlock()
+	if stop != nil {
+		stop()
+	}
 }

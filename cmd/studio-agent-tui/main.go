@@ -8,6 +8,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,17 @@ func run() error {
 	cmd := exec.Command(path, append([]string{"acp"}, flag.Args()...)...)
 	stderr := &capped{}
 	cmd.Stderr = stderr
+	// The agent's stderr is also kept in a file, the last run's, so a failure
+	// that leaves nothing on screen can still be read afterwards.
+	logPath := agentLogFile()
+	if logPath != "" {
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err == nil {
+			if lf, err := os.Create(logPath); err == nil {
+				defer lf.Close()
+				cmd.Stderr = io.MultiWriter(stderr, lf)
+			}
+		}
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -99,7 +111,7 @@ func run() error {
 		_ = cmd.Wait()
 		return err
 	}
-	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier})
+	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, historyFile: defaultHistoryFile()})
 	guard := &mouseGuard{}
 	m.guard = guard
 	m.reporter = newStatusReporter(os.Stdout)
@@ -140,10 +152,25 @@ func run() error {
 		fmt.Fprintf(os.Stderr, "session: %s (continue with -resume %s)\n", m.sid, m.sid)
 	}
 	if runErr != nil {
+		if stderr.Len() > 0 {
+			fmt.Fprint(os.Stderr, stderr.String())
+		}
+		if logPath != "" {
+			fmt.Fprintf(os.Stderr, "agent log: %s\n", logPath)
+		}
 		return runErr
 	}
 	if len(m.tr.entries) > 0 && stderr.Len() > 0 && m.agentDied() {
 		fmt.Fprint(os.Stderr, stderr.String())
 	}
 	return nil
+}
+
+// agentLogFile is where the last run's agent stderr is kept; "" if unknown.
+func agentLogFile() string {
+	d, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(d, "studio-agent", "tui-agent.log")
 }

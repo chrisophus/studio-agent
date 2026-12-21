@@ -55,6 +55,8 @@ type options struct {
 	resume string // the id of a session to continue
 	cwdSet bool   // -C was given
 	tier   string
+	// historyFile keeps sent messages between runs; "" keeps them in memory only.
+	historyFile string
 }
 
 type (
@@ -150,6 +152,7 @@ type model struct {
 	pick int
 	subState
 	forkState
+	hist historyState
 	sess sessState
 }
 
@@ -161,7 +164,9 @@ func newModel(c conn, o options) *model {
 	ta.SetHeight(3)
 	ta.Focus()
 	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
-	return &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true, pick: -1}
+	m := &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true, pick: -1}
+	m.hist.load(o.historyFile)
+	return m
 }
 
 // sessionID takes a session's id or the path of its directory, as `studio-agent
@@ -539,6 +544,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, tea.Quit
 		}
+		if q := m.queuedFork; q != nil && m.viewing == nil {
+			m.queuedFork = nil
+			return m, m.forkCommand(*q)
+		}
 		return m, nil
 
 	case agentGoneMsg:
@@ -648,9 +657,17 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.choose(k.String(), cs)
 			return m, nil
 		}
-		// With one visual row typed (no newline, no soft wrap) the arrows have no cursor to move: they scroll
-		// the conversation. In a longer input they stay with the cursor.
+		// With one visual row typed (no newline, no soft wrap) the arrows have no cursor to move: up and down
+		// walk the messages sent before, and down from an empty input opens the agents and jobs. In a longer
+		// input they stay with the cursor.
 		if k.String() != "tab" && !strings.Contains(m.input.Value(), "\n") && m.input.LineInfo().Height <= 1 {
+			if m.historyKey(k.String()) {
+				return m, nil
+			}
+			if k.String() == "down" && m.input.Value() == "" && m.openAgents() {
+				return m, nil
+			}
+			// Nothing to recall or open: the arrows scroll the conversation.
 			if k.String() == "up" {
 				m.vp.ScrollUp(1)
 			} else {
@@ -910,6 +927,10 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.agentsCommand(strings.TrimSpace(strings.TrimPrefix(text, "/agents")), text == "/main")
 		return m, nil
 	}
+	if m.viewing != nil && m.viewing.fork && (text == "/join" || strings.HasPrefix(text, "/join ")) {
+		m.input.Reset()
+		return m, m.joinSub(strings.TrimSpace(strings.TrimPrefix(text, "/join")))
+	}
 	if m.viewing != nil && isSessionCommand(text) {
 		m.input.Reset()
 		m.note("this applies to the main session; /main switches back")
@@ -942,6 +963,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 // send sends text to the session on screen: a prompt, or a steer while a turn
 // runs there.
 func (m *model) send(text string) tea.Cmd {
+	m.hist.add(text)
 	if sb := m.viewing; sb != nil {
 		steer := sb.state == "running"
 		label := text
@@ -1209,13 +1231,15 @@ func (m *model) View() string {
 	} else if m.quitJobs != nil {
 		bottom = m.quitView()
 	}
-	if line := m.jobsLine(); line != "" {
-		bottom += "\n" + line
+	if !m.agentsOpen { // the open list already shows the jobs and agents
+		if line := m.jobsLine(); line != "" {
+			bottom += "\n" + line
+		}
+		if line := m.agentsLine(); line != "" {
+			bottom += "\n" + line
+		}
 	}
-	if line := m.agentsLine(); line != "" {
-		bottom += "\n" + line
-	}
-	return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.completionView() + m.agentsListView() + bottom
+	return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.completionView() + bottom + m.agentsListView()
 }
 
 // agentDied says the conversation ended because the agent process did.

@@ -376,3 +376,26 @@ func TestContextMethodWorksOnASubAgent(t *testing.T) {
 		t.Errorf("context of a sub-agent: %s (%v)", raw, err)
 	}
 }
+
+// A fork asked for as a sub-agent is listed with the session it was copied
+// from; a plain fork is not.
+func TestForkAsSubIsListed(t *testing.T) {
+	conn, _, _, parent, cwd := subSetup(t, true)
+	ctx := context.Background()
+	plain, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn, parent.SessionId); len(got) != 0 {
+		t.Fatalf("a plain fork is listed: %v (%s)", got, plain.SessionId)
+	}
+	fork, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent.SessionId, Cwd: cwd, McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"asSub": json.RawMessage("true"), "task": json.RawMessage(`"look elsewhere"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := listSubs(t, conn, parent.SessionId)
+	if len(got) != 1 || got[0].SessionId != string(fork.SessionId) || got[0].Task != "fork: look elsewhere" || got[0].State != "done" {
+		t.Errorf("subs: %+v", got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -39,6 +40,9 @@ type forkState struct {
 	// parents are the sessions the one on screen was forked from, the
 	// nearest last; empty when it is no side thread made with /fork.
 	parents []*parked
+	// queuedFork is a /fork the agent refused because the session was
+	// mid-command; it runs when the turn ends. nil when none waits.
+	queuedFork *string
 }
 
 type (
@@ -48,6 +52,7 @@ type (
 		// it last saved.
 		busy   bool
 		prompt string
+		asSub  bool
 		opts   []acp.SessionConfigOption
 		err    error
 	}
@@ -77,11 +82,19 @@ func (m *model) forkCommand(prompt string) tea.Cmd {
 		cwd = m.sessionCwd
 	}
 	m.sess.working = "forking"
+	// With sub-agents on, a fork is one: it is listed under /agents and the
+	// session on screen stays where it is.
+	asSub := m.subsOn && m.viewing == nil
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		resp, err := m.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: from, Cwd: cwd, McpServers: []acp.McpServer{}})
-		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, opts: resp.ConfigOptions, err: err}
+		req := acp.UnstableForkSessionRequest{SessionId: from, Cwd: cwd, McpServers: []acp.McpServer{}}
+		if asSub {
+			task, _ := json.Marshal(prompt)
+			req.Meta = acp.Meta{"asSub": json.RawMessage("true"), "task": task}
+		}
+		resp, err := m.conn.UnstableForkSession(ctx, req)
+		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, asSub: asSub && metaTrue(resp.Meta, "asSub"), opts: resp.ConfigOptions, err: err}
 	}
 }
 
@@ -90,11 +103,20 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 	m.sess.working = ""
 	defer m.layout()
 	if msg.err != nil {
+		if msg.from == m.sid && m.busy && refusedWhileWorking(msg.err) {
+			p := msg.prompt
+			m.queuedFork = &p
+			m.note("the session is mid-command; /fork is queued and runs when the turn ends")
+			return nil
+		}
 		m.note("could not fork: " + errText(msg.err))
 		return nil
 	}
 	if msg.from != m.sid {
 		return nil
+	}
+	if msg.asSub {
+		return m.forkAsSub(msg)
 	}
 	p := &parked{sid: m.sid, tr: m.tr, busy: m.busy, cancelling: m.cancelling, unprompted: m.unprompted, turnFailed: m.turnFailed,
 		busySince: m.busySince, streamed: m.streamed, subs: m.subState, running: m.running, sess: m.sess}
@@ -156,6 +178,14 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	defer m.layout()
 	if msg.err != nil {
 		m.note("could not join: " + errText(msg.err))
+		return nil
+	}
+	if s := m.subByID(msg.fork); s != nil && s.fork {
+		m.switchTo(nil)
+		m.note(fmt.Sprintf("back in the main session; agent %d is kept. Its note (%s) is in this conversation for your next message:\n%s", s.n, costText(msg.r.Cost), msg.r.Summary))
+		if msg.r.Skipped != "" {
+			m.note("nothing was brought back: " + msg.r.Skipped)
+		}
 		return nil
 	}
 	if msg.fork != m.sid || len(m.parents) == 0 {
@@ -265,4 +295,63 @@ func (t *transcript) turnEnd(msg turnDoneMsg) {
 	case msg.resp.StopReason == acp.StopReasonRefusal:
 		t.add(entry{kind: kindNote, text: "the model refused"})
 	}
+}
+
+// forkAsSub adds the fork to the sub-agents and starts it on the message,
+// leaving the session on screen as it is.
+func (m *model) forkAsSub(msg forkMsg) tea.Cmd {
+	s := &sub{n: len(m.subs) + 1, id: msg.sid, task: "fork: " + msg.prompt, state: "done", announced: true, fork: true}
+	s.tr = transcript{entries: slices.Clone(m.tr.entries), usage: m.tr.usage}
+	s.tr.settle()
+	m.subs = append(m.subs, s)
+	note := fmt.Sprintf("agent %d started: forked from this conversation (/agents %d to watch it, /join there brings a note back)", s.n, s.n)
+	if msg.busy {
+		note += "; this session is working, so the fork starts from its last completed step"
+	}
+	m.note(note)
+	if msg.prompt == "" {
+		return nil
+	}
+	s.state, s.pending = "running", s.pending+1
+	s.tr.add(entry{kind: kindUser, text: msg.prompt})
+	return m.promptCmd(s.id, msg.prompt, false)
+}
+
+// joinSub runs /join in a fork that is on screen as a sub-agent: the agent
+// writes a note of it into the session it was forked from, and main is shown.
+func (m *model) joinSub(keep string) tea.Cmd {
+	s := m.viewing
+	switch {
+	case !s.fork:
+		m.note("this agent was not made with /fork")
+		return nil
+	case !m.sess.joinOK:
+		m.note("this agent cannot join a side thread")
+		return nil
+	case s.state == "running":
+		m.note("the fork is working; join when its turn ends")
+		return nil
+	}
+	fork, parent := s.id, m.sid
+	m.sess.working = "joining"
+	return func() tea.Msg {
+		p := map[string]any{"sessionId": fork, "parentSessionId": parent}
+		if keep != "" {
+			p["note"] = keep
+		}
+		var r joinReply
+		raw, err := m.conn.CallExtension(context.Background(), joinMethod, p)
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		return joinMsg{fork, r, err}
+	}
+}
+
+// refusedWhileWorking says whether the agent refused a fork only because the
+// session is working: it is mid-command, or has not saved yet. Asking again
+// when the turn ends works.
+func refusedWhileWorking(err error) bool {
+	t := errText(err)
+	return strings.Contains(t, "fork it ") || strings.Contains(t, "has not been saved yet")
 }

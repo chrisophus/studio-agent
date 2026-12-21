@@ -486,6 +486,14 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	s.attach(fork)
 	go s.wakeOnJobs(id, fork)
 	resp := map[string]any{"sessionDir": fork.Dir}
+	if metaFlag(p.Meta, "asSub") {
+		// The fork is a sub-agent of the session it was copied from: listed
+		// with it, driven and charged like any other.
+		var task string
+		_ = json.Unmarshal(p.Meta["task"], &task)
+		s.registerFork(p.SessionId, dir, fork, task)
+		resp["asSub"] = true
+	}
 	if busy {
 		resp["forkedWhileBusy"] = true
 	}
@@ -1281,4 +1289,10 @@ func (s *server) cancelAll() {
 	for _, cancel := range s.cancels {
 		cancel()
 	}
+}
+
+// metaFlag says whether a request's _meta has key set to true.
+func metaFlag(m acp.Meta, key string) bool {
+	var b bool
+	return json.Unmarshal(m[key], &b) == nil && b
 }
