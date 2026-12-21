@@ -50,6 +50,11 @@ type sub struct {
 	settling bool
 	// fork is set for a sub-agent made with /fork.
 	fork bool
+	// since and streamed drive its "13s · ↓ 411 tokens" readout, as
+	// busySince and streamed do main's: when its turn began (zero when not
+	// seen) and the bytes of reply and reasoning streamed in since.
+	since    time.Time
+	streamed int
 }
 
 // subState is the model's part that concerns sub-agents.
@@ -153,13 +158,16 @@ func plural(n int, one, many string) string {
 }
 
 // applySubs takes the agent's list in, and marks each start and end in main's
-// transcript.
-func (m *model) applySubs(list []subJSON) {
+// transcript. It returns the tick of the readout when a sub-agent started
+// running.
+func (m *model) applySubs(list []subJSON) tea.Cmd {
+	var tick tea.Cmd
 	for _, j := range list {
 		s := m.subByID(acp.SessionId(j.SessionId))
 		if s == nil {
-			s = &sub{n: len(m.subs) + 1, id: acp.SessionId(j.SessionId), state: "running"}
+			s = &sub{n: len(m.subs) + 1, id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
 			m.subs = append(m.subs, s)
+			tick = m.workTicker()
 		}
 		if j.Task != "" {
 			s.task = j.Task
@@ -180,12 +188,28 @@ func (m *model) applySubs(list []subJSON) {
 		}
 		wasRunning := s.state == "running"
 		s.state = j.State
+		if !wasRunning && j.State == "running" {
+			s.since, s.streamed = time.Now(), 0
+			tick = m.workTicker()
+		}
 		if wasRunning && j.State != "running" && !s.ended {
 			s.ended = true
 			m.endLine(s)
 		}
 	}
 	m.layout()
+	return tick
+}
+
+// subRunning says a sub-agent is running, so the readout keeps ticking for
+// when it is on screen.
+func (m *model) subRunning() bool {
+	for _, s := range m.subs {
+		if s.state == "running" {
+			return true
+		}
+	}
+	return false
 }
 
 // endLine marks a sub-agent's end in main's transcript.

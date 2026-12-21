@@ -128,9 +128,33 @@ func typeLine(m *model, s string) tea.Cmd {
 	return cmd
 }
 
+// updateWith runs cmd and gives the model what it returns, each message of
+// a batch but the readout's ticks.
+func updateWith(m *model, cmd tea.Cmd) {
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c != nil {
+				updateWith(m, c)
+			}
+		}
+		return
+	}
+	if _, tick := msg.(workTickMsg); !tick {
+		m.Update(msg)
+	}
+}
+
+// runCmd runs cmd, and each command of a batch it returns (a tick waits
+// workEvery, short in tests).
 func runCmd(cmd tea.Cmd) {
-	if cmd != nil {
-		cmd()
+	if cmd == nil {
+		return
+	}
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			runCmd(c)
+		}
 	}
 }
 
@@ -272,7 +296,7 @@ func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
 	if len(f.prompts) != 1 || string(f.prompts[0].Meta["steer"]) != "true" {
 		t.Errorf("second enter was not a steer: %+v", f.prompts)
 	}
-	m.Update(cmd()) // the turn returns
+	updateWith(m, cmd) // the turn returns
 	if sb.state != "done" || ends() != 1 {
 		t.Errorf("after the turn: %q, %d end lines", sb.state, ends())
 	}
@@ -289,5 +313,35 @@ func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
 	m.agentsOpen = true
 	if v := m.agentsListView(); !strings.Contains(v, "agent 1 · done · 5 turns") {
 		t.Errorf("/agents after the follow-up: %q", v)
+	}
+}
+
+// A running sub-agent on screen shows the same readout as main: the time
+// its turn has run and the tokens streamed in, ticking each second.
+func TestRunningSubAgentShowsTimeAndTokens(t *testing.T) {
+	m, _ := subRig(t, true)
+	runCmd(typeLine(m, "/agents 1"))
+	sb := m.viewing
+	if sb == nil || sb.state != "running" {
+		t.Fatalf("not viewing a running agent: %+v", sb)
+	}
+	m.Update(updateMsg{u: acp.UpdateAgentMessageText(strings.Repeat("x", 400)), sid: "s1"})
+	m.Update(updateMsg{u: acp.UpdateAgentMessageText(strings.Repeat("y", 400)), sid: "main"}) // not the sub's
+	sb.since = time.Now().Add(-75 * time.Second)
+	if got := m.statusLine(); !strings.Contains(got, "agent 1 · working (1m 15s · ↓ 100 tokens · esc stops)") {
+		t.Errorf("status %q", got)
+	}
+	if m.busy {
+		t.Fatal("main is busy")
+	}
+	if _, cmd := m.Update(workTickMsg{gen: m.workGen}); cmd == nil {
+		t.Error("the readout stops ticking while only the sub-agent runs")
+	}
+
+	// A new turn in the sub-agent starts the readout again.
+	sb.state = "done"
+	runCmd(typeLine(m, "again"))
+	if got := m.statusLine(); !strings.Contains(got, "agent 1 · working (0s · esc stops)") {
+		t.Errorf("status after a new turn %q", got)
 	}
 }
