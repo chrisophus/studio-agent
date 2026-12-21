@@ -544,9 +544,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, tea.Quit
 		}
-		if q := m.queuedFork; q != nil && m.viewing == nil {
+		if q := m.queuedFork; q != nil {
+			// Asked for again as it was asked, even with a sub-agent on screen now.
 			m.queuedFork = nil
-			return m, m.forkCommand(*q)
+			return m, m.fork(q.prompt, q.asSub)
 		}
 		return m, nil
 
