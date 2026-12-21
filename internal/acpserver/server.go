@@ -494,8 +494,9 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 		// with it, driven and charged like any other.
 		var task string
 		_ = json.Unmarshal(p.Meta["task"], &task)
-		s.registerFork(p.SessionId, dir, fork, task)
-		resp["asSub"] = true
+		if s.registerFork(p.SessionId, dir, fork, task) {
+			resp["asSub"] = true
+		}
 	}
 	if busy {
 		resp["forkedWhileBusy"] = true

@@ -41,8 +41,15 @@ type forkState struct {
 	// nearest last; empty when it is no side thread made with /fork.
 	parents []*parked
 	// queuedFork is a /fork the agent refused because the session was
-	// mid-command; it runs when the turn ends. nil when none waits.
-	queuedFork *string
+	// mid-command; it runs when the turn ends, whichever agent is on screen
+	// then. nil when none waits.
+	queuedFork *queuedFork
+}
+
+// queuedFork is a /fork waiting for the turn to end, as it was asked.
+type queuedFork struct {
+	prompt string
+	asSub  bool
 }
 
 type (
@@ -53,8 +60,10 @@ type (
 		busy   bool
 		prompt string
 		asSub  bool
-		opts   []acp.SessionConfigOption
-		err    error
+		// askedSub says the fork was asked for as a sub-agent.
+		askedSub bool
+		opts     []acp.SessionConfigOption
+		err      error
 	}
 	joinMsg struct {
 		fork acp.SessionId
@@ -77,14 +86,19 @@ func (m *model) forkCommand(prompt string) tea.Cmd {
 		m.note("this agent cannot fork a session")
 		return nil
 	}
+	// With sub-agents on, a fork is one: it is listed under /agents and the
+	// session on screen stays where it is.
+	return m.fork(prompt, m.subsOn && m.viewing == nil)
+}
+
+// fork asks the agent to copy the main session, as a sub-agent or as a side
+// thread.
+func (m *model) fork(prompt string, asSub bool) tea.Cmd {
 	from, cwd := m.sid, m.opts.cwd
 	if m.sessionCwd != "" {
 		cwd = m.sessionCwd
 	}
 	m.sess.working = "forking"
-	// With sub-agents on, a fork is one: it is listed under /agents and the
-	// session on screen stays where it is.
-	asSub := m.subsOn && m.viewing == nil
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -94,7 +108,7 @@ func (m *model) forkCommand(prompt string) tea.Cmd {
 			req.Meta = acp.Meta{"asSub": json.RawMessage("true"), "task": task}
 		}
 		resp, err := m.conn.UnstableForkSession(ctx, req)
-		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, asSub: asSub && metaTrue(resp.Meta, "asSub"), opts: resp.ConfigOptions, err: err}
+		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, asSub: asSub && metaTrue(resp.Meta, "asSub"), askedSub: asSub, opts: resp.ConfigOptions, err: err}
 	}
 }
 
@@ -104,8 +118,7 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 	defer m.layout()
 	if msg.err != nil {
 		if msg.from == m.sid && m.busy && refusedWhileWorking(msg.err) {
-			p := msg.prompt
-			m.queuedFork = &p
+			m.queuedFork = &queuedFork{prompt: msg.prompt, asSub: msg.askedSub}
 			m.note("the session is mid-command; /fork is queued and runs when the turn ends")
 			return nil
 		}

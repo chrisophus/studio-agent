@@ -26,6 +26,10 @@ const (
 	// idleMargin: the cache counts as cold this long before its TTL ends,
 	// as the prompt then takes a moment to reach the API.
 	idleMargin = 30 * time.Second
+	// idleTask: a request about something else only compacts when the
+	// decision model puts the chance that it asks for work at least this; a
+	// greeting or a test message is unrelated but starts nothing.
+	idleTask = 0.5
 	// idleKeepTurns: turns kept when the request is about something else.
 	idleKeepTurns = 2
 )
@@ -33,6 +37,9 @@ const (
 const relatedQuestion = "The text has a new request from a user and, after it, the last things the user said in the conversation so far. " +
 	"Does the new request continue the same work as those earlier messages (the same task, files, bug or topic, a follow-up, a correction, or a question about it)? " +
 	"Answer no when it is about something different."
+
+const taskQuestion = "Does the new request ask for work: a task, a question to answer, or a change to make? " +
+	"Answer no when it is only a greeting, a test message, thanks, an acknowledgement or small talk."
 
 // cacheTTL is how long the prompt cache of the session's tier lives.
 func (s *Session) cacheTTL() time.Duration {
@@ -47,7 +54,8 @@ func (s *Session) cacheTTL() time.Duration {
 // cheapest moment to shrink it; and a request about something else does not
 // need the old work in the context at all. Cold cache and a related request:
 // compact above idleRelatedMin. Unrelated request: compact keeping the last
-// idleKeepTurns turns, above idleMin (cold) or idleWarmMin (warm). When the
+// idleKeepTurns turns, above idleMin (cold) or idleWarmMin (warm); a request
+// that asks for no work counts as related. When the
 // decision model fails, only a cold cache above idleFailOpen compacts.
 // The request is passed to the summary as what to keep.
 func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
@@ -68,11 +76,12 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	if !canTopic && !canRelated {
 		return
 	}
-	p, known := -1.0, false
+	p, task, known := -1.0, -1.0, false
 	if harness {
 		p, known = 1, true
 	} else if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
-		p, known = s.related(ctx, text), true
+		p, task = s.related(ctx, text)
+		known = true
 		if ctx.Err() != nil {
 			return
 		}
@@ -82,10 +91,13 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	}
 	var reason string
 	keep := 0
+	// A request that asks for nothing (a greeting, a test message) is not a
+	// change of topic: it is treated like a related one.
+	topic := p < idleUnrelated && (task < 0 || task >= idleTask)
 	switch {
-	case known && p < idleUnrelated && canTopic:
+	case known && topic && canTopic:
 		reason, keep = "topic", idleKeepTurns
-	case known && p >= idleUnrelated && canRelated:
+	case known && !topic && canRelated:
 		reason = "idle"
 	case !known && canRelated && size >= idleFailOpen:
 		reason = "idle"
@@ -100,6 +112,9 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	if known {
 		fields["p_related"] = p
 	}
+	if task >= 0 {
+		fields["p_task"] = task
+	}
 	if res.Err != nil {
 		fields["error"] = res.Err.Error()
 	}
@@ -113,22 +128,27 @@ func cutsAny(messages []json.RawMessage, keep int) bool {
 }
 
 // related is the decision model's probability that text continues the recent
-// conversation, or -1 when it could not tell.
-func (s *Session) related(ctx context.Context, text string) float64 {
+// conversation, and that it asks for work at all; each is -1 when it could
+// not tell.
+func (s *Session) related(ctx context.Context, text string) (continues, task float64) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	input := "New request:\n" + cut(text, 2000) + "\n\nEarlier messages from the user, oldest first:\n" + recentUserText(s.messages, 4, 600)
-	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, input, []decide.Question{{Name: "continues", Ask: relatedQuestion}})
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, input,
+		[]decide.Question{{Name: "continues", Ask: relatedQuestion}, {Name: "task", Ask: taskQuestion}})
 	if err != nil {
 		s.ledger("idle", llm.Usage{}, 0, err)
-		return -1
+		return -1, -1
 	}
 	s.ledger("idle", llm.Usage{In: tokens}, float64(tokens)*s.cfg.Decision.PerM/1e6, nil)
-	p, ok := probs["continues"]
-	if !ok {
-		return -1
+	continues, task = -1, -1
+	if p, ok := probs["continues"]; ok {
+		continues = p
 	}
-	return p
+	if p, ok := probs["task"]; ok {
+		task = p
+	}
+	return continues, task
 }
 
 // recentUserText is the last n prompts of the user (messages that start a
