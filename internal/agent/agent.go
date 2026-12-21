@@ -182,6 +182,10 @@ type Session struct {
 	// none is running).
 	helpersMu   sync.Mutex
 	stopHelpers func()
+	// helperCalls are the helper requests being answered (guarded by
+	// helpersMu), so a prompt can wait at its end for those its commands
+	// left behind (see settleHelpers).
+	helperCalls map[*helperCall]struct{}
 	// eventErr is set once writing the event log has failed and been reported.
 	eventErr bool
 	// idleKeep is the number of turns the compaction running now keeps, when
@@ -1223,6 +1227,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	// still has to reach the session when the turn is over. Close ends it.
 	s.ensureHelpers()
 	defer func() { s.noHelpers = "" }()
+	defer s.settleHelpers()
 	// What background jobs said while the agent was idle comes with the prompt.
 	request := text
 	if note := s.jobNote(); note != "" {
