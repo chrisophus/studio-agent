@@ -661,7 +661,8 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// With one visual row typed (no newline, no soft wrap) the arrows have no cursor to move: up and down
 		// walk the messages sent before, and down from an empty input opens the agents and jobs. In a longer
 		// input they stay with the cursor.
-		if k.String() != "tab" && !strings.Contains(m.input.Value(), "\n") && m.input.LineInfo().Height <= 1 {
+		// A recalled entry, however long, still walks history until it is edited.
+		if k.String() != "tab" && (m.hist.recalled(m.input.Value()) || (!strings.Contains(m.input.Value(), "\n") && m.input.LineInfo().Height <= 1)) {
 			if m.historyKey(k.String()) {
 				return m, nil
 			}

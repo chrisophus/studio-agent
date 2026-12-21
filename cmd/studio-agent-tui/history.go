@@ -87,11 +87,15 @@ func (h *historyState) add(text string) {
 
 func (h *historyState) browsing() bool { return h.pos < len(h.sent) }
 
+// recalled says whether the input still holds the history entry being browsed.
+func (h *historyState) recalled(value string) bool {
+	return h.browsing() && value == h.sent[h.pos]
+}
+
 // historyKey handles up and down for history. It says whether it used the key.
 func (m *model) historyKey(key string) bool {
 	h := &m.hist
-	recalled := h.browsing() && m.input.Value() == h.sent[h.pos]
-	if !recalled && (strings.Contains(m.input.Value(), "\n") || m.input.LineInfo().Height > 1) {
+	if !h.recalled(m.input.Value()) && (strings.Contains(m.input.Value(), "\n") || m.input.LineInfo().Height > 1) {
 		return false
 	}
 	switch key {
