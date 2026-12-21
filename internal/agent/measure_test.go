@@ -197,7 +197,7 @@ func TestLabelsAreSavedAndForked(t *testing.T) {
 	if err != nil || loaded.Meta.Labels["ticket"] != "T-9" {
 		t.Fatalf("loaded labels: %v, %v", loaded.Meta.Labels, err)
 	}
-	fork, err := Fork(s.cfg, s.Dir)
+	fork, err := Fork(s.cfg, s.Dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

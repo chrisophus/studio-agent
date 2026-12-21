@@ -323,7 +323,7 @@ func TestForkContinuesFromTheSamePoint(t *testing.T) {
 	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	fork, err := Fork(s.cfg, s.Dir)
+	fork, err := Fork(s.cfg, s.Dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +600,7 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := s.Dir
-	fork, err := Fork(s.cfg, orig)
+	fork, err := Fork(s.cfg, orig, false)
 	if err != nil {
 		t.Fatal(err)
 	}
