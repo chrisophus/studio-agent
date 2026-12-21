@@ -102,10 +102,11 @@ func (m *model) fork(prompt string, asSub bool) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		req := acp.UnstableForkSessionRequest{SessionId: from, Cwd: cwd, McpServers: []acp.McpServer{}}
+		// A side thread: the session goes on, and keeps its own spending.
+		req := acp.UnstableForkSessionRequest{SessionId: from, Cwd: cwd, McpServers: []acp.McpServer{}, Meta: acp.Meta{"sideThread": json.RawMessage("true")}}
 		if asSub {
 			task, _ := json.Marshal(prompt)
-			req.Meta = acp.Meta{"asSub": json.RawMessage("true"), "task": task}
+			req.Meta["asSub"], req.Meta["task"] = json.RawMessage("true"), task
 		}
 		resp, err := m.conn.UnstableForkSession(ctx, req)
 		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, asSub: asSub && metaTrue(resp.Meta, "asSub"), askedSub: asSub, opts: resp.ConfigOptions, err: err}

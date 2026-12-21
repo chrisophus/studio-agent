@@ -37,7 +37,7 @@ var ErrMidCall = errors.New("its saved conversation ends with a command that has
 // transcript file itself is not read, since a running command may be editing
 // it. A saved conversation that does end with a command without its result
 // (ErrMidCall) is refused.
-func ForkSaved(cfg *config.Config, live *Session) (*Session, error) {
+func ForkSaved(cfg *config.Config, live *Session, side bool) (*Session, error) {
 	live.savedMu.Lock()
 	st := live.saved
 	live.savedMu.Unlock()
@@ -62,7 +62,17 @@ func ForkSaved(cfg *config.Config, live *Session) (*Session, error) {
 			return nil, ErrMidCall
 		}
 	}
-	return forkOf(cfg, src)
+	return forkOf(cfg, src, side)
+}
+
+// sideUnprompted says the session is a side thread that has had no prompt of
+// its own yet, so it still bears the title of the session it came from.
+func (s *Session) sideUnprompted() bool {
+	if s.Meta.ForkedFrom == "" || !strings.HasPrefix(s.Meta.Title, ForkTitle) {
+		return false
+	}
+	at, known := s.forkPoint()
+	return known && at == len(s.messages)
 }
 
 // markOf identifies the last of messages, "" for none.

@@ -130,7 +130,7 @@ func TestForkOfASubAgentRefusesUnasked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fork, err := Fork(cfg, s.Dir)
+	fork, err := Fork(cfg, s.Dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

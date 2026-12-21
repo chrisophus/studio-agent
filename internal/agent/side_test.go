@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 func TestForkSavedRefusesAConversationThatEndsMidCall(t *testing.T) {
@@ -15,7 +18,7 @@ func TestForkSavedRefusesAConversationThatEndsMidCall(t *testing.T) {
 	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	fork, err := ForkSaved(s.cfg, s)
+	fork, err := ForkSaved(s.cfg, s, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +34,7 @@ func TestForkSavedRefusesAConversationThatEndsMidCall(t *testing.T) {
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ForkSaved(s.cfg, s); !errors.Is(err, ErrMidCall) {
+	if _, err := ForkSaved(s.cfg, s, true); !errors.Is(err, ErrMidCall) {
 		t.Errorf("a fork from a conversation that ends with a call: %v", err)
 	}
 	s.saved = whole
@@ -52,4 +55,75 @@ func TestForkSavedRefusesAConversationThatEndsMidCall(t *testing.T) {
 	if strings.Contains(string(fork.messages[0]), "first") {
 		t.Errorf("unexpected messages: %s", fork.messages)
 	}
+}
+
+// A side thread starts its own accounts and logs, so that nothing is counted
+// twice across the two sessions, and is named apart from the original; a fork
+// that replaces the original carries its totals on. Each marks in its event
+// log where it began.
+func TestSideThreadKeepsItsOwnAccounts(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "done"}, fakellm.Step{Text: "on the side"}, fakellm.Step{Text: "more"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	charge(s.Dir, "check", "m", llm.Usage{In: 10}, 0.5, nil, nil)
+	before, eventsBefore := s.Cost(), countLines(t, filepath.Join(s.Dir, EventsFile))
+	if s.Meta.Usage.Out == 0 || before < 0.5 {
+		t.Fatalf("original: usage %+v, cost %v", s.Meta.Usage, before)
+	}
+
+	side, err := ForkSaved(s.cfg, s, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if side.Cost() != 0 || side.Meta.Usage != (llm.Usage{}) || side.Meta.ActiveMS != 0 {
+		t.Errorf("side thread starts with cost %v, usage %+v, active %d", side.Cost(), side.Meta.Usage, side.Meta.ActiveMS)
+	}
+	if side.Meta.Turn != s.Meta.Turn {
+		t.Errorf("side thread turn = %d, want %d (it numbers the copied files)", side.Meta.Turn, s.Meta.Turn)
+	}
+	if side.Meta.Title != "fork: first" {
+		t.Errorf("side thread title = %q", side.Meta.Title)
+	}
+	if _, err := os.Stat(filepath.Join(side.Dir, "ledger.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("side thread has a ledger: %v", err)
+	}
+	evs, err := ReadEvents(side.Dir)
+	if err != nil || len(evs) != 1 || evs[0].Type != "fork" {
+		t.Fatalf("side thread events = %+v, %v", evs, err)
+	}
+	if _, err := side.Prompt(context.Background(), "a side question", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := side.Prompt(context.Background(), "and another", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if side.Meta.Title != "fork: a side question" {
+		t.Errorf("side thread title after its prompts = %q", side.Meta.Title)
+	}
+	if side.Cost() == 0 || side.Cost() >= before || s.Cost() != before {
+		t.Errorf("costs: side %v, original %v (was %v)", side.Cost(), s.Cost(), before)
+	}
+
+	whole, err := Fork(s.cfg, s.Dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if whole.Cost() != before || whole.Meta.Title != s.Meta.Title {
+		t.Errorf("replacing fork: cost %v want %v, title %q", whole.Cost(), before, whole.Meta.Title)
+	}
+	evs, _ = ReadEvents(whole.Dir)
+	if len(evs) != eventsBefore+1 || evs[len(evs)-1].Type != "fork" {
+		t.Errorf("replacing fork has %d events (original %d), last %+v", len(evs), eventsBefore, evs[len(evs)-1])
+	}
+}
+
+func countLines(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "\n")
 }

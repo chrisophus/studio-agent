@@ -428,32 +428,57 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 
 // Fork copies the session in dir into a new session that continues from the
 // same point. A driver forks before a turn it may want to drop: to drop the
-// turn it carries on from the fork and deletes the original.
-func Fork(cfg *config.Config, dir string) (*Session, error) {
+// turn it carries on from the fork and deletes the original. With side set
+// the fork is a side thread instead, which the original outlives (see
+// forkOf).
+func Fork(cfg *config.Config, dir string, side bool) (*Session, error) {
 	src, err := Load(cfg, dir)
 	if err != nil {
 		return nil, err
 	}
-	return forkOf(cfg, src)
+	return forkOf(cfg, src, side)
 }
 
+// ForkTitle opens the title of a side thread, followed by the title of the
+// session it came from until its first prompt, and that prompt after.
+const ForkTitle = "fork: "
+
 // forkOf writes the fork of src, a session read from src.Dir.
-func forkOf(cfg *config.Config, src *Session) (*Session, error) {
+//
+// A fork that replaces the original (side false) starts with what the
+// original has spent, on the model and on helpers, and with its event log, so
+// that its numbers stay those of the whole conversation. A side thread starts
+// at zero with logs of its own, since the original goes on and keeps its
+// spending: added up across sessions, nothing is counted twice. Either keeps
+// the turn and compaction counts, which number the files copied from the
+// original (out/, edits/, the compaction snapshots).
+func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 	dir := src.Dir
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
+	if side {
+		s.Meta.Created = time.Now().UTC()
+		s.Meta.Usage, s.Meta.Cost, s.Meta.CostUnknown, s.Meta.ActiveMS = llm.Usage{}, 0, false, 0
+		title := src.Meta.Title
+		if title == "" {
+			title = firstUserText(filepath.Join(dir, "transcript.json"))
+		}
+		s.Meta.Title = CutBytes(ForkTitle+strings.TrimPrefix(title, ForkTitle), maxTitle)
+	}
 	// A fork of a sub-agent has no one to ask either.
 	s.refuseUnasked = s.Meta.Parent != ""
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	// The fork starts with what the original has spent on helpers, so its
-	// cost stays the cost of the whole conversation, and with its event log,
-	// so its numbers add up to that cost. The original may be appending to
-	// them (ForkSaved): a line cut short is left out.
-	for _, name := range []string{"ledger.jsonl", EventsFile, watchFile} {
+	// The original may be appending to its logs (ForkSaved): a line cut
+	// short is left out.
+	copied := []string{watchFile}
+	if !side {
+		copied = append(copied, "ledger.jsonl", EventsFile)
+	}
+	for _, name := range copied {
 		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
 			data = data[:bytes.LastIndexByte(data, '\n')+1]
 			if err := os.WriteFile(filepath.Join(s.Dir, name), data, 0o600); err != nil {
@@ -475,6 +500,9 @@ func forkOf(cfg *config.Config, src *Session) (*Session, error) {
 		s.messages[i] = rewritePaths(m, from, to)
 	}
 	s.Meta.ForkedFrom, s.Meta.ForkedAt, s.Meta.ForkedMark = src.Meta.ID, len(s.messages), markOf(s.messages)
+	// Where the fork's own events begin, after the copied ones if any.
+	s.event("fork", map[string]any{"from": src.Meta.ID, "at": s.Meta.ForkedAt, "mark": s.Meta.ForkedMark, "side": side,
+		"turn": s.Meta.Turn, "parent_cost": src.Cost()})
 	return s, s.save()
 }
 
@@ -1202,10 +1230,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.bud.limit = s.cfg.MaxCost
 	}
 	s.budMu.Unlock()
-	if t := strings.TrimSpace(text); s.Meta.Title == "" && t != "" {
+	if t := strings.TrimSpace(text); t != "" {
 		// Kept in meta.json, so a list needs no transcript and the title
-		// outlives a compaction.
-		s.Meta.Title = CutBytes(t, maxTitle)
+		// outlives a compaction. A side thread is named by its first prompt.
+		switch {
+		case s.Meta.Title == "":
+			s.Meta.Title = CutBytes(t, maxTitle)
+		case s.sideUnprompted():
+			s.Meta.Title = CutBytes(ForkTitle+t, maxTitle)
+		}
 	}
 	base := s.Meta.ActiveMS
 	tick := func() { s.Meta.ActiveMS = base + time.Since(started).Milliseconds() }

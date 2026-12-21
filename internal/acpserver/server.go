@@ -468,16 +468,19 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	s.mu.Lock()
 	busy, live := s.busy[p.SessionId], s.sessions[p.SessionId]
 	s.mu.Unlock()
+	// A side thread (the terminal client's /fork, or a fork made a sub-agent)
+	// goes on beside the session; the studio's own forks replace it.
+	side := metaFlag(p.Meta, "sideThread") || metaFlag(p.Meta, "asSub")
 	var fork *agent.Session
 	switch {
 	case busy && live == nil:
 		return acp.UnstableForkSessionResponse{}, invalid("session %s is working on a prompt; fork it between prompts", p.SessionId)
 	case busy:
-		if fork, err = agent.ForkSaved(s.cfg, live); errors.Is(err, agent.ErrMidCall) {
+		if fork, err = agent.ForkSaved(s.cfg, live, side); errors.Is(err, agent.ErrMidCall) {
 			return acp.UnstableForkSessionResponse{}, invalid("session %s is working on a prompt and %v; fork it when the prompt ends", p.SessionId, err)
 		}
 	default:
-		fork, err = agent.Fork(s.cfg, dir)
+		fork, err = agent.Fork(s.cfg, dir, side)
 	}
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, invalid("could not fork session %s: %v", p.SessionId, err)
