@@ -216,15 +216,23 @@ type (
 	runningJobsMsg struct{ jobs []string }
 )
 
+// workEvery is how often the readout of a running turn is redrawn.
+var workEvery = time.Second
+
 // workTick redraws the status line each second while a turn runs.
 func workTick(gen int) tea.Cmd {
-	return tea.Tick(time.Second, func(time.Time) tea.Msg { return workTickMsg{gen} })
+	return tea.Tick(workEvery, func(time.Time) tea.Msg { return workTickMsg{gen} })
 }
 
 // startWork begins the readout of a turn that has just started and returns
 // the command that keeps it ticking.
 func (m *model) startWork() tea.Cmd {
 	m.busySince, m.streamed = time.Now(), 0
+	return m.workTicker()
+}
+
+// workTicker starts a new chain of the readout's ticks, ending any other.
+func (m *model) workTicker() tea.Cmd {
 	m.workGen++
 	return workTick(m.workGen)
 }
@@ -436,6 +444,14 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if sb := m.subFor(msg.sid); sb != nil {
+			if sb.state == "running" {
+				switch {
+				case msg.u.AgentMessageChunk != nil:
+					sb.streamed += len(blockText(msg.u.AgentMessageChunk.Content))
+				case msg.u.AgentThoughtChunk != nil:
+					sb.streamed += len(blockText(msg.u.AgentThoughtChunk.Content))
+				}
+			}
 			sb.tr.apply(msg.u)
 			if m.viewing == sb {
 				m.refresh()
@@ -489,7 +505,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case workTickMsg:
-		if !m.busy || msg.gen != m.workGen {
+		if !(m.busy || m.subRunning()) || msg.gen != m.workGen {
 			return m, nil
 		}
 		return m, workTick(m.workGen)
@@ -501,8 +517,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.fetchJobs(), m.fetchSubs(), jobsTick())
 
 	case subsMsg:
-		m.applySubs(msg.list)
-		return m, nil
+		return m, m.applySubs(msg.list)
 
 	case subTurnDoneMsg:
 		m.turnEnded(msg)
@@ -1028,13 +1043,16 @@ func (m *model) send(text string) tea.Cmd {
 		}
 		sb.tr.add(entry{kind: kindUser, text: label})
 		sb.state = "running"
+		var tick tea.Cmd
 		if !steer {
 			sb.pending++
+			sb.since, sb.streamed = time.Now(), 0
+			tick = m.workTicker()
 		}
 		m.vp.GotoBottom()
 		m.refresh()
 		m.layout()
-		return m.promptCmd(sb.id, text, steer)
+		return tea.Batch(tick, m.promptCmd(sb.id, text, steer))
 	}
 	m.turnFailed = false
 	steer := m.busy
@@ -1248,6 +1266,8 @@ func (m *model) statusLine() string {
 	if sb := m.viewing; sb != nil {
 		st := "ready"
 		switch {
+		case sb.state == "running" && !sb.since.IsZero():
+			st = "working (" + workText(time.Since(sb.since), sb.streamed) + " · esc stops)"
 		case sb.state == "running":
 			st = "working (esc stops)"
 		case sb.state != "" && sb.state != "done":
