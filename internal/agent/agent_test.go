@@ -574,6 +574,51 @@ func TestSteerAsTurnEndsReachesModel(t *testing.T) {
 	}
 }
 
+// A steer the cancelled prompt never read is kept, saved with the session, and
+// read by the next turn, also in a process that loaded the session afresh.
+func TestKeptSteerSurvivesCancelAndReload(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 5"}}, fakellm.Step{Text: "answered"})
+	s := newSession(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	res, err := s.Prompt(ctx, "go", nil, Events{
+		ToolStart: func(string, string, int) {
+			s.Steer("also do this", nil)
+			cancel()
+		},
+	})
+	if err != nil || res.Stop != "cancelled" {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if !s.HasQueued() {
+		t.Fatal("the steer was dropped when the prompt was cancelled")
+	}
+	loaded, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.HasQueued() {
+		t.Fatal("the kept steer is not in the saved session")
+	}
+	if _, err := loaded.Prompt(context.Background(), "next", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.HasQueued() {
+		t.Error("the steer is still queued after a turn")
+	}
+	msgs := f.Messages(1)
+	if !strings.Contains(strings.Join(msgs, "\n"), "also do this") {
+		t.Fatalf("the model never saw the kept steer: %v", msgs)
+	}
+	again, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.HasQueued() {
+		t.Error("a steer the model read came back on reload")
+	}
+}
+
 func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	f := fakellm.New(t, fakellm.Step{Text: "one"})
 	s := newSession(t, f)

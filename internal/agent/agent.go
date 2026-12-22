@@ -153,6 +153,16 @@ type Meta struct {
 	ForkedFrom string `json:"forked_from,omitempty"`
 	ForkedAt   int    `json:"forked_at,omitempty"`
 	ForkedMark string `json:"forked_mark,omitempty"`
+	// Queued are the steers no model call has read yet. They are saved with the
+	// session so a stopped process does not lose them; Load queues them again.
+	Queued []QueuedSteer `json:"queued,omitempty"`
+}
+
+// QueuedSteer is a steer in meta.json.
+type QueuedSteer struct {
+	ID     string      `json:"id,omitempty"`
+	Text   string      `json:"text"`
+	Images []llm.Image `json:"images,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -627,6 +637,9 @@ func open(cfg *config.Config, dir string, data []byte, transcript func() ([]byte
 	}
 	s.written = raw
 	s.saved = savedState{transcript: raw, meta: data}
+	for _, q := range s.Meta.Queued {
+		s.steers = append(s.steers, steerMsg{q.ID, q.Text, q.Images})
+	}
 	// A sub-agent has no one to ask, in later turns as in its first.
 	s.refuseUnasked = s.Meta.Parent != ""
 	s.publishContext()
@@ -763,6 +776,12 @@ func (s *Session) save() error {
 		buf.Write(m)
 	}
 	buf.WriteString("\n]\n")
+	s.steerMu.Lock()
+	s.Meta.Queued = nil
+	for _, m := range s.steers {
+		s.Meta.Queued = append(s.Meta.Queued, QueuedSteer{m.id, m.text, m.images})
+	}
+	s.steerMu.Unlock()
 	meta, err := json.MarshalIndent(s.Meta, "", "  ")
 	if err != nil {
 		return err
@@ -1167,14 +1186,20 @@ func (s *Session) Unsteer(id string) bool {
 		return false
 	}
 	s.steerMu.Lock()
-	defer s.steerMu.Unlock()
 	for i, m := range s.steers {
 		if m.id == id {
 			s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
+			idle := !s.steering
+			s.steerMu.Unlock()
 			s.event("unsteer", map[string]any{"length": len(m.text)})
+			if idle {
+				// No prompt will save it: the saved copy must not come back.
+				_ = s.save()
+			}
 			return true
 		}
 	}
+	s.steerMu.Unlock()
 	return false
 }
 
@@ -1188,6 +1213,16 @@ func (s *Session) closeSteering(onlyIfEmpty bool) bool {
 	}
 	s.steering = false
 	return true
+}
+
+// HasQueued says whether steers wait that no prompt is running to read: the
+// last prompt ended before a model call took them, or the session was loaded
+// with them saved. A driver that finds the session idle starts a turn, which
+// takes them first.
+func (s *Session) HasQueued() bool {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	return !s.steering && len(s.steers) > 0
 }
 
 func (s *Session) steerPending() int {
@@ -1256,7 +1291,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.lastPromptOK = err == nil && res.Stop == llm.StopEnd
 		s.closeSteering(false)
 		if n := s.steerPending(); n > 0 {
-			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; kept for the next prompt"})
+			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; saved, and run as a turn by a driver that keeps going (HasQueued)"})
+			if err := s.save(); err != nil {
+				s.event("steer_kept_save_failed", map[string]any{"error": err.Error()})
+			}
 		}
 		s.event("prompt", end)
 	}()

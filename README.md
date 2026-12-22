@@ -858,7 +858,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `sub_start` | a session started a sub-agent (`studio-agent sub`) | `session` (the sub-agent's id), `tier`, `task` (first 200 characters) |
 | `unsteer` | the client took back a steer the model had not read (`_studio-agent/unsteer`) | `length` |
 | `sub_end` | that sub-agent's first turn ended | `session`, `stop`, `turns`, `cost` |
-| `steer_kept` | a prompt ended with steers still queued; they wait for the next prompt | `count`, `note` |
+| `steer_kept` | a prompt ended with steers still queued; they are saved with the session and a turn is started for them | `count`, `note` |
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
