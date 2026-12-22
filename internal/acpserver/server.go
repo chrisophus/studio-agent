@@ -75,9 +75,14 @@ type server struct {
 	asides map[asideKey]*context.CancelFunc
 }
 
+// newServer is a server with no client yet.
+func newServer(ctx context.Context, cfg *config.Config) *server {
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}}
+}
+
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}}
+	s := newServer(ctx, cfg)
 	s.cmu.Lock()
 	s.cur = s.newLink(ctx, in, out)
 	s.cmu.Unlock()
@@ -385,17 +390,24 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	// is marked busy meanwhile. A session at work on a turn (a client that
 	// left, or another client, started it) is replayed as it stands, and
 	// the client hears of the turn as a woken one: a prompt it sends steers
-	// it, and the turn's end is sent as woken_turn {running: false}.
+	// it, and the turn's end is sent as woken_turn {running: false}. A
+	// session busy with something other than a turn (a config change, a
+	// compaction, a join, another load) has no turn whose end would be sent,
+	// so the load waits for it: those are short.
 	s.mu.Lock()
+	for s.busy[p.SessionId] && s.cancels[p.SessionId] == nil {
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return acp.LoadSessionResponse{}, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+		s.mu.Lock()
+	}
 	working := s.busy[p.SessionId]
 	if working {
-		// Only a running prompt clears these marks at its end; a session
-		// busy for another reason (compacting, a config change, another
-		// load) is replayed as it stands and not marked.
-		if _, running := s.cancels[p.SessionId]; running {
-			s.adopted[p.SessionId] = true
-			s.waking[p.SessionId] = true
-		}
+		s.adopted[p.SessionId] = true
+		s.waking[p.SessionId] = true
 	} else {
 		s.busy[p.SessionId] = true
 	}
@@ -410,7 +422,13 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if len(p.McpServers) > 0 {
 		sess.SetMCPServers(mcpServers(p.McpServers))
 	}
-	for _, u := range replay(sess.History()) {
+	// A turn at work is adding to the conversation: the replay is of what
+	// it last saved, and the rest reaches the client as the turn goes on.
+	history := sess.History
+	if working {
+		history = sess.SavedHistory
+	}
+	for _, u := range replay(history()) {
 		if err := s.update(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
 			return acp.LoadSessionResponse{}, err
 		}

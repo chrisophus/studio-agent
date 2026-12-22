@@ -11,7 +11,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 // startBusy starts a prompt that runs until cancelled and returns when its
@@ -203,5 +205,54 @@ func TestContextAnswersWhilePromptRuns(t *testing.T) {
 			return
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+// A session busy with something other than a turn (a config change, a
+// compaction, a join) has no turn whose end a client would hear of: a load
+// waits for it instead of reporting a woken turn that never ends.
+func TestLoadWaitsForABusySessionWithNoTurn(t *testing.T) {
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t)
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	ctx := context.Background()
+	s := newServer(ctx, cfg)
+	created, err := s.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.SessionId
+	s.mu.Lock()
+	s.busy[id] = true // held, as a config change holds it; no prompt runs
+	s.mu.Unlock()
+	loaded := make(chan error, 1)
+	go func() {
+		_, err := s.LoadSession(ctx, acp.LoadSessionRequest{SessionId: id, Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+		loaded <- err
+	}()
+	select {
+	case err := <-loaded:
+		t.Fatalf("load returned while the session was held: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.mu.Lock()
+	delete(s.busy, id)
+	s.mu.Unlock()
+	select {
+	case err := <-loaded:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("load still waiting 5s after the session was released")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.adopted[id] || s.waking[id] || s.busy[id] {
+		t.Errorf("after the load: adopted %v, waking %v, busy %v; want all false", s.adopted[id], s.waking[id], s.busy[id])
 	}
 }
