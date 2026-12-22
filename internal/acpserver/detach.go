@@ -60,6 +60,19 @@ func (s *server) notify(method string, params any) {
 	}
 }
 
+// leftKept says whether c has ended after its client asked the agent to keep
+// running.
+func (s *server) leftKept(c *acp.AgentSideConnection) bool {
+	select {
+	case <-c.Done():
+	default:
+		return false
+	}
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	return s.detached
+}
+
 // detach marks the agent as kept: the end of the connection no longer stops
 // it.
 func (s *server) detach() (any, error) {

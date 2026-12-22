@@ -113,7 +113,8 @@ one PR each.
   longer waits for a client that has gone, and the server's updates go
   through `client()`, nil once a kept agent's client has left.
 - `studio-agent acp` sets `acpserver.OnDetach`: SIGPIPE and SIGHUP are
-  ignored, and stderr moves to `<home>/agents/<pid>.log`.
+  caught (a write to the broken stdout returns EPIPE; the commands it starts
+  keep the default), and stderr moves to `<home>/agents/<pid>.log`.
 - The TUI starts the agent with `Setsid`. Nothing in the TUI sends
   `detach` yet (step 3).
 - Checked by hand: an `acp` agent detached, its stdout and stderr closed,

@@ -1421,6 +1421,10 @@ func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.Co
 			{OptionId: optReject, Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
 		},
 	})
+	if err != nil && s.leftKept(c) {
+		// The client left a kept agent while the question was open.
+		return agent.ConfirmUnattended
+	}
 	if err != nil || resp.Outcome.Selected == nil {
 		return agent.ConfirmReject
 	}

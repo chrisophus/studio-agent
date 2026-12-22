@@ -19,7 +19,16 @@ import (
 // up of the terminal it came from must not end it either. Its stderr goes on
 // in <home>/agents/<pid>.log.
 func keepProcess() {
-	signal.Ignore(syscall.SIGPIPE, syscall.SIGHUP)
+	// Notify, not Ignore: an ignored signal stays ignored in the commands
+	// and jobs the agent starts, and a pipeline such as "yes | head" relies
+	// on SIGPIPE. With the signals caught, Go returns EPIPE for a write to a
+	// broken stdout or stderr instead of exiting.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGPIPE, syscall.SIGHUP)
+	go func() {
+		for range sigs {
+		}
+	}()
 	path := detachLog(os.Getpid())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		slog.Warn("no log for the kept agent", "err", err)

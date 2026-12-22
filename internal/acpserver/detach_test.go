@@ -35,16 +35,8 @@ func leaveDuringATurn(t *testing.T) (sessDir, work string, served <-chan struct{
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
 		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
 	}}
-	toAgentR, toAgentW := io.Pipe()
-	toClientR, toClientW := io.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientW.Close(); <-done })
-	go func() { _ = Serve(ctx, cfg, toAgentR, toClientW); close(done) }()
-	conn := acp.NewClientSideConnection(&recorder{}, toAgentW, toClientR)
-	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
-		t.Fatal(err)
-	}
+	conn, leave, done := servePipes(t, cfg, &recorder{})
+	ctx := context.Background()
 	work = t.TempDir()
 	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: work, McpServers: []acp.McpServer{}})
 	if err != nil {
@@ -54,20 +46,48 @@ func leaveDuringATurn(t *testing.T) (sessDir, work string, served <-chan struct{
 		_, _ = conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("do it")}})
 	}()
 	waitFile(t, filepath.Join(work, "started"))
-	{
-		var reply struct{ Pid int }
-		raw, err := conn.CallExtension(ctx, DetachMethod, map[string]any{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if json.Unmarshal(raw, &reply) != nil || reply.Pid != os.Getpid() {
-			t.Fatalf("detach replied %s", raw)
-		}
-	}
-	// The TUI quits: its ends of both pipes close.
-	toAgentW.Close()
-	toClientR.Close()
+	detach(t, conn)
+	leave()
 	return filepath.Join(agent.Home(), "sessions", string(sess.SessionId)), work, done
+}
+
+// servePipes runs Serve over pipes for client. leave closes the client's
+// ends of both pipes, as a quitting TUI does; served is closed when Serve
+// returns.
+func servePipes(t *testing.T, cfg *config.Config, client acp.Client) (conn *acp.ClientSideConnection, leave func(), served <-chan struct{}) {
+	t.Helper()
+	toAgentR, toAgentW := io.Pipe()
+	toClientR, toClientW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientW.Close(); <-done })
+	go func() { _ = Serve(ctx, cfg, toAgentR, toClientW); close(done) }()
+	conn = acp.NewClientSideConnection(client, toAgentW, toClientR)
+	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+		t.Fatal(err)
+	}
+	return conn, func() { toAgentW.Close(); toClientR.Close() }, done
+}
+
+// detach asks the agent to keep running and checks its reply.
+func detach(t *testing.T, conn *acp.ClientSideConnection) {
+	t.Helper()
+	var reply struct{ Pid int }
+	raw, err := conn.CallExtension(context.Background(), DetachMethod, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(raw, &reply) != nil || reply.Pid != os.Getpid() {
+		t.Fatalf("detach replied %s", raw)
+	}
+}
+
+// shortLife makes a kept agent exit soon after its work is done, until the
+// test's Serve has ended.
+func shortLife(t *testing.T) {
+	i, p, r := detachIdle, detachPoll, llm.Retries
+	t.Cleanup(func() { detachIdle, detachPoll, llm.Retries = i, p, r })
+	detachIdle, detachPoll = 300*time.Millisecond, 10*time.Millisecond
 }
 
 func waitFile(t *testing.T, path string) {
@@ -84,8 +104,7 @@ func waitFile(t *testing.T, path string) {
 // command finishes, the model's reply is written to the session's files,
 // and the agent exits once nothing has run for the grace period.
 func TestDetachedTurnFinishesAfterTheClientLeaves(t *testing.T) {
-	defer func(i, p time.Duration) { detachIdle, detachPoll = i, p }(detachIdle, detachPoll)
-	detachIdle, detachPoll = 300*time.Millisecond, 10*time.Millisecond
+	shortLife(t)
 	dir, work, served := leaveDuringATurn(t)
 	waitFile(t, filepath.Join(work, "finished"))
 	select {
@@ -96,6 +115,54 @@ func TestDetachedTurnFinishesAfterTheClientLeaves(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, "transcript.json"))
 	if !strings.Contains(string(data), "All done while you were away.") {
 		t.Errorf("the reply is not in the session's transcript:\n%s", data)
+	}
+}
+
+// A permission question open when the client leaves a kept agent is
+// refused as unattended: the command does not run and the turn goes on.
+func TestPermissionOpenWhenTheClientLeavesIsUnattended(t *testing.T) {
+	shortLife(t)
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"rm -r victim"}}, fakellm.Step{Text: "carried on"})
+	_, _, cfg := confirmSetup(t, f, nil, nil)
+	asked := make(chan struct{}, 1)
+	client := &asker{recorder: &recorder{}, answer: func(acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+		asked <- struct{}{}
+		select {} // the user never answers
+	}}
+	conn, leave, served := servePipes(t, cfg, client)
+	cwd := t.TempDir()
+	exists := victim(t, cwd)
+	sess := newSession(t, conn, cwd, nil)
+	go func() {
+		_, _ = conn.Prompt(context.Background(), acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("clean up")}})
+	}()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command was never put to the client")
+	}
+	detach(t, conn)
+	leave()
+	select {
+	case <-served:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the kept agent did not exit")
+	}
+	if !exists() {
+		t.Error("the command ran with no one to allow it")
+	}
+	var answers []any
+	for _, e := range confirmEvents(t, sess.SessionId) {
+		if a, ok := e["answer"]; ok {
+			answers = append(answers, a)
+		}
+	}
+	if len(answers) != 1 || answers[0] != string(agent.ConfirmUnattended) {
+		t.Errorf("answers = %v, want [%s]", answers, agent.ConfirmUnattended)
+	}
+	data, _ := os.ReadFile(filepath.Join(agent.Home(), "sessions", string(sess.SessionId), "transcript.json"))
+	if !strings.Contains(string(data), "no one is attached") || !strings.Contains(string(data), "carried on") {
+		t.Errorf("the model was not told, or the turn did not go on:\n%s", data)
 	}
 }
 

@@ -75,12 +75,13 @@ func (p *pending) wait(done, kept <-chan struct{}) {
 		select {
 		case <-done:
 		case <-kept:
-			p.mu.Lock()
-			p.ids = map[string]int{}
-			p.idle.Broadcast()
-			p.mu.Unlock()
 		case <-stop:
+			return
 		}
+		p.mu.Lock()
+		p.ids = map[string]int{}
+		p.idle.Broadcast()
+		p.mu.Unlock()
 	}()
 	p.mu.Lock()
 	for len(p.ids) > 0 {
