@@ -260,6 +260,7 @@ func (m *model) takeBackDone(msg takeBackMsg) {
 // steered moves steers the model has read into the conversation they went
 // to, where they now belong.
 func (m *model) steered(msg steeredMsg) {
+	here := false
 	for _, id := range msg.ids {
 		i, p := m.steerByID(id)
 		if p == nil {
@@ -268,9 +269,13 @@ func (m *model) steered(msg steeredMsg) {
 		m.dropSteer(i)
 		if tr := m.transcriptOf(p.sid); tr != nil {
 			tr.add(entry{kind: kindUser, text: p.text + "  (steer)"})
+			here = here || tr == m.cur()
 		}
 	}
 	m.refresh()
+	if here { // the user's own message leaves the queue: show where it went
+		m.vp.GotoBottom()
+	}
 	m.layout()
 }
 
