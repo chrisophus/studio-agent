@@ -55,3 +55,20 @@ func TestAttachedElsewhereIsNotTheAgentEnding(t *testing.T) {
 		t.Errorf("errors shown: %q", errs)
 	}
 }
+
+// Loading a session mid-turn, the TUI hears of the running turn before the
+// load returns: it still counts as the session's turn.
+func TestTurnHeardOfDuringTheLoadIsTheSessions(t *testing.T) {
+	m := newModel(nil, options{resume: "s"})
+	m.connecting = true
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(wokenMsg{sid: "s", running: true})
+	m.Update(connectedMsg{sid: "s"})
+	if st, _ := m.status(); st != "working" {
+		t.Errorf("status = %q after a turn heard of during the load, want working", st)
+	}
+	m.Update(wokenMsg{sid: "s", running: false})
+	if st, _ := m.status(); st == "working" {
+		t.Error("still working after the turn ended")
+	}
+}

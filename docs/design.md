@@ -303,6 +303,34 @@ done something, cancelling the parked session's turn from the side thread, and
 `/join` in a side thread opened with `-resume` (the client only knows the forks
 it made itself; `_studio-agent/join` works for any fork).
 
+## Keeping the agent running
+
+Quitting the terminal client used to end the agent, and with it a turn in
+progress, its sub-agents and jobs. `k` in the quit box asks the agent to go on
+(`_studio-agent/detach`). The agent then lives on its own and exits once it has
+been idle for 10 minutes, or 24 hours after its client left. `-resume` reaches
+it through a Unix socket that it opens at the detach.
+
+- No lock file. The agent writes `agent.json` (pid and socket) into each
+  session it holds. A reader trusts the file only if the pid is alive and the
+  socket exists in `<home>/agents`. Another agent refuses such a session. A
+  dial would be an attach, so the check never dials.
+- `studio-agent attach <session>` bridges bytes between stdin/stdout and the
+  socket, so the client needs no idea of homes or sockets. When no agent holds
+  the session, it is plain `acp`.
+- Keeping applies to one connection, not to the process. A client that
+  attached and quits normally ends the agent, as quitting always has. Keeping
+  it again takes another `k`.
+- Loading a session mid-turn replays what was last saved. Reading the live
+  conversation would race with the turn writing it. The turn is then reported
+  as a woken one, so the existing handling of turns the agent began on its own
+  applies.
+- `studio-agent stop` sends SIGTERM rather than a shutdown request over the
+  socket, because connecting would take the agent from an attached client.
+  SIGTERM already cancels the turns, stops the jobs and closes the sessions.
+
+See `docs/plans/detach.md` for the steps it was built in.
+
 ## Not built yet
 
 - MCP servers that need OAuth sign-in, and the `sse` transport.

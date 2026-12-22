@@ -9,7 +9,14 @@ import (
 )
 
 func TestReadHolderOnlyTrustsSocketsInAgentsDir(t *testing.T) {
-	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	// A short home: a socket's path has a limit (104 bytes on macOS), and
+	// t.TempDir() there is longer.
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("STUDIO_AGENT_HOME", home)
 	if err := os.MkdirAll(AgentsDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}

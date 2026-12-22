@@ -6,9 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
 )
 
 // startACP runs this test binary as `studio-agent acp` with stdin and stdout
@@ -187,4 +190,45 @@ func TestHangUpEndsOnlyAnAgentThatWasNotDetached(t *testing.T) {
 			t.Fatal("SIGHUP ended a detached agent")
 		}
 	})
+}
+
+// stop ends the agent kept running for a session, which removes its
+// agent.json on the way out; with no agent there it says so.
+func TestStopEndsTheKeptAgent(t *testing.T) {
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("STUDIO_AGENT_HOME", home)
+	work := t.TempDir()
+	_, keptDone, out, send, leave := startAgent(t, home, "acp")
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	reply(t, out, 1)
+	send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"` + work + `","mcpServers":[]}}`)
+	res, _ := reply(t, out, 2)["result"].(map[string]any)
+	sid, _ := res["sessionId"].(string)
+	if sid == "" {
+		t.Fatal("no session")
+	}
+	send(`{"jsonrpc":"2.0","id":3,"method":"_studio-agent/detach","params":{}}`)
+	if r := reply(t, out, 3); r["error"] != nil {
+		t.Fatalf("detach: %v", r)
+	}
+	leave()
+	if exitsWithin(keptDone, 500*time.Millisecond) {
+		t.Fatal("the kept agent exited when its client left")
+	}
+	if err := cmdStop([]string{sid}); err != nil {
+		t.Fatal(err)
+	}
+	if !exitsWithin(keptDone, 5*time.Second) {
+		t.Fatal("the agent still runs after stop")
+	}
+	if _, err := os.Stat(filepath.Join(home, "sessions", sid, agent.HolderFile)); !os.IsNotExist(err) {
+		t.Errorf("agent.json still there after stop: %v", err)
+	}
+	if err := cmdStop([]string{sid}); err == nil || !strings.Contains(err.Error(), "no agent is running") {
+		t.Errorf("stop with no agent: %v", err)
+	}
 }

@@ -94,7 +94,7 @@ func (s *Session) about() string {
 	if s.EndsWithTurn {
 		b.WriteString("- A job lasts as long as this agent process, which ends with this turn (`studio-agent run`), and its jobs with it; `job wait` gets news at once.\n")
 	} else {
-		b.WriteString("- A job lasts as long as this agent process. Some drivers (`studio-agent run`, Sandbox Studio) start the process for one turn and end it, and its jobs, when the turn ends; others (an editor such as Zed) keep it between prompts, and a job's news then comes with the next prompt. Nothing wakes an idle agent; `job wait` gets news at once.\n")
+		b.WriteString("- A job lasts as long as this agent process. Some drivers (`studio-agent run`, Sandbox Studio) start the process for one turn and end it, and its jobs, when the turn ends; others (an editor such as Zed) keep it between prompts, and a job's news then comes with the next prompt. Nothing wakes an idle agent; `job wait` gets news at once. A person in studio-agent-tui can quit and keep the agent running (k): the turn and its jobs then go on with no one attached (a permission question is refused), until nothing has run for 10 minutes.\n")
 	}
 
 	b.WriteString("\nWhere commands run\n")

@@ -168,17 +168,27 @@ func run() error {
 	}()
 
 	_, runErr := p.Run()
-	// Closing its input ends the agent, which closes its sessions first.
+	// Closing its input ends the agent, which closes its sessions first;
+	// one asked to keep running (k in the quit box) goes on. When the child
+	// is that agent itself it is let go; when it is `attach`'s bridge to
+	// it, the bridge ends with the connection.
 	in.Close()
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
+	if m.kept != 0 && m.kept == cmd.Process.Pid {
+		_ = cmd.Process.Release()
+	} else {
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
 	}
-	if m.sid != "" {
+	switch {
+	case m.sid != "" && m.kept != 0:
+		fmt.Fprintf(os.Stderr, "session: %s, still running (pid %d): -resume %s attaches to it, `studio-agent stop %s` ends it\n", m.sid, m.kept, m.sid, m.sid)
+	case m.sid != "":
 		fmt.Fprintf(os.Stderr, "session: %s (continue with -resume %s)\n", m.sid, m.sid)
 	}
 	if runErr != nil {

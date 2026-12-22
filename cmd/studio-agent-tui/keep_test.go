@@ -1,0 +1,69 @@
+package main
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
+)
+
+// k in the quit box keeps the agent running: the program quits during a
+// turn, the turn goes on with no client, and a program that attaches to the
+// agent (as -resume does through `studio-agent attach`) gets the turn's
+// reply.
+func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
+	home, err := os.MkdirTemp("", "sa") // a socket's path must be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	wait := "touch started; while [ ! -f go ]; do sleep 0.05; done; echo waited"
+	first := newRigWith(t, home, options{}, fakellm.Step{Commands: []string{wait}}, fakellm.Step{Text: "the turn's reply"})
+	first.waitFor("ready")
+	first.type_("work on it\r")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(first.cwd, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command never started")
+		}
+	}
+	first.type_("/quit\r")
+	first.waitFor("k) keep it running")
+	first.type_("k")
+	select {
+	case err := <-first.result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the program did not quit after k; the last of it:\n%s", tail(first.scr.text(), 1500))
+	}
+	if first.m.kept != os.Getpid() { // the agent runs in this process
+		t.Fatalf("kept = %d, want the agent's pid %d", first.m.kept, os.Getpid())
+	}
+	sid := string(first.m.sid)
+	first.hangUp()
+
+	sock := filepath.Join(agent.AgentsDir(), strconv.Itoa(os.Getpid())+".sock")
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := startRig(t, c, c, options{resume: sid, cwd: first.cwd}, func() { c.Close() })
+	// Wide enough that the status line, with its long temporary cwd, takes
+	// one line: the layout counts it as one.
+	second.p.Send(tea.WindowSizeMsg{Width: 250, Height: 30})
+	second.waitFor("work on it")
+	if err := os.WriteFile(filepath.Join(first.cwd, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second.waitFor("the turn's reply")
+}

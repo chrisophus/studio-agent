@@ -54,6 +54,9 @@ type rig struct {
 	cwd    string
 	result chan error
 	llm    *fakellm.Model
+	// hangUp closes the program's pipes to the agent, as the TUI does when
+	// it exits.
+	hangUp func()
 }
 
 func newRig(t *testing.T, script ...fakellm.Step) *rig {
@@ -90,9 +93,24 @@ func newRigTuned(t *testing.T, home string, o options, tune func(*config.Config)
 	served := make(chan struct{})
 	go func() { defer close(served); _ = acpserver.Serve(ctx, cfg, toAgentR, fromAgentW) }()
 
+	// Cleanups run last first: the program ends, then the agent.
+	t.Cleanup(func() {
+		cancel()
+		<-served
+	})
+	hangUp := func() { toAgentW.Close(); fromAgentR.Close() }
+	r := startRig(t, toAgentW, fromAgentR, o, hangUp)
+	r.llm = f
+	return r
+}
+
+// startRig runs the real program on a connection to an agent (to it on w,
+// from it on rd), and closes the connection with hangUp when the test ends.
+func startRig(t *testing.T, w io.Writer, rd io.Reader, o options, hangUp func()) *rig {
+	t.Helper()
 	cl := &client{send: func(tea.Msg) {}}
-	connection := acp.NewClientSideConnection(cl, toAgentW, fromAgentR)
-	r := &rig{t: t, scr: &screen{}, cwd: o.cwd, llm: f}
+	connection := acp.NewClientSideConnection(cl, w, rd)
+	r := &rig{t: t, scr: &screen{}, cwd: o.cwd, hangUp: hangUp}
 	if r.cwd == "" {
 		r.cwd = t.TempDir()
 	}
@@ -116,10 +134,7 @@ func newRigTuned(t *testing.T, home string, o options, tune func(*config.Config)
 			t.Error("the program did not stop")
 		}
 		keysW.Close()
-		toAgentW.Close()
-		fromAgentR.Close()
-		cancel()
-		<-served
+		hangUp()
 	})
 	return r
 }

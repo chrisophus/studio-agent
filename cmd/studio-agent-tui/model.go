@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -93,6 +94,12 @@ type (
 	// detachedMsg says another client attached to the agent, which
 	// stops talking to this one.
 	detachedMsg struct{}
+	// keptMsg is the agent's answer to the request to keep running after
+	// the TUI leaves (k in the quit box): its pid, or why not.
+	keptMsg struct {
+		pid int
+		err error
+	}
 )
 
 var (
@@ -151,6 +158,10 @@ type model struct {
 	// quitAsk is what quitting would stop (a turn, sub-agents, open forks,
 	// jobs), one a line, while the user is asked.
 	quitAsk []string
+	// keeping is set while the agent is asked to keep running; kept is its
+	// pid once it said it would, and the TUI then quits without ending it.
+	keeping bool
+	kept    int
 	// running is the background jobs now running, shown under the input box.
 	running []string
 	// quit is set once the user asked to leave while a turn ran.
@@ -528,7 +539,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case wokenMsg:
-		if msg.sid == acp.SessionId(m.sid) {
+		// A session loaded mid-turn (attached to an agent kept running)
+		// hears of the turn before the load returns and m.sid is set.
+		loading := m.sid == "" && m.connecting && m.opts.resume != "" && msg.sid == acp.SessionId(sessionID(m.opts.resume))
+		if msg.sid == acp.SessionId(m.sid) || loading {
 			m.unprompted = msg.running
 			if msg.running {
 				m.turnFailed = false
@@ -643,6 +657,17 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.fork(q.prompt, q.asSub)
 		}
 		return m, tea.Batch(m.askSuggestion(msg), m.recapTurnEnded(msg))
+
+	case keptMsg:
+		m.keeping = false
+		if msg.err != nil {
+			m.quitAsk = nil
+			m.layout()
+			m.tr.add(entry{kind: kindError, text: "could not keep the agent running: " + errText(msg.err)})
+			return m, nil
+		}
+		m.kept = msg.pid
+		return m, tea.Quit
 
 	case detachedMsg:
 		m.elsewhere = true
@@ -892,14 +917,42 @@ func (m *model) quitStops() []string {
 
 // quitKey answers the question of whether to quit and stop what still runs.
 func (m *model) quitKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.keeping {
+		// The agent is being detached: any answer now would leave the TUI
+		// and the agent disagreeing. The reply decides.
+		return m, nil
+	}
 	switch k.String() {
 	case "y", "Y", "ctrl+c":
 		return m, tea.Quit
+	case "k", "K":
+		m.keeping = true
+		return m, m.keepCmd()
 	case "n", "N", "esc":
 		m.quitAsk = nil
 		m.layout()
 	}
 	return m, nil
+}
+
+// keepCmd asks the agent to keep running once the TUI leaves: its turns,
+// sub-agents, forks and jobs go on, and -resume attaches to it again.
+func (m *model) keepCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		raw, err := m.conn.CallExtension(ctx, "_studio-agent/detach", map[string]any{})
+		var r struct {
+			PID int `json:"pid"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		if err == nil && r.PID == 0 {
+			err = errors.New("the agent gave no pid")
+		}
+		return keptMsg{r.PID, err}
+	}
 }
 
 func (m *model) quitView() string {
@@ -913,7 +966,11 @@ func (m *model) quitView() string {
 		}
 		b.WriteString("  " + cut(j, w) + "\n")
 	}
-	b.WriteString("y) quit and stop it all   n) stay")
+	if m.keeping {
+		b.WriteString("asking the agent to keep running…")
+	} else {
+		b.WriteString("y) quit and stop it all   k) keep it running   n) stay")
+	}
 	return boxSty.Width(max(m.width-4, 20)).Render(b.String())
 }
 
