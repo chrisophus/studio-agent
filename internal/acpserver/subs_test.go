@@ -465,3 +465,42 @@ func TestForksSurviveARestart(t *testing.T) {
 		t.Errorf("a joined fork is listed again: %+v", got)
 	}
 }
+
+func TestRestoredForkCloseSticks(t *testing.T) {
+	llm.Retries = 0
+	f := fakellm.New(t, fakellm.Step{Text: "the parent answers"})
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	var caps acp.ClientCapabilities
+	caps.Meta = meta(map[string]any{"subSessions": true})
+	conn := connectCaps(t, cfg, &idRecorder{}, caps)
+	cwd := t.TempDir()
+	parent := newSession(t, conn, cwd, nil).SessionId
+	send(t, conn, parent, "main work")
+	ctx := context.Background()
+	r, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"asSub": json.RawMessage("true"), "sideThread": json.RawMessage("true"), "task": json.RawMessage(`"x"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn2 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn2.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn2, parent); len(got) != 1 {
+		t.Fatalf("restored forks: %+v", got)
+	}
+	if _, err := conn2.CloseSession(ctx, acp.CloseSessionRequest{SessionId: r.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	conn3 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn3.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn3, parent); len(got) != 0 {
+		t.Errorf("a closed fork is listed again: %+v", got)
+	}
+}

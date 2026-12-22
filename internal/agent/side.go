@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -272,9 +271,9 @@ type SideThread struct {
 }
 
 // OpenSideThreads lists the side threads on disk forked from the session
-// parent that were neither joined nor closed, oldest first. A fork made before
-// meta.json recorded the ending counts as joined when its ledger holds a
-// "join" charge that did not fail.
+// parent that were neither joined nor closed, oldest first. A fork joined
+// before meta.json recorded the ending is listed once more: a join charge in
+// the ledger does not show the note was delivered.
 func OpenSideThreads(parent string) []SideThread {
 	root := filepath.Join(Home(), "sessions")
 	entries, _ := os.ReadDir(root)
@@ -283,29 +282,11 @@ func OpenSideThreads(parent string) []SideThread {
 		dir := filepath.Join(root, e.Name())
 		sum, err := Peek(dir)
 		m := sum.Meta
-		if err != nil || m.ForkedFrom != parent || m.ID != e.Name() || !strings.HasPrefix(m.Title, ForkTitle) || m.SideEnded != "" || ledgerHasJoin(dir) {
+		if err != nil || m.ForkedFrom != parent || m.ID != e.Name() || !strings.HasPrefix(m.Title, ForkTitle) || m.SideEnded != "" {
 			continue
 		}
 		out = append(out, SideThread{Meta: m, Dir: dir})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Meta.Created.Before(out[j].Meta.Created) })
 	return out
-}
-
-// ledgerHasJoin says the ledger in dir has a join charge that succeeded.
-func ledgerHasJoin(dir string) bool {
-	data, err := os.ReadFile(filepath.Join(dir, "ledger.jsonl"))
-	if err != nil {
-		return false
-	}
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		var e struct {
-			Kind  string `json:"kind"`
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(line, &e) == nil && e.Kind == "join" && e.Error == "" {
-			return true
-		}
-	}
-	return false
 }

@@ -571,8 +571,7 @@ and sub-agents started outside a session are unchanged.
   is `running`, `done`, `failed` or `cancelled`; `task` is the first 200 characters.
   A session loaded or resumed from disk lists again the side-thread forks on
   disk whose `forked_from` is that session and that were neither joined nor
-  closed (`side_ended`, or a successful `join` in the fork's ledger for forks
-  made before that field), as `state: done` with `fork: true`, so a restart of
+  closed (`side_ended` in its `meta.json`), as `state: done` with `fork: true`, so a restart of
   the agent does not lose them; `_studio-agent/join` opens such a fork itself.
 - **Steered.** `session/prompt` with `_meta.steer` on a running sub-agent steers
   it, as for a main session. `session/cancel` on its id stops it; the command

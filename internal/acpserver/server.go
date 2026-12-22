@@ -673,6 +673,10 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 	delete(s.sessions, p.SessionId)
 	listed := s.subOf[p.SessionId]
 	s.mu.Unlock()
+	if sess == nil && listed != nil && listed.fork {
+		// Listed again after a restart and never opened: load it to record the close.
+		sess, _ = s.get(p.SessionId)
+	}
 	if sess != nil {
 		if listed != nil && listed.fork {
 			// Closed on purpose: a restarted agent does not list it again.
