@@ -580,6 +580,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running
+			if !msg.running && p.wokenBusy {
+				// No turnDoneMsg follows a woken turn.
+				p.busy, p.cancelling, p.wokenBusy = false, false, false
+			}
 		}
 		return m, nil
 
@@ -671,7 +675,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.parkedTurnDone(msg)
 			return m, nil
 		}
-		m.busy, m.cancelling, m.perm = false, false, nil
+		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
 		if m.viewing != nil {
@@ -702,7 +706,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detachedMsg:
 		m.elsewhere = true
 		m.tr.add(entry{kind: kindError, text: "another client attached to this agent, which no longer talks to this one; the agent goes on there"})
-		m.busy, m.perm, m.unprompted = false, nil, false
+		m.busy, m.perm, m.unprompted, m.wokenBusy = false, nil, false, false
 		m.tr.settle()
 		m.layout()
 		return m, nil
@@ -713,7 +717,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
-		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
+		m.busy, m.perm, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, false, true, false
 		m.tr.settle()
 		m.layout()
 		return m, nil
