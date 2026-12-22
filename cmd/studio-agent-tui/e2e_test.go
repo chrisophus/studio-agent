@@ -103,10 +103,18 @@ func newRigTuned(t *testing.T, home string, o options, tune func(*config.Config)
 	r.p = tea.NewProgram(r.m, tea.WithInput(keysR), tea.WithOutput(r.scr))
 	cl.send = r.p.Send
 	r.result = make(chan error, 1)
-	go func() { _, err := r.p.Run(); r.result <- err }()
+	ran := make(chan struct{})
+	go func() { _, err := r.p.Run(); r.result <- err; close(ran) }()
 	r.p.Send(tea.WindowSizeMsg{Width: 100, Height: 30})
 	t.Cleanup(func() {
 		r.p.Kill()
+		// Kill does not wait: the program must be gone before cleanups
+		// that put back what it reads (jobsPoll and the like).
+		select {
+		case <-ran:
+		case <-time.After(5 * time.Second):
+			t.Error("the program did not stop")
+		}
 		keysW.Close()
 		toAgentW.Close()
 		fromAgentR.Close()
