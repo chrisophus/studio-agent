@@ -100,6 +100,7 @@ type subRow struct {
 	CostUSD   float64 `json:"costUSD"`
 	StartedAt string  `json:"startedAt"`
 	Fork      bool    `json:"fork"`
+	Number    int     `json:"number"`
 }
 
 func listSubs(t *testing.T, conn *acp.ClientSideConnection, parent acp.SessionId) []subRow {
@@ -402,5 +403,54 @@ func TestForkAsSubIsListed(t *testing.T) {
 	got := listSubs(t, conn, parent.SessionId)
 	if len(got) != 1 || got[0].SessionId != string(fork.SessionId) || got[0].Task != "fork: look elsewhere" || got[0].State != "done" || !got[0].Fork {
 		t.Errorf("subs: %+v", got)
+	}
+}
+
+// An agent number is never reused in a session: not after the fork ended, and
+// not after the agent restarted (a new server on the same home).
+func TestAgentNumbersSurviveARestart(t *testing.T) {
+	conn, _, f, parent, cwd := subSetup(t, true)
+	ctx := context.Background()
+	asSub := func(c *acp.ClientSideConnection, id acp.SessionId, task string) subRow {
+		t.Helper()
+		fork, err := c.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{},
+			Meta: acp.Meta{"asSub": json.RawMessage("true"), "task": json.RawMessage(`"` + task + `"`)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := json.Unmarshal(fork.Meta["agentNumber"], &n); err != nil {
+			t.Fatalf("the fork reply has no agentNumber: %v", fork.Meta)
+		}
+		for _, r := range listSubs(t, c, id) {
+			if r.SessionId == string(fork.SessionId) {
+				if r.Number != n {
+					t.Errorf("listed as agent %d, the fork reply said %d", r.Number, n)
+				}
+				return r
+			}
+		}
+		t.Fatalf("fork %s not listed", fork.SessionId)
+		return subRow{}
+	}
+	if got := asSub(conn, parent.SessionId, "one"); got.Number != 1 {
+		t.Errorf("first fork is agent %d", got.Number)
+	}
+	if got := asSub(conn, parent.SessionId, "two"); got.Number != 2 {
+		t.Errorf("second fork is agent %d", got.Number)
+	}
+
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	conn2 := connectCaps(t, cfg, &idRecorder{}, acp.ClientCapabilities{Meta: meta(map[string]any{"subSessions": true})})
+	if _, err := conn2.LoadSession(ctx, acp.LoadSessionRequest{SessionId: parent.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn2, parent.SessionId); len(got) != 0 {
+		t.Fatalf("a restarted agent lists %v", got)
+	}
+	if got := asSub(conn2, parent.SessionId, "three"); got.Number != 3 {
+		t.Errorf("the fork after a restart is agent %d, want 3", got.Number)
 	}
 }

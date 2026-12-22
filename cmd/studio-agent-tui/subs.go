@@ -98,6 +98,7 @@ type subJSON struct {
 	Turns     int     `json:"turns"`
 	CostUSD   float64 `json:"costUSD"`
 	Fork      bool    `json:"fork"`
+	Number    int     `json:"number"`
 }
 
 // cur is the transcript on screen.
@@ -106,6 +107,30 @@ func (m *model) cur() *transcript {
 		return &m.viewing.tr
 	}
 	return &m.tr
+}
+
+// nextNumber is the number for a new agent: the one the agent gave (it keeps
+// them across its own restarts), else one above every number seen. Numbers of
+// ended agents stay taken.
+func nextNumber(subs []*sub, given int) int {
+	if given > 0 {
+		return given
+	}
+	n := 0
+	for _, s := range subs {
+		n = max(n, s.n)
+	}
+	return n + 1
+}
+
+// subByNumber is the agent called "agent n", nil when there is none.
+func (m *model) subByNumber(n int) *sub {
+	for _, s := range m.subs {
+		if s.n == n {
+			return s
+		}
+	}
+	return nil
 }
 
 func (m *model) subByID(id acp.SessionId) *sub {
@@ -126,7 +151,7 @@ func (m *model) subFor(id acp.SessionId) *sub {
 	if s := m.subByID(id); s != nil {
 		return s
 	}
-	s := &sub{n: len(m.subs) + 1, id: id, state: "running"}
+	s := &sub{n: nextNumber(m.subs, 0), id: id, state: "running"}
 	m.subs = append(m.subs, s)
 	return s
 }
@@ -175,7 +200,7 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 	for _, j := range list {
 		s := m.subByID(acp.SessionId(j.SessionId))
 		if s == nil {
-			s = &sub{n: len(m.subs) + 1, id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
+			s = &sub{n: nextNumber(m.subs, j.Number), id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
 			m.subs = append(m.subs, s)
 			tick = m.workTicker()
 		}
@@ -368,6 +393,16 @@ func (m *model) switchTo(s *sub) {
 	m.vp.GotoBottom()
 }
 
+// pickOf is the place of a sub-agent in the list: main is 0.
+func (m *model) pickOf(s *sub) int {
+	for i, x := range m.subs {
+		if x == s {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // openAgents opens the list of agents and jobs, if there is anything but main
 // to show. It says whether it did.
 func (m *model) openAgents() bool {
@@ -376,7 +411,7 @@ func (m *model) openAgents() bool {
 	}
 	m.agentsOpen, m.agentsPick = true, 0
 	if m.viewing != nil {
-		m.agentsPick = m.viewing.n
+		m.agentsPick = m.pickOf(m.viewing)
 	}
 	m.layout()
 	return true
@@ -394,16 +429,22 @@ func (m *model) agentsCommand(arg string, isMain bool) {
 	case arg == "":
 		m.agentsOpen, m.agentsPick = true, 0
 		if m.viewing != nil {
-			m.agentsPick = m.viewing.n
+			m.agentsPick = m.pickOf(m.viewing)
 		}
 		m.layout()
 	default:
 		var n int
-		if _, err := fmt.Sscanf(arg, "%d", &n); err != nil || n < 1 || n > len(m.subs) {
+		var sb *sub
+		if _, err := fmt.Sscanf(arg, "%d", &n); err != nil || n < 1 {
+			sb = nil
+		} else {
+			sb = m.subByNumber(n)
+		}
+		if sb == nil {
 			m.note("no agent " + arg + " (/agents lists them)")
 			return
 		}
-		m.switchTo(m.subs[n-1])
+		m.switchTo(sb)
 	}
 }
 

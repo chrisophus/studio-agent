@@ -388,3 +388,42 @@ func TestJoinAForkFromTheAgentsList(t *testing.T) {
 		t.Errorf("calls %v:\n%s", f.calls, text(m, m.cur()))
 	}
 }
+
+// A number is never reused: the fork after a restart (the list is empty then)
+// is the number the agent gave it, an ended agent keeps its place, and /agents
+// finds an agent by its number, not by its place in the list.
+func TestAgentNumbersComeFromTheAgentAndStayTaken(t *testing.T) {
+	m, f := forkModel(t)
+	m.subsOn = true
+	m.forkAsSub(forkMsg{from: "main", sid: "fork1", number: 1})
+	m.subs[0].state = "joined"
+
+	// The agent restarted: a fork now is agent 2 although the list had one agent.
+	f.forkMeta = acp.Meta{"asSub": []byte("true"), "agentNumber": []byte("2")}
+	m.Update(typeLine(m, "/fork second")())
+	if len(m.subs) != 2 || m.subs[1].n != 2 {
+		t.Fatalf("subs after the second fork: %+v", m.subs)
+	}
+
+	// A TUI that reattaches after the agent restarted takes numbers from the list.
+	m2, _ := forkModel(t)
+	m2.subsOn = true
+	m2.applySubs([]subJSON{{SessionId: "a", Task: "fork: old", State: "done", Fork: true, Number: 4}, {SessionId: "b", Task: "fork: new", State: "done", Fork: true, Number: 7}})
+	if m2.subs[0].n != 4 || m2.subs[1].n != 7 {
+		t.Fatalf("numbers: %d, %d", m2.subs[0].n, m2.subs[1].n)
+	}
+	m2.agentsCommand("7", false)
+	if m2.viewing == nil || m2.viewing.id != "b" {
+		t.Errorf("/agents 7 shows %v", m2.viewing)
+	}
+	m2.switchTo(nil)
+	m2.agentsCommand("1", false)
+	if !strings.Contains(text(m2, &m2.tr), "no agent 1") {
+		t.Errorf("transcript:\n%s", text(m2, &m2.tr))
+	}
+	// An agent that gives no numbers: one above the highest seen.
+	m2.applySubs([]subJSON{{SessionId: "c", Task: "x", State: "running"}})
+	if got := m2.subs[2].n; got != 8 {
+		t.Errorf("unnumbered agent is %d, want 8", got)
+	}
+}

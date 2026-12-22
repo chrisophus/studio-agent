@@ -42,6 +42,14 @@ func metaTrue(m acp.Meta, key string) bool {
 	return ok && json.Unmarshal(raw, &b) == nil && b
 }
 
+func metaInt(m acp.Meta, key string) int {
+	var n int
+	if raw, ok := m[key]; ok && json.Unmarshal(raw, &n) == nil {
+		return n
+	}
+	return 0
+}
+
 // apply takes the options an agent sent; they replace what was known.
 func (s *sessState) apply(opts []acp.SessionConfigOption) {
 	s.hasOpts = len(opts) > 0
