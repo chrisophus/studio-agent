@@ -6,6 +6,7 @@
 //	studio-agent run [-C dir] "<task>"    run one task and print the final reply
 //	studio-agent ask -tier T "<prompt>"   one reply from a model (stdin is added to the prompt)
 //	studio-agent sub -tier T "<task>"     a separate agent works on a task and prints its reply
+//	studio-agent send <n|id> "<message>"  message a fork, sub-agent or parent session of this one (see sessions)
 //	studio-agent decide "<question>" ...  a decision model's probability of yes for each question
 //	studio-agent version [-json]          which build is running
 //	studio-agent stats [-json] [dir ...]  where sessions spent their time and money
@@ -75,6 +76,14 @@ func main() {
 		}
 	case "job":
 		err = cmdJob(ctx, args)
+	case "send":
+		err = cmdSend(ctx, args)
+	case "sessions":
+		if len(args) > 0 {
+			err = errors.New("usage: studio-agent sessions")
+		} else {
+			err = helper(ctx, agent.HelperRequest{Kind: "sessions"})
+		}
 	case "about":
 		if len(args) > 0 {
 			err = errors.New("usage: studio-agent about")
@@ -129,6 +138,12 @@ func usage() {
                                           when it is ready, fails, waits for input or exits
   studio-agent job list | job stop <id> | job wait [id] [-timeout 600]
                                           (wait returns when a job has news, or at the timeout)
+  studio-agent sessions                   the parent, forks and sub-agents of this session that
+                                          it can send to, and whether each is busy
+  studio-agent send [-nowait] <n|id> "<message>"
+                                          message one of them (stdin is added): queued as a
+                                          steer if it is in a turn, else it starts one; prints
+                                          its reply (-nowait: the reply arrives later)
   studio-agent about                      what this agent is, its models, commands and sandbox
   studio-agent version [-json]
   studio-agent stats [-json] [-since 24h] [dir ...]
@@ -458,6 +473,24 @@ func cmdSub(ctx context.Context, args []string) error {
 		return err
 	}
 	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Why: *why, Cwd: cwd, Text: task})
+}
+
+func cmdSend(ctx context.Context, args []string) error {
+	const use = `usage: studio-agent send [-nowait] <n|session id> "<message>" (stdin is added; studio-agent sessions lists them)`
+	fs := flag.NewFlagSet("send", flag.ContinueOnError)
+	noWait := fs.Bool("nowait", false, "return once the message is delivered; the reply arrives later as a message")
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
+		return errors.New(use)
+	}
+	text := strings.Join(fs.Args()[1:], " ")
+	if in := stdinText(); in != "" {
+		text = strings.TrimSpace(text + "\n\n" + in)
+	}
+	if strings.TrimSpace(text) == "" {
+		return errors.New("send needs a message (as arguments, on stdin, or both)")
+	}
+	return helper(ctx, agent.HelperRequest{Kind: "send", To: fs.Arg(0), Text: text, NoWait: *noWait})
 }
 
 func cmdDecide(ctx context.Context, args []string) error {
