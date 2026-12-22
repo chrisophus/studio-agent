@@ -53,12 +53,12 @@ func (s *server) family(self *agent.Session) []agent.Peer {
 	defer s.mu.Unlock()
 	var rows []agent.Peer
 	seen := map[acp.SessionId]bool{me: true}
-	add := func(id acp.SessionId, role, task, tier string) {
+	add := func(id acp.SessionId, role, task string) {
 		if seen[id] || s.sessions[id] == nil {
 			return
 		}
 		seen[id] = true
-		rows = append(rows, agent.Peer{Num: len(rows) + 1, ID: string(id), Role: role, Task: task, Tier: tier, Busy: s.busy[id]})
+		rows = append(rows, agent.Peer{Num: len(rows) + 1, ID: string(id), Role: role, Task: task, Busy: s.busy[id]})
 	}
 	parent := acp.SessionId(self.Meta.Parent)
 	if info := s.subOf[me]; info != nil {
@@ -68,7 +68,7 @@ func (s *server) family(self *agent.Session) []agent.Peer {
 		parent = acp.SessionId(self.Meta.ForkedFrom)
 	}
 	if parent != "" {
-		add(parent, "parent", "", "")
+		add(parent, "parent", "")
 	}
 	for _, i := range s.subs[me] {
 		i.mu.Lock()
@@ -78,7 +78,7 @@ func (s *server) family(self *agent.Session) []agent.Peer {
 		if strings.HasPrefix(task, "fork: ") {
 			role = "fork"
 		}
-		add(i.id, role, task, i.tier)
+		add(i.id, role, task)
 	}
 	// Forks made without being listed as sub-agents (the terminal's /fork).
 	var rest []string
@@ -94,7 +94,7 @@ func (s *server) family(self *agent.Session) []agent.Peer {
 		if o.Meta.Parent == string(me) {
 			role = "sub"
 		}
-		add(acp.SessionId(id), role, "", o.Meta.Tier)
+		add(acp.SessionId(id), role, "")
 	}
 	return rows
 }
@@ -233,6 +233,12 @@ func (h peerHost) Send(ctx context.Context, from *agent.Session, to, text string
 		return agent.SendResult{}, err
 	}
 	fromID := acp.SessionId(from.Meta.ID)
+	s.mu.Lock()
+	idle := !s.busy[id]
+	s.mu.Unlock()
+	if idle && !s.wakeAllowed(id) {
+		return agent.SendResult{}, fmt.Errorf("session %s ended its last prompt at its spend limit, so it was not started", id)
+	}
 	if wait {
 		end, err := s.waitsOn(fromID, id)
 		if err != nil {

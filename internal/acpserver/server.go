@@ -1177,12 +1177,12 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			s.mu.Unlock()
 			return acp.PromptResponse{}, errWakeBusy
 		}
-		steer = steer || (!woke && s.waking[p.SessionId])
+		steer = steer || (!announce && s.waking[p.SessionId])
 		if !s.busy[p.SessionId] {
 			s.busy[p.SessionId] = true
 			// A turn a job started is marked with the claim itself, so the
 			// mark never outlives it or covers a turn the user started.
-			if woke {
+			if announce {
 				s.waking[p.SessionId] = true
 			}
 			// Registered with busy, so a cancel cannot fall between them.
@@ -1191,7 +1191,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			s.stopAsides(p.SessionId)
 			s.mu.Unlock()
 			delivered(ctx, false)
-			if woke {
+			if announce {
 				// Tell the client a turn it did not ask for has begun.
 				s.notifyWoken(p.SessionId, true)
 				defer s.notifyWoken(p.SessionId, false)
@@ -1268,7 +1268,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	s.mu.Unlock()
 	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
 	ev.MaxCost = maxCost
-	if woke && haveMemo {
+	if announce && haveMemo {
 		// The woken turn has what the prompt that started the job left.
 		ev.MaxCost, ev.CostBase = memo.limit, &memo.base
 	}
@@ -1282,7 +1282,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	s.mu.Lock()
 	s.replies[p.SessionId] = reply{res.Text, res.Stop, err}
 	switch {
-	case !woke:
+	case !announce:
 		s.budgets[p.SessionId] = promptBudget{limit: maxCost, base: res.BudgetBase, capped: res.CostLimitReached}
 	case haveMemo:
 		memo.capped = res.CostLimitReached

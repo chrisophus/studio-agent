@@ -24,7 +24,6 @@ type Peer struct {
 	// Role is "parent", "fork" or "sub".
 	Role string
 	Task string
-	Tier string
 	Busy bool
 }
 

@@ -3,9 +3,11 @@ package acpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/chrisophus/studio-agent/internal/config"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -140,5 +142,93 @@ func TestWaitsOnKeepsParallelSends(t *testing.T) {
 	end2()
 	if len(s.sendWaits) != 0 {
 		t.Errorf("sendWaits = %v; want empty", s.sendWaits)
+	}
+}
+
+// A fork sends to its idle parent: the parent's turn is one its client did not
+// ask for, so the client hears of it as a woken turn, and a prompt the person
+// types meanwhile steers it instead of being refused.
+func TestSendToAnIdleSessionIsAWokenTurn(t *testing.T) {
+	conn, rec, f, main, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent send 1 "ping"`}}, // the fork
+		fakellm.Step{Commands: []string{subWait}},                      // main, woken by the message
+		fakellm.Step{Text: "main done"},                                // main, after the steer
+		fakellm.Step{Text: "fork done"},                                // the fork, with main's reply
+	)
+	fork := forkAsSub(t, conn, main.SessionId, cwd)
+	forkDone := promptAsync(conn, fork, "tell main")
+	waitFor(t, "main's turn", func() bool { _, err := os.Stat(filepath.Join(cwd, "started")); return err == nil })
+	waitFor(t, "the woken notice", func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return fmt.Sprint(rec.woken) == "[true]"
+	})
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: main.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("and then?")}}); err != nil {
+		t.Fatalf("a prompt during the turn the message started: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-forkDone; err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.Messages(2), "\n"); !strings.Contains(got, "and then?") {
+		t.Errorf("main's turn did not get the person's prompt: %s", got)
+	}
+	waitFor(t, "the woken end", func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return fmt.Sprint(rec.woken) == "[true false]"
+	})
+}
+
+// A session that stopped at its spend limit is not started by a message.
+func TestSendRefusesASessionAtItsSpendLimit(t *testing.T) {
+	conn, _, f, main, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`studio-agent send 1 "carry on"`}}, // the fork
+		fakellm.Step{Text: "fork done"},
+	)
+	fork := forkAsSub(t, conn, main.SessionId, cwd)
+	resp, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: main.SessionId, Meta: meta(map[string]any{"maxCostUSD": 0.01}), Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(resp.Meta["costLimitReached"]) != "true" {
+		t.Fatalf("costLimitReached = %s, want true", resp.Meta["costLimitReached"])
+	}
+	if err := <-promptAsync(conn, fork, "tell main"); err != nil {
+		t.Fatal(err)
+	}
+	if f.Requests() != 2 {
+		t.Errorf("%d model requests, want 2 (none for main)", f.Requests())
+	}
+	if got := lastMessage(f, 1); !strings.Contains(got, "spend limit") {
+		t.Errorf("send did not refuse for the limit: %s", got)
+	}
+}
+
+// The turn a message starts has what the last prompt's limit left, not a new
+// allowance.
+func TestSendTurnIsBoundByWhatTheLimitLeft(t *testing.T) {
+	conn, _, f, main, cwd := subSetup(t, true,
+		fakellm.Step{Commands: []string{`echo '{"kind":"ask","cost":0.1}' >> "$STUDIO_AGENT_SESSION/ledger.jsonl"`}}, // main spends most of $0.2
+		fakellm.Step{Text: "main done"},
+		fakellm.Step{Commands: []string{`studio-agent send 1 "carry on"`}}, // the fork
+		fakellm.Step{Text: "main again"},
+		fakellm.Step{Text: "fork done"},
+	)
+	fork := forkAsSub(t, conn, main.SessionId, cwd)
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: main.SessionId, Meta: meta(map[string]any{"maxCostUSD": 0.2}), Prompt: []acp.ContentBlock{acp.TextBlock("go")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-promptAsync(conn, fork, "tell main"); err != nil {
+		t.Fatal(err)
+	}
+	if f.Requests() != 5 {
+		t.Fatalf("%d model requests, want 5; last: %s", f.Requests(), strings.Join(f.Messages(f.Requests()-1), "\n"))
+	}
+	n, _ := strconv.Atoi(f.Field(3, "max_tokens"))
+	if n < 4500 || n > 5000 {
+		t.Errorf("the message's turn has max_tokens %s, want about 4900 (what $0.2 left)", f.Field(3, "max_tokens"))
 	}
 }
