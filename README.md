@@ -578,7 +578,7 @@ and sub-agents started outside a session are unchanged.
 - **Confirm gate.** A sub-agent's first turn (and a fork's turns run by the
   agent itself) cannot ask anyone, so a flagged command is not run and the
   model is told that this session cannot ask the user, not that the user
-  declined. A turn a person prompts on the fork or sub-agent (`session/prompt`)
+  declined. A turn a person prompts on the fork or sub-agent (`session/prompt`, not one a finished job woke)
   puts a flagged command to the client with `session/request_permission` under
   that session's id, as the main session does.
 
