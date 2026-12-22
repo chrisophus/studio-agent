@@ -1230,7 +1230,7 @@ func (s *Session) Unsteer(id string) bool {
 			s.event("unsteer", map[string]any{"length": len(m.text)})
 			if idle {
 				// No prompt will save it: the saved copy must not come back.
-				_ = s.save()
+				_ = s.saveQueued()
 			}
 			return true
 		}
