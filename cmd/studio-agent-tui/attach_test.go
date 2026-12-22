@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/charmbracelet/lipgloss"
 	"io"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
@@ -181,5 +183,62 @@ func TestStderrTailNamesTheLogWhenCut(t *testing.T) {
 	}
 	if got := stderrTail(text, "/log", 9); got != "a\nb\nc\nd" {
 		t.Errorf("tail = %q", got)
+	}
+}
+
+// A cwd too long for the window wraps the status bar; the view must still
+// be no taller than with a short cwd, or the renderer drops the transcript's
+// top line.
+func TestWrappedStatusBarStillFitsTheWindow(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	m.Update(connectedMsg{sid: "s"})
+	m.sessionCwd = "/tmp"
+	m.layout()
+	want := strings.Count(m.View(), "\n") + 1
+	m.sessionCwd = "/tmp/" + strings.Repeat("long-directory-name/", 6)
+	m.layout()
+	if got := strings.Count(m.View(), "\n") + 1; got != want || got > 20 {
+		t.Errorf("view is %d lines, want %d (window 20)", got, want)
+	}
+}
+
+// The status text grows while a turn runs (elapsed time, streamed tokens)
+// without any event that calls layout; Update must re-measure it.
+func TestStatusBarGrowingWhileWorkingStillFitsTheWindow(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	m.Update(connectedMsg{sid: "s"})
+	m.busy = true
+	m.busySince = time.Now()
+	m.layout()
+	before := m.vp.Height
+	m.busySince = time.Now().Add(-10 * time.Minute)
+	m.sessionCwd = strings.Repeat("d", 24)
+	m.Update(workTickMsg{gen: m.workGen})
+	if h := lipgloss.Height(m.statusLine()); h < 2 {
+		t.Fatalf("test setup: status bar did not wrap (%d line)", h)
+	}
+	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+		t.Errorf("view is %d lines, window is 20 (viewport was %d, now %d)", got, before, m.vp.Height)
+	}
+}
+
+// The quit box draws the status bar too: a wrapped bar must not push the view
+// past the window.
+func TestWrappedStatusBarWithQuitBoxStillFitsTheWindow(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	m.Update(connectedMsg{sid: "s"})
+	m.sessionCwd = "/tmp/" + strings.Repeat("long-directory-name/", 6)
+	m.Update(jobsMsg{jobs: []string{"a"}})
+	if m.quitAsk == nil {
+		t.Fatal("quit box did not open")
+	}
+	if h := lipgloss.Height(m.statusLine()); h < 2 {
+		t.Fatalf("test setup: status bar did not wrap (%d line)", h)
+	}
+	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+		t.Errorf("view is %d lines, window is 20", got)
 	}
 }

@@ -247,7 +247,11 @@ searches) and prints a short list of up to `-n` results, each with a title, a
 URL and a sentence or two on what the page says about the query. Only a tier
 with `"api": "anthropic"` can run it: when the cheap tier is not one, `search`
 tries medium, then strong, and fails with "search needs an Anthropic tier" when
-none is. The prompt lists `search` among the commands only when some tier can
+none is. When the model API answers a tier with a 403 `permission_error` (a proxy
+blocks the search tool for that model), `search` tries the next tier that can
+search and notes on stderr which tier answered; if every tier is blocked, the
+error names each tier's failure. Other errors do not move on to another tier.
+The prompt lists `search` among the commands only when some tier can
 run it. Its ledger line (`"kind": "search"`) carries the tier, the number of
 `searches` and a cost of the tokens plus $0.01 per search.
 

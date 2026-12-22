@@ -10,7 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-
+	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-isatty"
 )
 
@@ -150,6 +150,12 @@ func (r *statusReporter) lastState() string {
 // Update handles msg and then reports the agent's state if it changed.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
+	// the status text changes with time and streamed tokens, not only on
+	// events that call layout: re-measure it so a wrap does not push the
+	// transcript's top line off screen
+	if h := lipgloss.Height(m.statusLine()); h != m.statusH && m.width != 0 {
+		m.layout()
+	}
 	if m.quitting {
 		m.reporter.set("clear", "")
 		m.reporter.announce("")
