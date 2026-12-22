@@ -241,8 +241,8 @@ type Session struct {
 	warned  bool
 	warning string
 	// trimAsked is the turn of the last trim question; trimNoted is whether a
-	// trim note was sent and not answered by an edit, trimNotedAt the context
-	// then (see trimNote).
+	// trim note was sent and not answered by an edit, trimNotedAt the lowest
+	// context since then (see trimNote).
 	trimAsked   int
 	trimNoted   bool
 	trimNotedAt int64

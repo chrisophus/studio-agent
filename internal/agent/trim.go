@@ -91,7 +91,8 @@ func (s *Session) trimInput() string {
 // trimNote asks the decision model whether the transcript is worth trimming
 // and returns the note for the model's next tool results, or "". Failures and
 // a missing decision model give "": it is guidance, not a gate. After a note
-// it is not asked again until the context has grown by trimGrowth or the
+// it is not asked again until the context has grown by trimGrowth from the
+// lowest it has been since the note (a compaction can shrink it) or the
 // model has edited the transcript.
 func (s *Session) trimNote(ctx context.Context) string {
 	if s.cfg.Decision == nil || ctx.Err() != nil {
@@ -100,8 +101,11 @@ func (s *Session) trimNote(ctx context.Context) string {
 	if s.Meta.Context < trimFloor || s.Meta.Turn-s.trimAsked < trimEvery {
 		return ""
 	}
-	if s.trimNoted && s.Meta.Context < s.trimNotedAt+trimGrowth {
-		return ""
+	if s.trimNoted {
+		s.trimNotedAt = min(s.trimNotedAt, s.Meta.Context)
+		if s.Meta.Context < s.trimNotedAt+trimGrowth {
+			return ""
+		}
 	}
 	old := s.oldResultTokens()
 	if old < trimMinTokens {

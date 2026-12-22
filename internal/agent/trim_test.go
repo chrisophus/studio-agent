@@ -90,3 +90,22 @@ func TestSmallOldResultsAreNotAsked(t *testing.T) {
 		t.Errorf("%d trim questions with nothing large to trim", n)
 	}
 }
+
+func TestTrimIsAskedAgainWhenTheContextGrowsAfterADrop(t *testing.T) {
+	var steps []fakellm.Step
+	add := func(in, n int) {
+		for i := 0; i < n; i++ {
+			steps = append(steps, fakellm.Step{Commands: []string{bigOutput}, Usage: &fakellm.Usage{In: in, Out: 20}})
+		}
+	}
+	add(90000, 8)
+	for in := 35000; in <= 60000; in += 5000 {
+		add(in, 1)
+	}
+	add(65000, 4)
+	steps = append(steps, fakellm.Step{Text: "Done.", Usage: &fakellm.Usage{In: 65000, Out: 20}})
+	_, d, _ := trimRun(t, steps, 0.9)
+	if n := trimCalls(d); n < 2 {
+		t.Fatalf("%d trim questions, want a second after the context dropped and grew again", n)
+	}
+}

@@ -300,7 +300,8 @@ recorded later (a commit, the plan file, a PR, a reply) and no longer needed.
 At 0.7 or more the next tool results carry a `[harness]` note with about how
 many tokens could go and that `$STUDIO_AGENT_SESSION/out` keeps every command's
 full output. After a note it is not asked again until the context has grown by
-15k tokens or the model has edited the transcript. It is asked between tool
+15k tokens from the lowest it has been since the note (a compaction resets
+the mark) or the model has edited the transcript. It is asked between tool
 calls only, not as a prompt ends. Errors are ledgered (`trim`) and ignored; it
 is not affected by `checks`.
 
