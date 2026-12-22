@@ -1460,10 +1460,13 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
 		sty = failSty
 	}
 	s := sty.Render(mark) + " " + toolSty.Render("$ "+e.title)
-	if working && strings.TrimSpace(e.text) == "" && e.status == acp.ToolCallStatusInProgress {
+	running := working && e.status == acp.ToolCallStatusInProgress
+	// ctrl+b is offered where it applies: under the command it moves.
+	const bg = "  ctrl+b backgrounds it"
+	if running && strings.TrimSpace(e.text) == "" {
 		// Output streams in as the command writes it; until then say so, or
 		// ctrl-o seems to show only the commands before this one.
-		return wrap.Render(s + "\n" + dim.Render("  no output yet"))
+		return wrap.Render(s + "\n" + dim.Render("  no output yet") + "\n" + dim.Render(bg))
 	}
 	if out := strings.TrimRight(e.text, "\n"); out != "" {
 		lines := strings.Split(out, "\n")
@@ -1474,6 +1477,9 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
 		for _, l := range lines {
 			s += "\n" + dim.Render("  "+l)
 		}
+	}
+	if running {
+		s += "\n" + dim.Render(bg)
 	}
 	return wrap.Render(s)
 }
@@ -1578,7 +1584,7 @@ func (m *model) activityText() string {
 	frame := func(since time.Time) string {
 		return workFrames[int(time.Since(since)/time.Second)%len(workFrames)]
 	}
-	const keys = " · esc stops · ctrl+b backgrounds commands"
+	const keys = " · esc stops"
 	if sb := m.viewing; sb != nil {
 		if sb.state != "running" {
 			return ""
