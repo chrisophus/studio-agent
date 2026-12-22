@@ -90,6 +90,9 @@ type (
 	}
 	// agentGoneMsg says the agent process ended.
 	agentGoneMsg struct{}
+	// detachedMsg says another client attached to the agent, which
+	// stops talking to this one.
+	detachedMsg struct{}
 )
 
 var (
@@ -117,6 +120,8 @@ type model struct {
 	opts       options
 	sid        acp.SessionId
 	sessionCwd string // a resumed session's directory
+	// elsewhere is set once another client attached to the agent.
+	elsewhere bool
 
 	tr         transcript
 	vp         viewport.Model
@@ -199,6 +204,12 @@ func listSessions(ctx context.Context, c conn, w io.Writer) error {
 		}
 		if si.Title != nil {
 			title = *si.Title
+		}
+		var held struct {
+			Agent struct{ PID int } `json:"agent"`
+		}
+		if b, err := json.Marshal(si.Meta); err == nil && json.Unmarshal(b, &held) == nil && held.Agent.PID > 0 {
+			title += fmt.Sprintf(" (running, pid %d)", held.Agent.PID)
 		}
 		fmt.Fprintf(w, "%s  %s  %s\n", si.SessionId, at, title)
 	}
@@ -633,7 +644,19 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(m.askSuggestion(msg), m.recapTurnEnded(msg))
 
+	case detachedMsg:
+		m.elsewhere = true
+		m.tr.add(entry{kind: kindError, text: "another client attached to this agent, which no longer talks to this one; the agent goes on there"})
+		m.busy, m.perm, m.unprompted = false, nil, false
+		m.tr.settle()
+		m.layout()
+		return m, nil
+
 	case agentGoneMsg:
+		if m.elsewhere {
+			// Not ended: it went to another client, as already shown.
+			return m, nil
+		}
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
 		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
 		m.tr.settle()

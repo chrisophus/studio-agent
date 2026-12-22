@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,14 @@ import (
 // pipes the test holds open.
 func startACP(t *testing.T) (*exec.Cmd, <-chan struct{}, *bufio.Reader, func(string)) {
 	t.Helper()
+	cmd, done, out, send, _ := startAgent(t, t.TempDir(), "acp")
+	return cmd, done, out, send
+}
+
+// startAgent runs this test binary as `studio-agent <args>` with home as
+// its home and stdin and stdout pipes; leave closes its stdin.
+func startAgent(t *testing.T, home string, args ...string) (*exec.Cmd, <-chan struct{}, *bufio.Reader, func(string), func()) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -23,10 +32,10 @@ func startACP(t *testing.T) (*exec.Cmd, <-chan struct{}, *bufio.Reader, func(str
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(exe, "acp")
+	cmd := exec.Command(exe, args...)
 	cmd.Env = append(os.Environ(),
 		"STUDIO_AGENT_TEST_AS_MAIN=1",
-		"STUDIO_AGENT_HOME="+t.TempDir(),
+		"STUDIO_AGENT_HOME="+home,
 		"STUDIO_AGENT_CONFIG="+cfgPath,
 		"TEST_KEY=k",
 	)
@@ -52,7 +61,87 @@ func startACP(t *testing.T) (*exec.Cmd, <-chan struct{}, *bufio.Reader, func(str
 			t.Fatal(err)
 		}
 	}
-	return cmd, done, bufio.NewReader(out), send
+	return cmd, done, bufio.NewReader(out), send, func() { in.Close() }
+}
+
+// reply reads the agent's output up to the reply to request id.
+func reply(t *testing.T, out *bufio.Reader, id int) map[string]any {
+	t.Helper()
+	for {
+		line, err := out.ReadString('\n')
+		if err != nil {
+			t.Fatalf("no reply to request %d: %v", id, err)
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["id"] == float64(id) && m["method"] == nil {
+			return m
+		}
+	}
+}
+
+// attach reaches the agent kept running for a session: the load succeeds
+// there (an agent of its own would refuse a session another one holds), and
+// when the attached client leaves without asking to keep it, the kept agent
+// exits.
+func TestAttachReachesTheKeptAgent(t *testing.T) {
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	work := t.TempDir()
+	_, keptDone, out, send, leave := startAgent(t, home, "acp")
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	reply(t, out, 1)
+	send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"` + work + `","mcpServers":[]}}`)
+	r := reply(t, out, 2)
+	res, _ := r["result"].(map[string]any)
+	sid, _ := res["sessionId"].(string)
+	if sid == "" {
+		t.Fatalf("no session: %v", r)
+	}
+	send(`{"jsonrpc":"2.0","id":3,"method":"_studio-agent/detach","params":{}}`)
+	if r := reply(t, out, 3); r["error"] != nil {
+		t.Fatalf("detach: %v", r)
+	}
+	leave()
+	if exitsWithin(keptDone, time.Second) {
+		t.Fatal("the kept agent exited when its client left")
+	}
+	_, done, out2, send2, leave2 := startAgent(t, home, "attach", sid)
+	send2(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	reply(t, out2, 1)
+	send2(`{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"` + sid + `","cwd":"` + work + `","mcpServers":[]}}`)
+	if r := reply(t, out2, 2); r["error"] != nil {
+		t.Fatalf("load through attach: %v", r)
+	}
+	leave2()
+	if !exitsWithin(done, 10*time.Second) {
+		t.Error("attach did not exit when its client left")
+	}
+	if !exitsWithin(keptDone, 10*time.Second) {
+		t.Error("the kept agent did not exit when the attached client left without keeping it")
+	}
+}
+
+// attach to a session no agent holds is acp: the session loads there.
+func TestAttachWithNoKeptAgentIsACP(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	_, _, out, send, leave := startAgent(t, home, "acp")
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	reply(t, out, 1)
+	send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"` + work + `","mcpServers":[]}}`)
+	res, _ := reply(t, out, 2)["result"].(map[string]any)
+	sid, _ := res["sessionId"].(string)
+	leave()
+	_, _, out2, send2, _ := startAgent(t, home, "attach", sid)
+	send2(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	reply(t, out2, 1)
+	send2(`{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"` + sid + `","cwd":"` + work + `","mcpServers":[]}}`)
+	if r := reply(t, out2, 2); r["error"] != nil {
+		t.Fatalf("load through attach: %v", r)
+	}
 }
 
 // exitsWithin reports whether the process ended within d.

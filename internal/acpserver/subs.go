@@ -173,6 +173,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 		return pctx, agent.Events{}, func(string, error) bool { return false }
 	}
 	s.sessions[id] = sub
+	s.held(id)
 	s.subOf[id] = info
 	s.subs[info.parent] = append(s.subs[info.parent], info)
 	s.busy[id] = true
@@ -186,7 +187,16 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 		s.mu.Lock()
 		delete(s.busy, id)
 		delete(s.cancels, id)
+		adopted := s.adopted[id]
+		if adopted {
+			delete(s.adopted, id)
+			delete(s.waking, id)
+		}
 		s.mu.Unlock()
+		if adopted {
+			// A client that loaded the sub-agent mid-turn hears of its end.
+			s.notifyWoken(id, false)
+		}
 		info.mu.Lock()
 		byDriver := info.stopped && stop == "cancelled"
 		info.stopped = false

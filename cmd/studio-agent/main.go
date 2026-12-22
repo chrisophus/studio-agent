@@ -1,6 +1,7 @@
 // studio-agent is a coding agent meant to be driven by another program.
 //
 //	studio-agent acp                      speak the Agent Client Protocol on stdin/stdout
+//	studio-agent attach <session>         acp, attached to the agent still running the session if there is one
 //	studio-agent run [-C dir] "<task>"    run one task and print the final reply
 //	studio-agent ask -tier T "<prompt>"   one reply from a model (stdin is added to the prompt)
 //	studio-agent sub -tier T "<task>"     a separate agent works on a task and prints its reply
@@ -47,6 +48,9 @@ func main() {
 	case "acp":
 		protectMemory()
 		err = cmdACP(ctx, args)
+	case "attach":
+		protectMemory()
+		err = cmdAttach(ctx, args)
 	case "run":
 		protectMemory()
 		err = cmdRun(ctx, args)
@@ -99,6 +103,9 @@ func usage() {
   studio-agent acp [--sandbox [--sandbox-rw dir] [--sandbox-ro dir] [--sandbox-hide path]]
                                           speak the Agent Client Protocol on stdin/stdout
                                           (--sandbox: commands run inside bubblewrap; also on run)
+  studio-agent attach <session> [acp flags]
+                                          acp on stdin/stdout, attached to the agent kept
+                                          running for the session, if there is one
   studio-agent run [-C dir] [-tier T] [-resume dir] [-json] [-label key=value ...] "<task>"
                                           run one task and print the final reply
   studio-agent ask -tier T [-system S] "<prompt>"

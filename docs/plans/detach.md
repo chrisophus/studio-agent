@@ -64,27 +64,56 @@ one PR each.
 ### Step 2: attaching again
 
 - When detached, the agent listens on a Unix socket,
-  `<state>/agents/<pid>.sock`, and writes `agent.json {pid, socket}` into
-  the session directory of every session it holds, main and forks alike.
-  The file is removed at exit. A lock file (`flock`) on each session dir
-  stops two agents from holding one session. A stale `agent.json` (dead pid,
-  or a socket that refuses) is ignored and removed.
-- `-resume <id>`: if the session dir has a live `agent.json`, the TUI dials
-  the socket instead of starting `acp`, then runs `Initialize` and
-  `LoadSession` as usual.
-- The server's `LoadSession` for a session it already holds:
-  - replays from memory instead of reloading;
-  - no longer refuses while busy; for each busy session it sends
-    `woken_turn {running: true}`, then `running: false` at the end;
-  - re-sends the sub-agent list.
-  The holder now points at the new connection. Turns started by the old
-  client finish as "woken" turns, so their `PromptResponse` goes nowhere.
-- One client at a time. A second attach takes over, and the old client gets
-  a `_studio-agent/detached` notification ("attached elsewhere") and shows
-  it.
-- `-list` reads `agent.json` to mark live agents.
-- Test: detach mid-turn, dial the socket, load the session. The replay and
-  `woken_turn` arrive, and the turn's end streams to the new client.
+  `<home>/agents/<pid>.sock`, and writes `agent.json {pid, socket}` into
+  the session directory of every session it holds, main, forks and
+  sub-agents alike, including ones opened later. The files and the socket
+  are removed at exit. A stale `agent.json` (dead pid, or no socket file) is
+  ignored and removed. The socket is never dialed to test it: a connection
+  is an attach.
+- Under `--sandbox` the socket is kept from the model's commands: whoever
+  connects becomes the agent's client, and a read-only mount does not stop
+  a connection. The box mounts an empty read-only tmpfs over `<home>/agents`
+  (made 0700 if missing), for commands and jobs alike and always, not only
+  once the agent has detached, since a job may outlive that. And because
+  `agent.json` lies in the session directory, which the box mounts writable,
+  a holder file is trusted only when its socket is exactly
+  `<home>/agents/<pid>.sock`; any other path is stale and removed.
+- Instead of a lock file, an agent refuses to load a session whose
+  `agent.json` names another live agent ("held by an agent still running
+  (pid N); attach to it"). That closes the hole of a kept agent and a new
+  one both writing one session.
+- `studio-agent attach <session> [acp flags]` is `acp` reached through the
+  kept agent's socket when there is one (it passes bytes between
+  stdin/stdout and the socket), and plain `acp` otherwise. The TUI starts
+  `attach <id>` for `-resume <id>`, so it needs to know nothing of homes or
+  sockets, and still owns a child process it can wait for.
+- Keeping is per client. A client that attached and leaves without
+  `detach` ends the agent, as quitting does today; one that sends `detach`
+  again leaves it running again. The socket stays open from the first
+  detach to exit.
+- The server's `LoadSession` for a session it holds:
+  - replays from memory (the session is the one in memory);
+  - no longer refuses while busy: the session is marked waking, so the
+    client hears `woken_turn {running: true}` after the replay, a prompt it
+    sends steers the turn, and the turn's end sends `running: false`. The
+    turn's `PromptResponse` goes to the client that started it, which is
+    gone.
+  - The sub-agent list is not re-sent: the client asks for it
+    (`_studio-agent/subs`) as it does after any load.
+- One client at a time. A second attach takes over: the old client gets a
+  `_studio-agent/detached` notification ({"reason": "attached
+  elsewhere"}), what it sends after that is not read, and its connection is
+  closed. The TUI shows it once and does not report the agent as ended.
+  A permission question open with the old client is asked again of the
+  new one.
+- `-list` marks live agents: `session/list` puts `_meta.agent {pid}` on a
+  session held by one, and the TUI prints "(running, pid N)".
+- Tests: detach mid-turn, dial the socket, load the session: the replay
+  and `woken_turn` arrive, and the turn's end streams to the new client;
+  then it leaves and the agent exits, with its socket and `agent.json`
+  gone. A second attach takes over. A session another live agent holds is
+  refused. `attach` reaches a kept agent in a real process, and is `acp`
+  when there is none.
 
 ### Step 3: TUI and CLI
 
