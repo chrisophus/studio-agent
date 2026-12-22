@@ -173,6 +173,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 		return pctx, agent.Events{}, func(string, error) bool { return false }
 	}
 	s.sessions[id] = sub
+	s.held(id)
 	s.subOf[id] = info
 	s.subs[info.parent] = append(s.subs[info.parent], info)
 	s.busy[id] = true

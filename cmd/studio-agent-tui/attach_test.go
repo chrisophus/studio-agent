@@ -1,0 +1,57 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// listStub answers session/list and nothing else.
+type listStub struct {
+	conn
+	resp acp.ListSessionsResponse
+}
+
+func (l listStub) ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	return l.resp, nil
+}
+
+func TestListMarksSessionsAnAgentStillRuns(t *testing.T) {
+	a, b := "kept", "idle"
+	stub := listStub{resp: acp.ListSessionsResponse{Sessions: []acp.SessionInfo{
+		{SessionId: "s1", Title: &a, Meta: acp.Meta{"agent": json.RawMessage(`{"pid":4242}`)}},
+		{SessionId: "s2", Title: &b},
+	}}}
+	var buf bytes.Buffer
+	if err := listSessions(context.Background(), stub, &buf); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], "kept (running, pid 4242)") || strings.Contains(lines[1], "running") {
+		t.Errorf("list:\n%s", buf.String())
+	}
+}
+
+// When another client attaches, this one says so, and the end of its
+// connection that follows is not reported as the agent ending.
+func TestAttachedElsewhereIsNotTheAgentEnding(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(connectedMsg{sid: "s"})
+	m.Update(detachedMsg{})
+	m.Update(agentGoneMsg{})
+	var errs []string
+	for _, e := range m.tr.entries {
+		if e.kind == kindError {
+			errs = append(errs, e.text)
+		}
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "another client attached") {
+		t.Errorf("errors shown: %q", errs)
+	}
+}

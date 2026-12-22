@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -49,4 +54,57 @@ func keepProcess() {
 // detachLog is where a kept agent's stderr goes.
 func detachLog(pid int) string {
 	return filepath.Join(agent.Home(), "agents", fmt.Sprintf("%d.log", pid))
+}
+
+// cmdAttach speaks ACP on stdin and stdout like acp, but to the agent kept
+// running for the session if there is one: it passes the bytes between
+// stdin/stdout and that agent's socket. With no such agent it is acp
+// itself, and the client loads the session as usual. The acp flags apply
+// only then.
+func cmdAttach(ctx context.Context, args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: studio-agent attach <session> [acp flags]")
+	}
+	id, rest := args[0], args[1:]
+	if id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+		return fmt.Errorf("bad session id %q", id)
+	}
+	h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id))
+	if !ok {
+		return cmdACP(ctx, rest)
+	}
+	c, err := net.Dial("unix", h.Socket)
+	if err != nil {
+		// It died between the look and the dial: serve the session here.
+		slog.Warn("the kept agent did not answer; starting one", "pid", h.PID, "err", err)
+		return cmdACP(ctx, rest)
+	}
+	return bridge(ctx, c, os.Stdin, os.Stdout)
+}
+
+// bridge passes in to c and c to out until c ends. At end of in, c's
+// writing half is closed, which the agent reads as the client leaving.
+func bridge(ctx context.Context, c net.Conn, in io.Reader, out io.Writer) error {
+	go func() {
+		_, _ = io.Copy(c, in)
+		if uc, ok := c.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		} else {
+			_ = c.Close()
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(out, c)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		c.Close()
+		return err
+	case <-ctx.Done():
+		c.Close()
+		<-done
+		return nil
+	}
 }

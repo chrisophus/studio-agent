@@ -9,9 +9,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -32,14 +34,32 @@ func agentBinary(flagged string) (string, error) {
 	return exec.LookPath("studio-agent")
 }
 
-// capped keeps the start of what the agent writes to stderr, to show if it dies.
-type capped struct{ bytes.Buffer }
+// capped keeps the start of what the agent writes to stderr, to show if it
+// dies. The agent's stderr and the connection's log both write to it.
+type capped struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
 
 func (c *capped) Write(p []byte) (int, error) {
-	if c.Len() < 8192 {
-		c.Buffer.Write(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.buf.Len() < 8192 {
+		c.buf.Write(p)
 	}
 	return len(p), nil
+}
+
+func (c *capped) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Len()
+}
+
+func (c *capped) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
 }
 
 func main() {
@@ -71,7 +91,13 @@ func run() error {
 		return fmt.Errorf("studio-agent was not found: %w (install it, or name it with -agent)", err)
 	}
 
-	cmd := exec.Command(path, append([]string{"acp"}, flag.Args()...)...)
+	// A session to resume may still be held by an agent kept running after
+	// its client left; attach reaches it, and is acp otherwise.
+	agentArgs := append([]string{"acp"}, flag.Args()...)
+	if *resume != "" && !*list {
+		agentArgs = append([]string{"attach", *resume}, flag.Args()...)
+	}
+	cmd := exec.Command(path, agentArgs...)
 	stderr := &capped{}
 	cmd.Stderr = stderr
 	// The agent's stderr is also kept in a file, the last run's, so a failure
@@ -98,6 +124,10 @@ func run() error {
 	}
 	cl := &client{send: func(tea.Msg) {}}
 	connection := acp.NewClientSideConnection(cl, in, out)
+	// The connection logs to stderr, which would paint over the screen
+	// ("connection closed" when another client takes the agent over);
+	// warnings go with the agent's stderr, shown if the TUI fails.
+	connection.SetLogger(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	if *list {
 		ctx := context.Background()
 		_, err := connection.Initialize(ctx, acp.InitializeRequest{

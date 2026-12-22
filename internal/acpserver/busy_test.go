@@ -38,12 +38,19 @@ func startBusy(t *testing.T) (conn *acp.ClientSideConnection, id acp.SessionId, 
 	}
 }
 
-func TestLoadBusySessionKeepsItsMCPServers(t *testing.T) {
+// A session at work on a turn loads (a client attaching to a kept agent
+// does that), and the turn goes on.
+func TestLoadBusySessionLoadsAndTheTurnGoesOn(t *testing.T) {
 	conn, id, done := startBusy(t)
 	_, err := conn.LoadSession(context.Background(), acp.LoadSessionRequest{SessionId: id, Cwd: t.TempDir(),
 		McpServers: []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "x", Command: "true", Args: []string{}, Env: []acp.EnvVariable{}}}}})
-	if err == nil || !strings.Contains(err.Error(), "working on a prompt") {
+	if err != nil {
 		t.Errorf("load of a busy session: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the turn ended at the load: %v", err)
+	default:
 	}
 	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id}); err != nil {
 		t.Fatal(err)

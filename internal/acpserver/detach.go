@@ -1,20 +1,35 @@
 package acpserver
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
 )
 
 // DetachMethod is the extension request a client sends before it leaves to
 // keep the agent running: when the connection then ends, the turns, forks
 // and jobs go on, and the agent exits once nothing has run for detachIdle,
 // or detachMax after its client left. Its params are {} and its reply
-// {"pid": n}.
+// {"pid": n, "socket": path}. From then on the agent listens on that Unix
+// socket, and a client that connects there takes the agent over (attach).
 const DetachMethod = "_studio-agent/detach"
+
+// DetachedMethod is the extension notification a client gets when another
+// client has attached to its agent. Nothing more is sent to it, and its
+// connection is closed. Params: {"reason": "attached elsewhere"}.
+const DetachedMethod = "_studio-agent/detached"
 
 var (
 	// detachIdle is how long a kept agent with nothing running waits before
@@ -32,16 +47,94 @@ var (
 // and stderr goes to a file. In tests it does nothing.
 var OnDetach = func() {}
 
-// client is the connection to report to, or nil once a kept agent's client
-// has gone: updates are then dropped (the session's files keep the
-// conversation) and permission questions are refused.
-func (s *server) client() *acp.AgentSideConnection {
+// link is one client's connection. One link at a time is the server's
+// client (server.cur).
+type link struct {
+	conn *acp.AgentSideConnection
+	// kept is closed when this client asked the agent to keep running
+	// (keep guards it).
+	kept chan struct{}
+	keep sync.Once
+	// dropped is closed when another client took the agent over; what this
+	// client sends after that is not read.
+	dropped chan struct{}
+	drop    sync.Once
+	// out is closed when the link is dropped, so the client sees the end.
+	out io.Closer
+}
+
+// newLink serves one client on in and out. ctx ends the wait for replies
+// owed to it at end of its input.
+func (s *server) newLink(ctx context.Context, in io.Reader, out io.Writer) *link {
+	l := &link{kept: make(chan struct{}), dropped: make(chan struct{})}
+	if c, ok := out.(io.Closer); ok {
+		l.out = c
+	}
+	// On end of input the replies to requests already read are still written.
+	p := newPending()
+	ready := make(chan struct{})
+	l.conn = acp.NewAgentSideConnection(s, answerWriter{out, p}, &drainReader{r: bufio.NewReader(droppedReader{in, l.dropped}), p: p, done: ctx.Done(), kept: l.kept, ready: ready})
+	close(ready)
+	return l
+}
+
+// isKept says whether the link's client asked the agent to keep running.
+func (l *link) isKept() bool {
+	select {
+	case <-l.kept:
+		return true
+	default:
+		return false
+	}
+}
+
+// end stops reading the link and closes its output, so its client sees the
+// end: a socket client's bridge then exits.
+func (l *link) end() {
+	l.drop.Do(func() {
+		close(l.dropped)
+		if l.out != nil {
+			_ = l.out.Close()
+		}
+	})
+}
+
+// droppedReader reads a link's input until the link is dropped.
+type droppedReader struct {
+	r       io.Reader
+	dropped <-chan struct{}
+}
+
+func (d droppedReader) Read(b []byte) (int, error) {
+	select {
+	case <-d.dropped:
+		return 0, io.EOF
+	default:
+	}
+	n, err := d.r.Read(b)
+	select {
+	case <-d.dropped:
+		return 0, io.EOF
+	default:
+	}
+	return n, err
+}
+
+// current is the client's link, or nil while a kept agent has no client.
+func (s *server) current() *link {
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
-	if s.gone {
-		return nil
+	return s.cur
+}
+
+// client is the connection to report to, or nil while a kept agent has no
+// client: updates are then dropped (the session's files keep the
+// conversation) and permission questions are refused.
+func (s *server) client() *acp.AgentSideConnection {
+	if l := s.current(); l != nil {
+		return l.conn
 	}
-	return s.conn
+	return nil
 }
 
 // update sends a session update to the client, if there is one.
@@ -60,42 +153,180 @@ func (s *server) notify(method string, params any) {
 	}
 }
 
-// leftKept says whether c has ended after its client asked the agent to keep
-// running.
-func (s *server) leftKept(c *acp.AgentSideConnection) bool {
+// leftKept says whether l has ended and is no longer the one to ask: its
+// client asked the agent to keep running, or another client took over.
+func (s *server) leftKept(l *link) bool {
 	select {
-	case <-c.Done():
+	case <-l.conn.Done():
 	default:
 		return false
 	}
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
-	return s.detached
+	return l.isKept() || s.cur != l
 }
 
-// detach marks the agent as kept: the end of the connection no longer stops
-// it.
+// detach marks the current client as leaving the agent running: the end of
+// its connection no longer stops the agent. The first detach starts the
+// socket a later client attaches on.
 func (s *server) detach() (any, error) {
 	s.cmu.Lock()
-	first := !s.detached
-	s.detached = true
+	l := s.cur
+	first := s.listener == nil
 	s.cmu.Unlock()
+	if l != nil {
+		l.keep.Do(func() { close(l.kept) })
+	}
 	if first {
-		close(s.kept)
 		OnDetach()
+		if err := s.listen(); err != nil {
+			slog.Warn("no socket to attach on", "err", err)
+		}
 		slog.Info("the agent keeps running when its client leaves")
 	}
-	return map[string]int{"pid": os.Getpid()}, nil
+	s.cmu.Lock()
+	sock := s.socket
+	s.cmu.Unlock()
+	return map[string]any{"pid": os.Getpid(), "socket": sock}, nil
 }
 
-// clientLeft is called when the connection ends. It reports whether the
-// agent was asked to keep running; if not, the running prompts are told to
-// stop (see promptContext).
-func (s *server) clientLeft() (kept bool) {
+// listen opens the agent's socket, <home>/agents/<pid>.sock, and names it in
+// every session the agent holds.
+func (s *server) listen() error {
+	dir := agent.AgentsDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%d.sock", os.Getpid()))
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	s.cmu.Lock()
+	s.listener, s.socket = ln, path
+	s.cmu.Unlock()
+	s.mu.Lock()
+	ids := make([]acp.SessionId, 0, len(s.sessions))
+	for id := range s.sessions {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		s.held(id)
+	}
+	go s.accept(ln)
+	return nil
+}
+
+// held names the agent's socket in the session's directory, once the agent
+// listens.
+func (s *server) held(id acp.SessionId) {
+	s.cmu.Lock()
+	sock := s.socket
+	s.cmu.Unlock()
+	if sock == "" {
+		return
+	}
+	dir, err := sessionDir(id)
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	if err := agent.WriteHolder(dir, agent.Holder{PID: os.Getpid(), Socket: sock}); err != nil {
+		slog.Warn("could not record the agent in its session", "session", id, "err", err)
+	}
+}
+
+// unlisten closes the socket and removes it from the sessions; at exit.
+func (s *server) unlisten(ids []acp.SessionId) {
+	s.cmu.Lock()
+	ln, sock := s.listener, s.socket
+	s.cmu.Unlock()
+	if ln == nil {
+		return
+	}
+	_ = ln.Close()
+	_ = os.Remove(sock)
+	for _, id := range ids {
+		if dir, err := sessionDir(id); err == nil {
+			agent.RemoveHolder(dir, os.Getpid())
+		}
+	}
+}
+
+// accept takes each client that connects to the socket as the agent's
+// client.
+func (s *server) accept(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				slog.Warn("the agent's socket failed", "err", err)
+			}
+			return
+		}
+		s.takeOver(s.newLink(s.ctx, c, c))
+	}
+}
+
+// takeOver makes l the client. The client before it, if any, is told and
+// its connection closed.
+func (s *server) takeOver(l *link) {
+	s.cmu.Lock()
+	old := s.cur
+	s.cur = l
+	s.cmu.Unlock()
+	slog.Info("a client attached")
+	if old != nil {
+		_ = old.conn.NotifyExtension(s.ctx, DetachedMethod, map[string]string{"reason": "attached elsewhere"})
+		old.end()
+	}
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+// hold serves the clients until the agent should exit: the client leaves
+// without asking to keep it running, or a kept agent with no client has
+// nothing left to do (keepRunning), or ctx ends.
+func (s *server) hold(ctx context.Context) {
+	for {
+		l := s.current()
+		if l == nil {
+			if !s.keepRunning(ctx) {
+				return
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.changed:
+		case <-l.conn.Done():
+			l.end()
+			if !s.clientLeft(l) {
+				return
+			}
+		}
+	}
+}
+
+// clientLeft is called when l's connection ends. It reports whether the
+// agent goes on: l had been replaced, or its client asked the agent to keep
+// running. If not, the running prompts are told to stop (see
+// promptContext).
+func (s *server) clientLeft(l *link) (goOn bool) {
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
-	if s.detached {
-		s.gone = true
+	if s.cur != l {
+		return true
+	}
+	if l.isKept() {
+		s.cur = nil
 		return true
 	}
 	close(s.lost)
@@ -118,9 +349,10 @@ func (s *server) running() bool {
 	return false
 }
 
-// keepRunning holds a kept agent after its client has left, until nothing
-// has run for detachIdle, detachMax has passed, or ctx ends.
-func (s *server) keepRunning(ctx context.Context) {
+// keepRunning holds a kept agent while it has no client. It returns true
+// when a client attaches, and false once nothing has run for detachIdle,
+// detachMax has passed, or ctx ends.
+func (s *server) keepRunning(ctx context.Context) bool {
 	left := time.Now()
 	idle := left
 	t := time.NewTicker(detachPoll)
@@ -128,8 +360,13 @@ func (s *server) keepRunning(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
+		case <-s.changed:
+			return true
 		case <-t.C:
+		}
+		if s.current() != nil {
+			return true
 		}
 		now := time.Now()
 		if s.running() {
@@ -138,10 +375,10 @@ func (s *server) keepRunning(ctx context.Context) {
 		switch {
 		case now.Sub(idle) >= detachIdle:
 			slog.Info("the kept agent has nothing left to do; exiting")
-			return
+			return false
 		case now.Sub(left) >= detachMax:
 			slog.Info("the kept agent has had no client for its whole lifetime; exiting", "after", detachMax)
-			return
+			return false
 		}
 	}
 }

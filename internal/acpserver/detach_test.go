@@ -168,7 +168,7 @@ func TestPermissionOpenWhenTheClientLeavesIsUnattended(t *testing.T) {
 
 // A kept agent with no client refuses permission questions, saying why.
 func TestPermissionWithNoOneAttachedIsRefused(t *testing.T) {
-	s := &server{gone: true}
+	s := &server{}
 	if got := s.askPermission(context.Background(), "s", agent.ConfirmRequest{Command: "rm -rf x"}); got != agent.ConfirmUnattended {
 		t.Errorf("answer = %q, want %q", got, agent.ConfirmUnattended)
 	}

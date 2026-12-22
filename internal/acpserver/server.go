@@ -4,13 +4,13 @@
 package acpserver
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,18 +27,22 @@ import (
 )
 
 type server struct {
-	cfg  *config.Config
-	conn *acp.AgentSideConnection
-	// cmu guards detached and gone. detached is set when the client asked
-	// the agent to keep running (DetachMethod); gone once that client's
-	// connection has ended. lost is closed when the connection ends and the
-	// agent was not kept: the running prompts stop.
+	cfg *config.Config
+	// cmu guards cur, listener and socket. cur is the client's connection,
+	// nil while a kept agent has no client (see detach.go). listener is the
+	// socket a client attaches on, open from the first detach on. lost is
+	// closed when the client leaves without asking the agent to keep
+	// running: the running prompts stop. changed is signalled when a client
+	// attaches.
 	cmu      sync.Mutex
-	detached bool
-	gone     bool
+	cur      *link
+	listener net.Listener
+	socket   string
 	lost     chan struct{}
-	// kept is closed when detached is set.
-	kept chan struct{}
+	changed  chan struct{}
+	// adopted holds the busy sessions a client loaded mid-turn: it hears
+	// of the turn as a woken turn, and of its end (see LoadSession).
+	adopted map[acp.SessionId]bool
 
 	mu       sync.Mutex
 	sessions map[acp.SessionId]*agent.Session
@@ -73,24 +77,20 @@ type server struct {
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), kept: make(chan struct{})}
-	// On end of input the replies to requests already read are still written.
-	p := newPending()
-	ready := make(chan struct{})
-	s.conn = acp.NewAgentSideConnection(s, answerWriter{out, p}, &drainReader{r: bufio.NewReader(in), p: p, done: ctx.Done(), kept: s.kept, ready: ready})
-	close(ready)
-	select {
-	case <-s.conn.Done():
-		if s.clientLeft() {
-			// Kept running: carry on until the work is done.
-			s.keepRunning(ctx)
-		}
-	case <-ctx.Done():
-	}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}}
+	s.cmu.Lock()
+	s.cur = s.newLink(ctx, in, out)
+	s.cmu.Unlock()
+	s.hold(ctx)
 	s.mu.Lock()
 	open := s.sessions
 	s.sessions = map[acp.SessionId]*agent.Session{}
 	s.mu.Unlock()
+	ids := make([]acp.SessionId, 0, len(open))
+	for id := range open {
+		ids = append(ids, id)
+	}
+	s.unlisten(ids)
 	// A prompt still running was cancelled with the connection; let it
 	// finish writing before the sessions close.
 	s.cancelAll()
@@ -226,6 +226,7 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	s.mu.Lock()
 	s.sessions[id] = sess
 	s.mu.Unlock()
+	s.held(id)
 	s.attach(sess)
 	go s.wakeOnJobs(id, sess)
 	resp := map[string]any{"sessionDir": sess.Dir}
@@ -357,11 +358,15 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if h, ok := agent.ReadHolder(dir); ok && h.PID != os.Getpid() {
+		return nil, invalid("session %s is held by an agent still running (pid %d); attach to it: studio-agent attach %s", id, h.PID, id)
+	}
 	sess, err := agent.Load(s.cfg, dir)
 	if err != nil {
 		return nil, invalid("no session %s: %v", id, err)
 	}
 	s.sessions[id] = sess
+	s.held(id)
 	go s.wakeOnJobs(id, sess)
 	if s.subSessions {
 		sess.SetSubHost(subHost{s})
@@ -376,19 +381,27 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
-	// The conversation must not change while it is read.
+	// The conversation must not change while it is read: an idle session
+	// is marked busy meanwhile. A session at work on a turn (a client that
+	// left, or another client, started it) is replayed as it stands, and
+	// the client hears of the turn as a woken one: a prompt it sends steers
+	// it, and the turn's end is sent as woken_turn {running: false}.
 	s.mu.Lock()
-	if s.busy[p.SessionId] {
-		s.mu.Unlock()
-		return acp.LoadSessionResponse{}, invalid("session %s is working on a prompt; load it between prompts", p.SessionId)
+	working := s.busy[p.SessionId]
+	if working {
+		s.adopted[p.SessionId] = true
+		s.waking[p.SessionId] = true
+	} else {
+		s.busy[p.SessionId] = true
 	}
-	s.busy[p.SessionId] = true
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.busy, p.SessionId)
-		s.mu.Unlock()
-	}()
+	if !working {
+		defer func() {
+			s.mu.Lock()
+			delete(s.busy, p.SessionId)
+			s.mu.Unlock()
+		}()
+	}
 	if len(p.McpServers) > 0 {
 		sess.SetMCPServers(mcpServers(p.McpServers))
 	}
@@ -400,7 +413,12 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	s.sendCommands(ctx, p.SessionId, sess)
 	s.mu.Lock()
 	s.prompted[p.SessionId] = true
+	// The turn may have ended during the replay.
+	still := s.busy[p.SessionId] && s.adopted[p.SessionId]
 	s.mu.Unlock()
+	if still {
+		s.notifyWoken(p.SessionId, true)
+	}
 	return acp.LoadSessionResponse{ConfigOptions: s.configOptions(sess)}, nil
 }
 
@@ -505,6 +523,7 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	s.mu.Lock()
 	s.sessions[id] = fork
 	s.mu.Unlock()
+	s.held(id)
 	s.attach(fork)
 	go s.wakeOnJobs(id, fork)
 	resp := map[string]any{"sessionDir": fork.Dir}
@@ -551,6 +570,9 @@ func (s *server) ListSessions(_ context.Context, p acp.ListSessionsRequest) (acp
 		if !sum.Updated.IsZero() {
 			u := sum.Updated.UTC().Format(time.RFC3339)
 			info.UpdatedAt = &u
+		}
+		if h, ok := agent.ReadHolder(filepath.Join(root, e.Name())); ok {
+			info.Meta = meta(map[string]any{"agent": map[string]int{"pid": h.PID}})
 		}
 		items = append(items, item{info, sum.Updated})
 	}
@@ -1154,7 +1176,13 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		s.mu.Lock()
 		delete(s.busy, p.SessionId)
 		delete(s.waking, p.SessionId)
+		adopted := s.adopted[p.SessionId]
+		delete(s.adopted, p.SessionId)
 		s.mu.Unlock()
+		if adopted && !woke {
+			// A client that loaded the session mid-turn hears of its end.
+			s.notifyWoken(p.SessionId, false)
+		}
 	}()
 	defer endPrompt()
 	if steerID != "" {
@@ -1401,11 +1429,11 @@ const (
 // support the request, fails it, or does not answer before the prompt ends
 // counts as rejecting.
 func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.ConfirmRequest) agent.ConfirmAnswer {
-	c := s.client()
-	if c == nil {
+	l := s.current()
+	if l == nil {
 		return agent.ConfirmUnattended
 	}
-	resp, err := c.RequestPermission(ctx, acp.RequestPermissionRequest{
+	resp, err := l.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 		SessionId: id,
 		ToolCall: acp.ToolCallUpdate{
 			ToolCallId: acp.ToolCallId(r.ID),
@@ -1421,8 +1449,12 @@ func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.Co
 			{OptionId: optReject, Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
 		},
 	})
-	if err != nil && s.leftKept(c) {
-		// The client left a kept agent while the question was open.
+	if err != nil && s.leftKept(l) && ctx.Err() == nil {
+		// The client left a kept agent while the question was open, or
+		// another client took over: ask that one, if there is one.
+		if n := s.current(); n != nil && n != l {
+			return s.askPermission(ctx, id, r)
+		}
 		return agent.ConfirmUnattended
 	}
 	if err != nil || resp.Outcome.Selected == nil {

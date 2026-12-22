@@ -86,6 +86,10 @@ func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNot
 // HandleExtensionMethod hears of turns the agent starts on its own, and of
 // steers its model has read.
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "_studio-agent/detached" {
+		c.send(detachedMsg{})
+		return nil, nil
+	}
 	if method != "_studio-agent/woken_turn" && method != "_studio-agent/steered" {
 		return nil, acp.NewMethodNotFound(method)
 	}
