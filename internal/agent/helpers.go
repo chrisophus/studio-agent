@@ -146,31 +146,49 @@ const searchSystem = "You answer by searching the web. Reply with only a short l
 const maxSearchUses = 3
 
 func helperSearch(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) (HelperResult, error) {
-	tier := SearchTier(cfg)
-	if tier == "" {
-		return HelperResult{}, fmt.Errorf("search needs an Anthropic tier: none of the cheap, medium or strong tiers has \"api\": \"anthropic\"")
+	var tiers []string
+	for _, t := range searchTiers {
+		if m, ok := cfg.Tiers[t]; ok && m.CanSearch() {
+			tiers = append(tiers, t)
+		}
 	}
-	client, err := cfg.Client(tier)
-	if err != nil {
-		return HelperResult{}, err
+	if len(tiers) == 0 {
+		return HelperResult{}, fmt.Errorf("search needs an Anthropic tier: none of the cheap, medium or strong tiers has \"api\": \"anthropic\"")
 	}
 	n := req.N
 	if n <= 0 {
 		n = 5
 	}
 	query := fmt.Sprintf("Search the web for: %s\n\nList at most %d results.", strings.TrimSpace(req.Text), n)
-	reply, err := client.(llm.Searcher).Search(ctx, searchSystem, query, maxSearchUses)
-	if err != nil {
-		return HelperResult{}, err
+	// A 403 permission_error means the tool is blocked for that tier's model;
+	// the next tier is tried. Any other error ends the search.
+	var blocked []string
+	for _, tier := range tiers {
+		client, err := cfg.Client(tier)
+		if err != nil {
+			return HelperResult{}, err
+		}
+		reply, err := client.(llm.Searcher).Search(ctx, searchSystem, query, maxSearchUses)
+		if err != nil {
+			if llm.ToolBlocked(err) {
+				blocked = append(blocked, fmt.Sprintf("the %s tier (%s): %v", tier, client.Model().Model, err))
+				continue
+			}
+			return HelperResult{}, err
+		}
+		m := client.Model()
+		cost := reply.Usage.Cost(m.PriceOf()) + float64(reply.Searches)*llm.SearchFee
+		charge(dir, "search", m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{"tier": tier, "searches": reply.Searches}))
+		res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
+		if len(blocked) > 0 {
+			res.Stderr = fmt.Sprintf("search: answered by the %s tier; %d earlier tier(s) blocked the search tool\n", tier, len(blocked))
+		}
+		if reply.Stop != llm.StopEnd {
+			return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
+		}
+		return res, nil
 	}
-	m := client.Model()
-	cost := reply.Usage.Cost(m.PriceOf()) + float64(reply.Searches)*llm.SearchFee
-	charge(dir, "search", m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{"tier": tier, "searches": reply.Searches}))
-	res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
-	if reply.Stop != llm.StopEnd {
-		return res, fmt.Errorf("the reply stopped early: %s %s", reply.Stop, reply.Detail)
-	}
-	return res, nil
+	return HelperResult{}, fmt.Errorf("every tier that can search blocked the search tool:\n%s", strings.Join(blocked, "\n"))
 }
 
 // CheckSubTier fails when a sub-agent is to run on the strong tier without a

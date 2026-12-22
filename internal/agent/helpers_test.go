@@ -94,6 +94,51 @@ func TestSearchFallsBackToTheNextAnthropicTier(t *testing.T) {
 	}
 }
 
+const blockedBody = `{"type":"error","error":{"type":"permission_error","message":"Tool type is blocked for model 'claude-haiku-5-5'","litellm_error_type":"auth_error"}}`
+
+func TestSearchFallsBackWhenTheToolIsBlocked(t *testing.T) {
+	llm.Retries = 0
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t, fakellm.Step{Status: 403, Body: blockedBody}, fakellm.Step{Text: "from medium"})
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"}
+	dir := t.TempDir()
+	res := RunHelper(context.Background(), searchConfig(m, m, m), dir, HelperRequest{Kind: "search", Text: "q"})
+	if res.Error != "" || !strings.Contains(res.Stdout, "from medium") || !strings.Contains(res.Stderr, "medium tier") {
+		t.Fatalf("result = %+v", res)
+	}
+	ledger, _ := os.ReadFile(filepath.Join(dir, "ledger.jsonl"))
+	if !strings.Contains(string(ledger), `"tier":"medium"`) {
+		t.Errorf("ledger: %s", ledger)
+	}
+}
+
+func TestSearchReportsEveryBlockedTier(t *testing.T) {
+	llm.Retries = 0
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t, fakellm.Step{Status: 403, Body: blockedBody}, fakellm.Step{Status: 403, Body: blockedBody}, fakellm.Step{Status: 403, Body: blockedBody})
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"}
+	res := RunHelper(context.Background(), searchConfig(m, m, m), t.TempDir(), HelperRequest{Kind: "search", Text: "q"})
+	for _, tier := range []string{"cheap", "medium", "strong"} {
+		if !strings.Contains(res.Error, "the "+tier+" tier") {
+			t.Errorf("error lacks %s: %q", tier, res.Error)
+		}
+	}
+	if f.Requests() != 3 {
+		t.Errorf("requests = %d", f.Requests())
+	}
+}
+
+func TestSearchDoesNotFallBackOnOtherErrors(t *testing.T) {
+	llm.Retries = 0
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t, fakellm.Step{Status: 500, Body: `{"type":"error","error":{"type":"api_error","message":"boom"}}`}, fakellm.Step{Text: "x"})
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-sonnet-5-5"}
+	res := RunHelper(context.Background(), searchConfig(m, m, m), t.TempDir(), HelperRequest{Kind: "search", Text: "q"})
+	if !strings.Contains(res.Error, "500") || f.Requests() != 1 {
+		t.Errorf("error = %q after %d requests", res.Error, f.Requests())
+	}
+}
+
 func TestSearchNeedsAnAnthropicTier(t *testing.T) {
 	o := llm.Model{API: "openai", Model: "x"}
 	cfg := searchConfig(o, o, o)
