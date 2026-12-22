@@ -1045,7 +1045,8 @@ session that a live one holds, and names the `attach` command.
 
 One client talks to the agent at a time. A second one that attaches takes
 over. The first gets `_studio-agent/detached` (`{"reason": "attached
-elsewhere"}`), and nothing more is sent to it. An open permission question
+elsewhere"}`), and nothing more is sent to it; a client that does not read it
+within a second is cut off all the same. An open permission question
 moves to the new client. Keeping applies to one connection: a client that
 attached and then leaves without `detach` ends the agent, as quitting does.
 
