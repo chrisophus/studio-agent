@@ -144,6 +144,7 @@ type model struct {
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
 	unprompted bool
+	wokenBusy  bool // busy was set by a woken turn, which ends without a turnDoneMsg
 	turnFailed bool
 	reporter   *statusReporter
 	cancelling bool
@@ -555,12 +556,27 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if !m.busy {
 					// Shown as a turn of its own: working in the status line,
 					// and what is typed meanwhile is a steer, queued until read.
-					m.busy = true
+					m.busy, m.wokenBusy = true, true
 					return m, m.startWork()
 				}
 			} else {
-				m.busy, m.cancelling = false, false
+				if !m.wokenBusy {
+					return m, nil
+				}
+				// No turnDoneMsg follows a woken turn: end it as one.
+				m.wokenBusy = false
+				m.busy, m.cancelling, m.perm = false, false, nil
+				if m.viewing != nil {
+					m.mainReady = true
+				}
 				m.layout()
+				if m.quitting {
+					return m, tea.Quit
+				}
+				if q := m.queuedFork; q != nil {
+					m.queuedFork = nil
+					return m, m.fork(q.prompt, q.asSub)
+				}
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running
