@@ -99,6 +99,7 @@ type subRow struct {
 	Turns     int     `json:"turns"`
 	CostUSD   float64 `json:"costUSD"`
 	StartedAt string  `json:"startedAt"`
+	Fork      bool    `json:"fork"`
 }
 
 func listSubs(t *testing.T, conn *acp.ClientSideConnection, parent acp.SessionId) []subRow {
@@ -399,7 +400,7 @@ func TestForkAsSubIsListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := listSubs(t, conn, parent.SessionId)
-	if len(got) != 1 || got[0].SessionId != string(fork.SessionId) || got[0].Task != "fork: look elsewhere" || got[0].State != "done" {
+	if len(got) != 1 || got[0].SessionId != string(fork.SessionId) || got[0].Task != "fork: look elsewhere" || got[0].State != "done" || !got[0].Fork {
 		t.Errorf("subs: %+v", got)
 	}
 }
