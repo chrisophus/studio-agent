@@ -117,14 +117,27 @@ one PR each.
 
 ### Step 3: TUI and CLI
 
-- The quit box adds `k) keep it running` (sends `detach`, waits for the
-  reply, exits, and prints the resume line). `y` and `n` are unchanged.
-- `studio-agent stop <session>`: dial the socket and call
-  `_studio-agent/shutdown`, which cancels the turns, stops the jobs and
-  closes the sessions.
-- README "Quitting", design.md, and a note in `studio-agent about`.
-- e2e test: quit with `k` during a turn, then `-resume`. The turn's reply
-  arrives in the new TUI.
+Built:
+
+- The quit box has `k) keep it running`. It sends `detach`, waits for the
+  reply, and quits. The TUI then lets go of the agent when the agent is its
+  own child (plain `acp`); an `attach` bridge ends with its connection. On the
+  way out it prints the session, the agent's pid, and the `-resume` and `stop`
+  lines. `y` and `n` are unchanged.
+- `studio-agent stop <session>` sends SIGTERM to the pid in `agent.json` and
+  waits up to 30 s for it to exit. This changed from the plan, which had it
+  dial the socket and call `_studio-agent/shutdown`. A connection there is an
+  attach and would take the agent from a client attached to it, and SIGTERM
+  already cancels the turns, stops the jobs and closes the sessions. No
+  shutdown method was added.
+- The TUI no longer drops the `woken_turn` notice that comes while a session
+  loads, before its id is known. Without that fix, a TUI attached mid-turn did
+  not count the turn as running.
+- README ("Keeping the agent running", the TUI's quitting paragraph, the
+  command list), design.md, and a line in `studio-agent about`.
+- e2e test (`cmd/studio-agent-tui/keep_test.go`): `/quit` during a turn, then
+  `k`. The turn finishes with no client attached, and a second program
+  attached through the socket gets the replay and then the turn's reply.
 
 ## Decisions
 

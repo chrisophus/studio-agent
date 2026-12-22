@@ -364,6 +364,8 @@ studio-agent version [-json]                  # which build runs: version, commi
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
+studio-agent attach <session>                 # acp, through the agent kept running for the session if there is one (see "Keeping the agent running")
+studio-agent stop <session>                   # end the agent kept running for the session
 ```
 
 `acp` speaks [ACP](https://agentclientprotocol.com) version 1: `initialize`,
@@ -1017,6 +1019,40 @@ wake an idle agent. Without a decision
 model only exits are notices. Each judgment is a `job_watch` line in the
 ledger.
 
+### Keeping the agent running
+
+A client of `studio-agent acp` that is about to leave can ask the agent to go
+on without it: `_studio-agent/detach` (params `{}`) answers
+`{"pid": n, "socket": path}`. When the connection then ends, the turns,
+sub-agents, forks and background jobs go on. The agent's log goes to
+`<home>/agents/<pid>.log`. A permission question that comes while no client is
+attached is refused, and the model is told no one was there to ask. The agent
+exits once nothing has run for 10 minutes, or 24 hours after its client left.
+
+From the detach on, the agent listens on that Unix socket
+(`<home>/agents/<pid>.sock`, for the user alone). It writes `agent.json`
+(`{"pid", "socket"}`) into the directory of each session it holds, and removes
+both when it exits. `studio-agent attach <session>` is `acp` through that
+socket when an agent holds the session, and a fresh `acp` when none does
+(`-resume` in the terminal client starts it). Through it, `session/load` of a
+session mid-turn replays the conversation as last saved. The running turn is
+reported as a woken one (`_studio-agent/woken_turn` with `running: true`,
+then `false` at its end), and a prompt steers it. `session/list` marks a
+held session with `_meta.agent: {"pid": n}`. Another agent refuses to load a
+session that a live one holds, and names the `attach` command.
+
+One client talks to the agent at a time. A second one that attaches takes
+over. The first gets `_studio-agent/detached` (`{"reason": "attached
+elsewhere"}`), and nothing more is sent to it. An open permission question
+moves to the new client. Keeping applies to one connection: a client that
+attached and then leaves without `detach` ends the agent, as quitting does.
+
+`studio-agent stop <session>` ends the agent holding the session. It sends
+SIGTERM, on which the agent cancels its turns, stops its jobs and closes its
+sessions, then waits up to 30 seconds for it to exit. It does not connect to
+the socket, since a connection there is an attach and would displace a client
+attached to the agent.
+
 ### What the agent knows about itself
 
 `studio-agent about` prints what this agent is and has, from the running
@@ -1448,7 +1484,13 @@ stops whatever still runs: main's turn, sub-agents at work, forks not joined
 (with the `-resume` that continues each), and the session's jobs (the TUI asks
 the agent which are running: `_studio-agent/jobs`, answered with
 `{"jobs": ["job 1: make test", ...]}`). If any of these are there, a box lists
-them first: `y` quits and stops it all, `n` or `esc` stays.
+them first: `y` quits and stops it all, `k` keeps it running, `n` or `esc`
+stays. With `k` the agent goes on without the TUI (`_studio-agent/detach`; see
+"Keeping the agent running"), and the TUI prints the session's id and the
+agent's pid on its way out. `-resume <session>` attaches to that agent again:
+the conversation so far, then the rest of the turn as it runs.
+`studio-agent stop <session>` ends it. `-list` marks such sessions
+`(running, pid N)`.
 
 `install.sh` installs it. Each release also has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or

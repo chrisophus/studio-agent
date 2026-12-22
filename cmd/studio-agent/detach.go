@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -65,14 +66,11 @@ func cmdAttach(ctx context.Context, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return errors.New("usage: studio-agent attach <session> [acp flags]")
 	}
-	id, rest := args[0], args[1:]
-	// -resume accepts a session directory path as well as an id.
-	if strings.ContainsRune(id, filepath.Separator) {
-		id = filepath.Base(filepath.Clean(id))
+	id, err := sessionID(args[0])
+	if err != nil {
+		return err
 	}
-	if id != filepath.Base(id) || strings.HasPrefix(id, ".") {
-		return fmt.Errorf("bad session id %q", id)
-	}
+	rest := args[1:]
 	h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id))
 	if !ok {
 		return cmdACP(ctx, rest)
@@ -111,4 +109,49 @@ func bridge(ctx context.Context, c net.Conn, in io.Reader, out io.Writer) error 
 		<-done
 		return nil
 	}
+}
+
+// sessionID is the session an argument names: its id, or (as -resume takes
+// it) the path of its directory.
+func sessionID(arg string) (string, error) {
+	id := arg
+	if strings.ContainsRune(id, filepath.Separator) {
+		id = filepath.Base(filepath.Clean(id))
+	}
+	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+		return "", fmt.Errorf("bad session id %q", arg)
+	}
+	return id, nil
+}
+
+// stopWait is how long stop waits for the agent to end.
+var stopWait = 30 * time.Second
+
+// cmdStop ends the agent still running a session (one a client left
+// running): SIGTERM, on which it cancels its turns, stops its jobs and
+// closes its sessions, as when its last client quits. It does not connect
+// to the agent's socket, since a connection there is an attach and would
+// take the agent from a client attached to it.
+func cmdStop(args []string) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: studio-agent stop <session>")
+	}
+	id, err := sessionID(args[0])
+	if err != nil {
+		return err
+	}
+	h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id))
+	if !ok {
+		return fmt.Errorf("no agent is running session %s", id)
+	}
+	if err := syscall.Kill(h.PID, syscall.SIGTERM); err != nil {
+		return fmt.Errorf("stop the agent (pid %d): %w", h.PID, err)
+	}
+	for deadline := time.Now().Add(stopWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if syscall.Kill(h.PID, 0) == syscall.ESRCH {
+			fmt.Printf("stopped the agent running session %s (pid %d)\n", id, h.PID)
+			return nil
+		}
+	}
+	return fmt.Errorf("the agent (pid %d) is still running %s after it was asked to stop; kill %d ends it at once", h.PID, stopWait, h.PID)
 }
