@@ -224,3 +224,20 @@ func (s *Session) Deliver(text string) error {
 	s.messages = append(s.messages, s.client.UserMessage(text, nil))
 	return s.save()
 }
+
+// SavedHistory is History for a session that may be working on a prompt:
+// the conversation as it was last saved (see ForkSaved for when that is),
+// read without touching the live session, whose turn may be adding to it.
+func (s *Session) SavedHistory() []llm.Part {
+	s.savedMu.Lock()
+	st := s.saved
+	s.savedMu.Unlock()
+	if st.meta == nil {
+		return nil
+	}
+	src, err := open(s.cfg, s.Dir, st.meta, func() ([]byte, error) { return st.transcript, nil })
+	if err != nil {
+		return nil
+	}
+	return src.History()
+}
