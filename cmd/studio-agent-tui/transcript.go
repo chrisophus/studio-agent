@@ -106,7 +106,13 @@ func (t *transcript) apply(u acp.SessionUpdate) {
 		t.stream(kindThought, blockText(u.AgentThoughtChunk.Content))
 	case u.ToolCall != nil:
 		c := u.ToolCall
-		t.add(entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, status: c.Status, text: toolText(c.Content)})
+		e := entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, status: c.Status, text: toolText(c.Content)}
+		// A client that loads a session mid-turn may be told of a call twice.
+		if old := t.tool(e.id); old != nil && old.status == acp.ToolCallStatusInProgress {
+			*old = e
+			return
+		}
+		t.add(e)
 	case u.ToolCallUpdate != nil:
 		c := u.ToolCallUpdate
 		e := t.tool(string(c.ToolCallId))

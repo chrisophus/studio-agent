@@ -1035,7 +1035,9 @@ From the detach on, the agent listens on that Unix socket
 both when it exits. `studio-agent attach <session>` is `acp` through that
 socket when an agent holds the session, and a fresh `acp` when none does
 (`-resume` in the terminal client starts it). Through it, `session/load` of a
-session mid-turn replays the conversation as last saved. The running turn is
+session mid-turn replays the conversation as last saved, then sends a
+`tool_call` for each command of the turn still running, with its output so
+far, so that their later updates have a call to apply to. The running turn is
 reported as a woken one (`_studio-agent/woken_turn` with `running: true`,
 then `false` at its end), and a prompt steers it. `session/list` marks a
 held session with `_meta.agent: {"pid": n}`. Another agent refuses to load a
