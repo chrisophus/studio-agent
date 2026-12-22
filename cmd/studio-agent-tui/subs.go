@@ -97,6 +97,7 @@ type subJSON struct {
 	State     string  `json:"state"`
 	Turns     int     `json:"turns"`
 	CostUSD   float64 `json:"costUSD"`
+	Fork      bool    `json:"fork"`
 }
 
 // cur is the transcript on screen.
@@ -181,6 +182,8 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 		if j.Task != "" {
 			s.task = j.Task
 		}
+		// A fork made before this program started is known only from here.
+		s.fork = s.fork || j.Fork
 		if !s.announced {
 			s.announced = true
 			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
