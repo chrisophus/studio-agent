@@ -387,13 +387,22 @@ func (m *model) connect() tea.Cmd {
 }
 
 // promptCmd sends a prompt, or a steer when steer is set; steerID names a
-// steer the user may take back.
-func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID string) tea.Cmd {
+// steer the user may take back. images are files dropped into the message,
+// read and sent with it.
+func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID string, images ...string) tea.Cmd {
 	// Decided now: by the time the turn ends another session may be on screen
 	// (/fork), and the turn still ended in this one.
 	isSub := sid != m.sid
 	return func() tea.Msg {
 		req := acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
+		for _, p := range images {
+			mime, data, err := loadImage(p)
+			if err != nil {
+				req.Prompt = append(req.Prompt, acp.TextBlock("[the client could not attach "+p+": "+err.Error()+"]"))
+				continue
+			}
+			req.Prompt = append(req.Prompt, acp.ImageBlock(data, mime))
+		}
 		if steer {
 			req.Meta = acp.Meta{"steer": json.RawMessage("true")}
 			if steerID != "" {
@@ -1243,7 +1252,10 @@ func (m *model) send(text string) tea.Cmd {
 		m.vp.GotoBottom()
 		m.refresh()
 		m.layout()
-		return tea.Batch(tick, m.promptCmd(sb.id, text, steer, steerID))
+		imgs := droppedImages(text)
+		attached(&sb.tr, imgs)
+		m.refresh()
+		return tea.Batch(tick, m.promptCmd(sb.id, text, steer, steerID, imgs...))
 	}
 	m.turnFailed = false
 	steer := m.busy
@@ -1264,7 +1276,17 @@ func (m *model) send(text string) tea.Cmd {
 	m.vp.GotoBottom()
 	m.refresh()
 	m.layout()
-	return tea.Batch(tick, m.promptCmd(m.sid, text, steer, steerID))
+	imgs := droppedImages(text)
+	attached(&m.tr, imgs)
+	m.refresh()
+	return tea.Batch(tick, m.promptCmd(m.sid, text, steer, steerID, imgs...))
+}
+
+// attached notes in tr each image sent with a message.
+func attached(tr *transcript, images []string) {
+	for _, p := range images {
+		tr.add(entry{kind: kindNote, text: "image attached: " + filepath.Base(p)})
+	}
 }
 
 // permKey answers the agent's question: the number of an option, or the
