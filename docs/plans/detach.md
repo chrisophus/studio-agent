@@ -39,8 +39,10 @@ one PR each.
 
 ### Step 1: an agent that outlives its client (server only)
 
-- The TUI starts the agent with `Setsid`, so closing the terminal (SIGHUP to
-  its process group) does not kill it. The agent never reads the terminal.
+- The TUI starts the agent as before, in its own process group. Once the agent
+  is detached it catches SIGHUP, so closing the terminal does not kill it. An
+  agent that was not detached ends with its terminal, as it always did: a
+  session of its own would leave it waiting for answers no one can give.
 - Add `_studio-agent/detach`. On that request the server sets `detached`,
   moves its stderr to `<home>/agents/<pid>.log`, and starts listening (step 2).
   When stdin then ends, `Serve` does not close the sessions or cancel the
@@ -115,8 +117,8 @@ one PR each.
 - `studio-agent acp` sets `acpserver.OnDetach`: SIGPIPE and SIGHUP are
   caught (a write to the broken stdout returns EPIPE; the commands it starts
   keep the default), and stderr moves to `<home>/agents/<pid>.log`.
-- The TUI starts the agent with `Setsid`. Nothing in the TUI sends
-  `detach` yet (step 3).
+- The agent catches SIGHUP once detached; one that was not detached ends
+  with its terminal. Nothing in the TUI sends `detach` yet (step 3).
 - Checked by hand: an `acp` agent detached, its stdout and stderr closed,
   then a prompt: the agent, reparented to pid 1, ran the turn, wrote its
   reply to the session's transcript, and logged to the file.

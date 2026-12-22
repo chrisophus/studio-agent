@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -73,10 +72,6 @@ func run() error {
 	}
 
 	cmd := exec.Command(path, append([]string{"acp"}, flag.Args()...)...)
-	// The agent has a session of its own: closing the terminal (a hang up
-	// sent to the TUI's process group) must not end an agent asked to keep
-	// running. The agent never reads the terminal.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stderr := &capped{}
 	cmd.Stderr = stderr
 	// The agent's stderr is also kept in a file, the last run's, so a failure
