@@ -144,7 +144,10 @@ type model struct {
 	ready      bool
 	connecting bool
 	connErr    string
-	busy       bool
+	// stderrAsked: the agent's stderr was asked for and not found empty,
+	// so it is shown once whichever of the start error and the death is first.
+	stderrAsked bool
+	busy        bool
 	// unprompted is work the agent began on its own (a background job woke
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
@@ -449,9 +452,10 @@ func (m *model) note(text string) {
 // and delivers it as an agentStderrMsg; nil if there is no source.
 func (m *model) agentDetail() tea.Cmd {
 	f := m.opts.agentErr
-	if f == nil {
+	if f == nil || m.stderrAsked {
 		return nil
 	}
+	m.stderrAsked = true
 	return func() tea.Msg { return agentStderrMsg{text: f()} }
 }
 
@@ -704,13 +708,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
 		m.tr.settle()
 		m.layout()
-		if m.connErr == "" { // else the error shown for the start has it
-			return m, m.agentDetail()
-		}
-		return m, nil
+		return m, m.agentDetail()
 
 	case agentStderrMsg:
-		if msg.text != "" {
+		if msg.text == "" {
+			m.stderrAsked = false // nothing yet: a later death may find it
+		} else {
 			m.tr.add(entry{kind: kindError, text: msg.text})
 			m.refresh()
 		}

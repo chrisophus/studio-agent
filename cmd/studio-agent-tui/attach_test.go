@@ -88,23 +88,51 @@ func errorLines(m *model) []string {
 }
 
 // An agent that dies at startup: its stderr is shown with the errors, not
-// only the library's "Internal error".
+// only the library's "Internal error", once, whichever message comes first.
 func TestAgentDeathShowsItsStderr(t *testing.T) {
 	const why = "studio-agent: tier medium: ANTHROPIC_BASE_URL is not set"
-	m := newModel(nil, options{agentErr: func() string { return why }})
+	start := connectedMsg{err: errors.New("Internal error")}
+	for name, order := range map[string][]tea.Msg{
+		"start error first": {start, agentGoneMsg{}},
+		"death first":       {agentGoneMsg{}, start},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newModel(nil, options{agentErr: func() string { return why }})
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+			var cmds []tea.Cmd
+			for _, msg := range order {
+				_, cmd := m.Update(msg)
+				cmds = append(cmds, cmd)
+			}
+			for _, cmd := range cmds {
+				if cmd != nil {
+					m.Update(cmd())
+				}
+			}
+			if n := strings.Count(m.render(), why); n != 1 {
+				t.Errorf("stderr shown %d times: %q", n, errorLines(m))
+			}
+		})
+	}
+}
+
+// A first read that finds nothing does not use up the stderr: the death that
+// follows reads it again.
+func TestStderrReadAgainAfterEmptyFirstRead(t *testing.T) {
+	const why = "boom: no key"
+	text := ""
+	m := newModel(nil, options{agentErr: func() string { return text }})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	_, cmd := m.Update(connectedMsg{err: errors.New("Internal error")})
+	m.Update(cmd())
+	text = why
+	_, cmd = m.Update(agentGoneMsg{})
 	if cmd == nil {
-		t.Fatal("no command to read the agent's stderr")
+		t.Fatal("no second read")
 	}
 	m.Update(cmd())
-	_, cmd = m.Update(agentGoneMsg{})
-	if cmd != nil { // the start error already carries it
-		t.Error("stderr read twice")
-	}
-	errs := errorLines(m)
-	if len(errs) != 3 || !strings.Contains(errs[1], why) || !strings.Contains(m.render(), why) {
-		t.Errorf("errors shown: %q", errs)
+	if n := strings.Count(m.render(), why); n != 1 {
+		t.Errorf("stderr shown %d times: %q", n, errorLines(m))
 	}
 }
 
