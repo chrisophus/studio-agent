@@ -578,6 +578,49 @@ and sub-agents started outside a session are unchanged.
 - **Confirm gate.** A sub-agent still treats a flagged command as declined, in
   its first turn and in continued ones.
 
+### Sending to forks and sub-agents
+
+The agent can message the sessions around it from a command, so it need not
+wait for the person to relay:
+
+```
+studio-agent sessions                       # N, session id, role, busy or idle, task
+studio-agent send [-nowait] <n|id> "<msg>"  # stdin is added to the message
+```
+
+`sessions` lists the session's parent (`parent`, for a fork or a sub-agent), its
+forks made as sub-agents (`/agents`) or by `/fork`, and its sub-agents, that are
+open in the agent process. `send` takes a number from that list, an id or an
+id prefix. The id of a related session that is not open (closed, or left by an
+earlier agent) is loaded and started; one that another agent process still
+holds is reported as such. Any other session is refused, so a command in a
+sandbox cannot steer sessions it has no tie to. A session cannot send to
+itself, and a sub-agent cannot send at all (it has no helper commands); its
+parent can send to it.
+
+- **Delivery.** A receiver in a turn gets the message queued as a steer (the
+  same path as a message typed in the terminal client): its next model call
+  reads it, nothing is cancelled. An idle receiver starts a turn with it.
+- **Who sent it.** The message reads `[from session <id>] <text>`, followed by
+  a note that its final reply goes back to the sender and that
+  `studio-agent send <id> "..."` sends something sooner.
+- **The reply.** Without `-nowait`, `send` waits for the turn that read the
+  message and prints its final text (a steer's turn is the one already
+  running). It fails if that turn did not finish (cancelled, error). With
+  `-nowait` it returns once the message is delivered and says which way; the
+  reply later reaches the sender as a message, `[from session <id>, answering
+  your message]`, queued if the sender is in a turn and otherwise starting one
+  (shown to a client as a turn the agent began on its own), like a job ending.
+  That reply is not itself answered by a reply, so two sessions cannot keep each
+  other going.
+- **No deadlock.** `send` into a session that is itself blocked in a `send` to
+  the sender, directly or through others, is refused: neither turn could end.
+  Use `-nowait`.
+- **Not in the files.** The receiver's steer queue and busy state are in the
+  process that holds the session, so the message goes through it: the command
+  asks its own agent over the helper socket, which delivers in-process. A
+  session held by another agent process cannot be reached this way.
+
 ### Using the agent outside a sandbox
 
 The agent runs every command at once. That is right inside the studio's

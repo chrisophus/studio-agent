@@ -274,6 +274,8 @@ type Session struct {
 	handover bool
 	// subHost, when set, is told of the sub-agents this session starts.
 	subHost SubHost
+	// peers, when set, reaches the sessions this one can send to.
+	peers Peers
 }
 
 // Result is how a prompt ended.

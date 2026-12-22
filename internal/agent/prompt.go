@@ -116,6 +116,7 @@ func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, 
 		fmt.Fprintf(&b, "- %[1]s ask -tier <%[2]s> \"<prompt>\": one reply from another model; stdin is added.\n", self, strings.Join(tiers, "|"))
 		fmt.Fprintf(&b, "- %[1]s sub [-tier <%[2]s>] \"<task>\": a separate agent does the task. Medium model unless -tier strong -why \"<reason>\".\n", self, strings.Join(tiers, "|"))
 	}
+	fmt.Fprintf(&b, "- %[1]s sessions / send [-nowait] <n|id> \"<msg>\": message your forks and sub-agents; replies come back.\n", self)
 	if hasSearch {
 		fmt.Fprintf(&b, "- %s search [-n 5] \"<query>\": web search: title, URL, summary per result.\n", self)
 	}
