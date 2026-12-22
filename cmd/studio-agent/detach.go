@@ -66,6 +66,10 @@ func cmdAttach(ctx context.Context, args []string) error {
 		return errors.New("usage: studio-agent attach <session> [acp flags]")
 	}
 	id, rest := args[0], args[1:]
+	// -resume accepts a session directory path as well as an id.
+	if strings.ContainsRune(id, filepath.Separator) {
+		id = filepath.Base(filepath.Clean(id))
+	}
 	if id != filepath.Base(id) || strings.HasPrefix(id, ".") {
 		return fmt.Errorf("bad session id %q", id)
 	}
