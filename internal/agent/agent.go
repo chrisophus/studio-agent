@@ -183,6 +183,9 @@ type Session struct {
 	// its own.
 	savedMu sync.Mutex
 	saved   savedState
+	// writeMu serialises the writes of transcript.json and meta.json, so an
+	// idle Unsteer cannot interleave with a save on the prompt goroutine.
+	writeMu sync.Mutex
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
 	// EndsWithTurn says the driver ends this process, and so its background
@@ -776,6 +779,8 @@ func (s *Session) save() error {
 		buf.Write(m)
 	}
 	buf.WriteString("\n]\n")
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.steerMu.Lock()
 	s.Meta.Queued = nil
 	for _, m := range s.steers {
@@ -792,6 +797,37 @@ func (s *Session) save() error {
 	s.written = buf.Bytes()
 	s.savedMu.Lock()
 	s.saved = savedState{transcript: buf.Bytes(), meta: meta}
+	s.savedMu.Unlock()
+	return writeFile(filepath.Join(s.Dir, "meta.json"), meta)
+}
+
+// saveQueued rewrites only the queued steers in meta.json. It touches no
+// session state a running prompt owns, so it is safe beside a prompt's save.
+func (s *Session) saveQueued() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.savedMu.Lock()
+	raw := s.saved.meta
+	s.savedMu.Unlock()
+	if raw == nil {
+		return nil
+	}
+	var m Meta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	m.Queued = nil
+	s.steerMu.Lock()
+	for _, q := range s.steers {
+		m.Queued = append(m.Queued, QueuedSteer{q.id, q.text, q.images})
+	}
+	s.steerMu.Unlock()
+	meta, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	s.savedMu.Lock()
+	s.saved.meta = meta
 	s.savedMu.Unlock()
 	return writeFile(filepath.Join(s.Dir, "meta.json"), meta)
 }
