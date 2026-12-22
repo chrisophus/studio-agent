@@ -33,7 +33,7 @@ func TestStatusLineCountsTheStreamWhileWorking(t *testing.T) {
 	m.sid = "s1"
 	m.Update(updateMsg{u: acp.UpdateAgentMessageText(strings.Repeat("a", 800)), sid: m.sid})
 	m.Update(updateMsg{u: acp.UpdateAgentThoughtText(strings.Repeat("b", 844)), sid: m.sid})
-	if s := m.statusLine(); !strings.Contains(s, "working (13s · ↓ 411 tokens · esc stops") {
+	if s := m.activityText(); !strings.Contains(s, "Working… (13s · ↓ 411 tokens · esc stops") {
 		t.Errorf("status: %q", s)
 	}
 	// A tick of an older turn does nothing; the current one keeps going.
@@ -55,7 +55,7 @@ func TestSendingAPromptStartsTheReadout(t *testing.T) {
 	if !m.busy || m.busySince.IsZero() || m.workGen == 0 {
 		t.Fatalf("busy %v, since %v, gen %d", m.busy, m.busySince, m.workGen)
 	}
-	if s := m.statusLine(); !strings.Contains(s, "working (0s · esc stops") {
+	if s := m.activityText(); !strings.Contains(s, "Working… (0s · esc stops") {
 		t.Errorf("status: %q", s)
 	}
 	gen := m.workGen
