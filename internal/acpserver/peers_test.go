@@ -3,6 +3,7 @@ package acpserver
 import (
 	"context"
 	"encoding/json"
+	"github.com/chrisophus/studio-agent/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,5 +117,28 @@ func TestSessionsListsForksAndRefusesStrangers(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("the output lacks %q: %s", want, got)
 		}
+	}
+}
+
+func TestWaitsOnKeepsParallelSends(t *testing.T) {
+	s := newServer(context.Background(), &config.Config{})
+	end1, err := s.waitsOn("main", "f1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	end2, err := s.waitsOn("main", "f2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.waitsOn("f1", "main"); err == nil {
+		t.Error("f1 -> main while main waits on f1: want a refusal")
+	}
+	end1()
+	if _, err := s.waitsOn("f2", "main"); err == nil {
+		t.Error("f2 -> main while main still waits on f2: want a refusal")
+	}
+	end2()
+	if len(s.sendWaits) != 0 {
+		t.Errorf("sendWaits = %v; want empty", s.sendWaits)
 	}
 }

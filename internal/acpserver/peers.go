@@ -27,6 +27,10 @@ import (
 // started has begun (false). The value is a func(steered bool).
 type deliveredKey struct{}
 
+// announceKey marks a prompt that starts a turn the client did not ask for, to
+// be shown to it as a woken turn, though it runs on the session the server holds.
+type announceKey struct{}
+
 func delivered(ctx context.Context, steered bool) {
 	if f, ok := ctx.Value(deliveredKey{}).(func(bool)); ok {
 		f(steered)
@@ -188,24 +192,37 @@ func (s *server) lastReply(id acp.SessionId) reply {
 func (s *server) waitsOn(from, id acp.SessionId) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := id
-	for i := 0; i <= len(s.sendWaits); i++ {
-		next, ok := s.sendWaits[cur]
-		if !ok {
-			break
-		}
-		if next == from {
+	// Is from reachable from id through waiting edges?
+	seen := map[acp.SessionId]bool{}
+	stack := []acp.SessionId{id}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == from {
 			return nil, fmt.Errorf("session %s is waiting for your reply to its own message, so neither of you could go on: finish your turn and your reply goes back to it, or send with -nowait", id)
 		}
-		cur = next
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		for next := range s.sendWaits[cur] {
+			stack = append(stack, next)
+		}
 	}
-	s.sendWaits[from] = id
+	if s.sendWaits[from] == nil {
+		s.sendWaits[from] = map[acp.SessionId]int{}
+	}
+	s.sendWaits[from][id]++
 	return func() {
 		s.mu.Lock()
-		if s.sendWaits[from] == id {
+		defer s.mu.Unlock()
+		m := s.sendWaits[from]
+		if m[id]--; m[id] <= 0 {
+			delete(m, id)
+		}
+		if len(m) == 0 {
 			delete(s.sendWaits, from)
 		}
-		s.mu.Unlock()
 	}, nil
 }
 
@@ -225,7 +242,7 @@ func (h peerHost) Send(ctx context.Context, from *agent.Session, to, text string
 	}
 	msg := fmt.Sprintf("[from session %s] %s\n\n%s", from.Meta.ID, strings.TrimSpace(text), agent.SenderNote(from.Meta.ID, wait))
 	in := make(chan bool, 1)
-	pctx := context.WithValue(ctx, deliveredKey{}, func(steered bool) {
+	pctx := context.WithValue(context.WithValue(ctx, announceKey{}, true), deliveredKey{}, func(steered bool) {
 		select {
 		case in <- steered:
 		default:

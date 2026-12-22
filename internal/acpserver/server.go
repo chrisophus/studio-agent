@@ -74,14 +74,14 @@ type server struct {
 	// that starts on it does (see aside).
 	asides map[asideKey]*context.CancelFunc
 	// replies is how each session's last turn ended, for `send` (see peers.go);
-	// sendWaits maps a session blocked in `send` to the one it waits for.
+	// sendWaits counts, per session blocked in `send`, the sessions it waits for.
 	replies   map[acp.SessionId]reply
-	sendWaits map[acp.SessionId]acp.SessionId
+	sendWaits map[acp.SessionId]map[acp.SessionId]int
 }
 
 // newServer is a server with no client yet.
 func newServer(ctx context.Context, cfg *config.Config) *server {
-	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]acp.SessionId{}}
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -1136,6 +1136,8 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	// while that session is still open: it never reloads a closed one.
 	wakeSess, woke := ctx.Value(wakeKey{}).(*agent.Session)
 	sess := wakeSess
+	_, announce := ctx.Value(announceKey{}).(bool)
+	announce = announce || woke
 	if !woke {
 		var err error
 		if sess, err = s.get(p.SessionId); err != nil {
@@ -1209,7 +1211,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		adopted := s.adopted[p.SessionId]
 		delete(s.adopted, p.SessionId)
 		s.mu.Unlock()
-		if adopted && !woke {
+		if adopted && !announce {
 			// A client that loaded the session mid-turn hears of its end.
 			s.notifyWoken(p.SessionId, false)
 		}
