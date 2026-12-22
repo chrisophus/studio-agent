@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -402,5 +403,65 @@ func TestForkAsSubIsListed(t *testing.T) {
 	got := listSubs(t, conn, parent.SessionId)
 	if len(got) != 1 || got[0].SessionId != string(fork.SessionId) || got[0].Task != "fork: look elsewhere" || got[0].State != "done" || !got[0].Fork {
 		t.Errorf("subs: %+v", got)
+	}
+}
+
+// A fork that was neither joined nor closed is listed again, and can be
+// joined, after the agent restarts and the parent is resumed; one that was
+// joined or closed is not.
+func TestForksSurviveARestart(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "the parent answers"},
+		fakellm.Step{Text: "the fork found the cause"},
+		fakellm.Step{Text: "NOTE: the cause is in parse.go"},
+	)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	var caps acp.ClientCapabilities
+	caps.Meta = meta(map[string]any{"subSessions": true})
+	conn := connectCaps(t, cfg, &idRecorder{}, caps)
+	cwd := t.TempDir()
+	parent := newSession(t, conn, cwd, nil).SessionId
+	send(t, conn, parent, "main work")
+	ctx := context.Background()
+	asSub := func(task string) acp.SessionId {
+		r, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{},
+			Meta: acp.Meta{"asSub": json.RawMessage("true"), "sideThread": json.RawMessage("true"), "task": json.RawMessage(strconv.Quote(task))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.SessionId
+	}
+	open, closed := asSub("open one"), asSub("closed one")
+	send(t, conn, open, "why does it fail?")
+	if _, err := conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: closed}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The agent restarts: a new server over the same sessions on disk.
+	conn2 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn2.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	got := listSubs(t, conn2, parent)
+	if len(got) != 1 || got[0].SessionId != string(open) || got[0].State != "done" || !got[0].Fork || !strings.HasPrefix(got[0].Task, "fork: ") {
+		t.Fatalf("subs after the restart: %+v", got)
+	}
+	r, err := join(t, conn2, map[string]any{"sessionId": open, "parentSessionId": parent})
+	if err != nil || r.Delivered != "conversation" || !strings.Contains(r.Summary, "NOTE: the cause is in parse.go") {
+		t.Fatalf("join after the restart: %+v (%v)", r, err)
+	}
+
+	// A joined fork is not listed by yet another restart.
+	conn3 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn3.LoadSession(ctx, acp.LoadSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn3, parent); len(got) != 0 {
+		t.Errorf("a joined fork is listed again: %+v", got)
 	}
 }

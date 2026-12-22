@@ -377,6 +377,11 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	go s.wakeOnJobs(id, sess)
 	if s.subSessions {
 		sess.SetSubHost(subHost{s})
+		s.restoreForks(id, dir)
+		if info := s.subOf[id]; info != nil && info.fork {
+			// A fork listed again after a restart, loaded to be driven.
+			sess.RefuseUnasked()
+		}
 	}
 	return sess, nil
 }
@@ -666,8 +671,13 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 	s.mu.Lock()
 	sess := s.sessions[p.SessionId]
 	delete(s.sessions, p.SessionId)
+	listed := s.subOf[p.SessionId]
 	s.mu.Unlock()
 	if sess != nil {
+		if listed != nil && listed.fork {
+			// Closed on purpose: a restarted agent does not list it again.
+			_ = sess.EndSide(agent.SideClosed)
+		}
 		sess.Close()
 	}
 	s.dropSubs(ctx, p.SessionId)
@@ -1002,7 +1012,15 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	}
 	s.mu.Lock()
 	sess := s.sessions[p.SessionId]
+	listed := s.subOf[p.SessionId]
 	s.mu.Unlock()
+	if sess == nil && method == JoinMethod && listed != nil && listed.fork {
+		// A fork listed again after a restart is on disk until it is opened.
+		var err error
+		if sess, err = s.get(p.SessionId); err != nil {
+			return nil, err
+		}
+	}
 	if sess == nil {
 		return nil, invalid("no open session %s", p.SessionId)
 	}

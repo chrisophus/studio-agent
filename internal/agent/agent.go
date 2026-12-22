@@ -153,6 +153,9 @@ type Meta struct {
 	ForkedFrom string `json:"forked_from,omitempty"`
 	ForkedAt   int    `json:"forked_at,omitempty"`
 	ForkedMark string `json:"forked_mark,omitempty"`
+	// SideEnded is how a side thread ended (SideJoined, SideClosed), "" while
+	// it is open: a restarted agent lists only the open ones.
+	SideEnded string `json:"side_ended,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -467,6 +470,7 @@ func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
+	s.Meta.SideEnded = ""
 	if side {
 		s.Meta.Created = time.Now().UTC()
 		s.Meta.Usage, s.Meta.Cost, s.Meta.CostUnknown, s.Meta.ActiveMS = llm.Usage{}, 0, false, 0

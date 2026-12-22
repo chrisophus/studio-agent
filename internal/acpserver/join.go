@@ -66,6 +66,9 @@ func (s *server) joinSession(ctx context.Context, id acp.SessionId, fork *agent.
 	if err != nil {
 		return nil, fmt.Errorf("the note was written (it cost $%.4f) but could not be added to session %s: %w", cost, from, err)
 	}
+	// Joined: a restarted agent does not list the side thread again. The note
+	// is delivered, so a failure to record it is not the join's failure.
+	_ = fork.EndSide(agent.SideJoined)
 	return map[string]any{"parentSessionId": from, "summary": summary, "costUSD": cost, "delivered": delivered}, nil
 }
 

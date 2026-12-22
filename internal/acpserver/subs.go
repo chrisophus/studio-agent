@@ -2,6 +2,7 @@ package acpserver
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -230,4 +231,29 @@ func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agen
 	s.subs[parent] = append(s.subs[parent], info)
 	s.prompted[id] = true
 	return true
+}
+
+// restoreForks lists again, as sub-agents of the session id read from dir, the
+// side threads on disk forked from it that were neither joined nor closed, as
+// idle forks (state "done") the driver can join. s.mu is held. The forks stay
+// on disk until the driver opens one.
+func (s *server) restoreForks(id acp.SessionId, dir string) {
+	known := map[acp.SessionId]bool{}
+	for _, i := range s.subs[id] {
+		known[i.id] = true
+	}
+	for _, t := range agent.OpenSideThreads(string(id)) {
+		fid := acp.SessionId(t.Meta.ID)
+		if known[fid] || s.subOf[fid] != nil {
+			continue
+		}
+		task := t.Meta.Title
+		if !strings.HasPrefix(task, agent.ForkTitle) {
+			task = "fork: " + task
+		}
+		info := &subInfo{id: fid, parent: id, parentDir: dir, task: agent.CutBytes(task, 200), tier: t.Meta.Tier, started: t.Meta.Created, state: "done", fork: true}
+		s.subOf[fid] = info
+		s.subs[id] = append(s.subs[id], info)
+		s.prompted[fid] = true
+	}
 }
