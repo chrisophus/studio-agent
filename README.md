@@ -575,8 +575,12 @@ and sub-agents started outside a session are unchanged.
   starts a new turn in it, streamed to the driver. The parent is not told and
   does not get the reply; the turn's cost is charged to the parent's ledger as
   `sub`.
-- **Confirm gate.** A sub-agent still treats a flagged command as declined, in
-  its first turn and in continued ones.
+- **Confirm gate.** A sub-agent's first turn (and a fork's turns run by the
+  agent itself) cannot ask anyone, so a flagged command is not run and the
+  model is told that this session cannot ask the user, not that the user
+  declined. A turn a person prompts on the fork or sub-agent (`session/prompt`, not one a finished job woke)
+  puts a flagged command to the client with `session/request_permission` under
+  that session's id, as the main session does.
 
 ### Sending to forks and sub-agents
 

@@ -1267,6 +1267,15 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	memo, haveMemo := s.budgets[p.SessionId]
 	s.mu.Unlock()
 	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
+	if !askable && !woke {
+		// A person prompting a fork or sub-agent is attached (a turn a job woke is not prompted by anyone, so it still refuses), so a flagged
+		// command goes to them as in the main session. Only a sub-agent run
+		// in the background (subs.go) has no one to ask.
+		id := p.SessionId
+		ev.Confirm = func(ctx context.Context, r agent.ConfirmRequest) agent.ConfirmAnswer {
+			return s.askPermission(ctx, id, r)
+		}
+	}
 	ev.MaxCost = maxCost
 	if announce && haveMemo {
 		// The woken turn has what the prompt that started the job left.

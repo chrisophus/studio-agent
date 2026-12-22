@@ -159,6 +159,10 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		return "[harness] This command was not run: " + why + " and no one is attached to ask (the user left the agent running). " +
 			"Do not try the same effect another way; carry on without it, and say in your reply what you need and why."
 	}
+	if ev.Confirm == nil {
+		return "[harness] This command was not run: " + why + " and this session cannot ask the user right now (no prompt from a person is running). " +
+			"Do not try the same effect another way; carry on without it, and say in your reply what you need and why, so the user can run it or allow it in a session they are prompting."
+	}
 	return "[harness] This command was not run: " + why + " and the user declined to allow it. " +
 		"Do not try the same effect another way; carry on without it, or say in your reply what you need and why."
 }
