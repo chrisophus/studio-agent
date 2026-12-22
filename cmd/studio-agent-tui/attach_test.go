@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -103,7 +104,7 @@ func TestAgentDeathShowsItsStderr(t *testing.T) {
 // The real thing: a process that writes to stderr and exits.
 func TestStderrOfAnExitedAgent(t *testing.T) {
 	cmd := exec.Command("sh", "-c", "echo 'boom: no key' >&2; exit 1")
-	buf := &capped{}
+	buf := &tailBuf{}
 	pipe, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +120,23 @@ func TestStderrOfAnExitedAgent(t *testing.T) {
 		t.Errorf("detail = %q", got)
 	}
 	_ = cmd.Wait()
+}
+
+// More than the buffer holds: the end is shown, not the start.
+func TestStderrDetailKeepsTheEnd(t *testing.T) {
+	buf := &tailBuf{}
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(buf, "noise line %d\n", i)
+	}
+	fmt.Fprintln(buf, "fatal: the real cause")
+	a := &agentStderr{buf: buf, done: make(chan struct{}), logPath: "/log"}
+	close(a.done)
+	gone := make(chan struct{})
+	close(gone)
+	got := a.detail(gone)
+	if !strings.Contains(got, "fatal: the real cause") || !strings.Contains(got, "noise line 999") || !strings.Contains(got, "/log") || strings.Contains(got, "noise line 0\n") {
+		t.Errorf("detail = %q", got)
+	}
 }
 
 func TestStderrTailNamesTheLogWhenCut(t *testing.T) {

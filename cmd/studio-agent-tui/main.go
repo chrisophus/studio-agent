@@ -66,9 +66,50 @@ func (c *capped) String() string {
 // agentStderr is what the agent wrote to stderr, for the error lines that say
 // it failed. done closes when the agent's stderr has been read to its end.
 type agentStderr struct {
-	buf     *capped
+	buf     *tailBuf
 	done    chan struct{}
 	logPath string
+}
+
+// tailBuf keeps the end of what is written to it, up to 8192 bytes.
+type tailBuf struct {
+	mu      sync.Mutex
+	b       []byte
+	dropped bool
+}
+
+func (t *tailBuf) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if len(t.b) > 8192 {
+		t.b = append([]byte(nil), t.b[len(t.b)-8192:]...)
+		t.dropped = true
+	}
+	return len(p), nil
+}
+
+// text is the kept end, without a first line that may be cut in the middle,
+// and whether anything before it was lost.
+func (t *tailBuf) text() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := string(t.b)
+	if t.dropped {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+	}
+	return s, t.dropped
+}
+
+// wait waits for the agent's stderr to be read to its end, for at most d. It
+// is to be called before cmd.Wait, which closes the pipe.
+func (a *agentStderr) wait(d time.Duration) {
+	select {
+	case <-a.done:
+	case <-time.After(d):
+	}
 }
 
 // detail is the last lines of the agent's stderr, to put after an error; ""
@@ -84,7 +125,12 @@ func (a *agentStderr) detail(gone <-chan struct{}) string {
 		}
 	case <-time.After(300 * time.Millisecond):
 	}
-	return stderrTail(a.buf.String(), a.logPath, 8)
+	text, dropped := a.buf.text()
+	out := stderrTail(text, a.logPath, 8)
+	if dropped && out != "" && !strings.Contains(out, "(cut;") && a.logPath != "" {
+		out += "\n(cut; the whole of it is in " + a.logPath + ")"
+	}
+	return out
 }
 
 // stderrTail is the last n lines of text, with the log path if lines were cut.
@@ -159,7 +205,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	agentErr := &agentStderr{buf: stderr, done: make(chan struct{}), logPath: logPath}
+	tail := &tailBuf{}
+	errSink = io.MultiWriter(errSink, tail)
+	agentErr := &agentStderr{buf: tail, done: make(chan struct{}), logPath: logPath}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -191,6 +239,7 @@ func run() error {
 			err = listSessions(ctx, connection, os.Stdout)
 		}
 		in.Close()
+		agentErr.wait(2 * time.Second)
 		_ = cmd.Wait()
 		return err
 	}
@@ -231,7 +280,11 @@ func run() error {
 		_ = cmd.Process.Release()
 	} else {
 		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
+		go func() {
+			// Wait closes the stderr pipe: let it be read to its end first.
+			agentErr.wait(2 * time.Second)
+			done <- cmd.Wait()
+		}()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
