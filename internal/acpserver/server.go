@@ -873,6 +873,12 @@ const CompactMethod = "_studio-agent/compact"
 // the request, which then fails.
 const SuggestMethod = "_studio-agent/suggest"
 
+// StatusMethod is a notification to the client, {"sessionId", "status"},
+// while a prompt runs: what the agent is doing between model calls that
+// would otherwise look like a stall ("checking context", "compacting
+// context"), and "" when that ends.
+const StatusMethod = "_studio-agent/status"
+
 // UnsteerMethod is the extension method a client sends to take back a steer
 // it sent with _meta.steerId: {"sessionId": ..., "steerId": ...}. The reply
 // is {"removed": bool}; false means the model has seen it already (or it
@@ -1343,6 +1349,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 	sid := id // the call events below name their call id id
 	ev := agent.Events{
 		Steered:  func(ids []string) { s.notifySteered(id, ids) },
+		Status:   func(st string) { s.notify(StatusMethod, map[string]any{"sessionId": id, "status": st}) },
 		Deadline: deadline,
 		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },

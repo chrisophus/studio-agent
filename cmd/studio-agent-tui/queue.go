@@ -34,6 +34,12 @@ type pendingSteer struct {
 }
 
 type (
+	// statusMsg is the agent saying what it does between model calls
+	// ("compacting context"), or "" when that ends.
+	statusMsg struct {
+		sid    acp.SessionId
+		status string
+	}
 	// steeredMsg is the agent saying its model has these steers.
 	steeredMsg struct {
 		sid acp.SessionId

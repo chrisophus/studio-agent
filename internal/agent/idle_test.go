@@ -66,9 +66,22 @@ func TestCompactIdleTable(t *testing.T) {
 			s, f, d := idleSession(t, c.ctx, c.ago, c.p)
 			s.cfg.ContextLimit = 1_000_000
 			before, reqs := len(s.messages), f.Requests()
-			s.compactIdle(context.Background(), "now fix the parser", Events{})
+			var statuses []string
+			s.compactIdle(context.Background(), "now fix the parser", Events{Status: func(st string) { statuses = append(statuses, st) }})
 			if inputs, _ := d.Calls(); (len(inputs) > 0) != c.asked {
 				t.Errorf("decision calls = %d, asked want %v", len(inputs), c.asked)
+			}
+			// The person is told what the agent does before the prompt's
+			// first reply, and that it ended.
+			var want []string
+			if c.asked {
+				want = append(want, "checking context", "")
+			}
+			if c.reason != "" {
+				want = append(want, "compacting context", "")
+			}
+			if strings.Join(statuses, "|") != strings.Join(want, "|") {
+				t.Errorf("statuses %q, want %q", statuses, want)
 			}
 			var ev *Event
 			events, _ := ReadEvents(s.Dir)

@@ -180,7 +180,9 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 	var cost float64
 	summary, by, err := "", "", error(nil)
 	if cut > 0 {
+		ev.status("compacting context")
 		summary, by, cost, err = s.summarize(ctx, s.messages[:cut], note, turnsKept)
+		ev.status("")
 		res.Cost = cost
 		if ctx.Err() != nil {
 			if byDriver {
@@ -524,4 +526,11 @@ func (s *Session) computeContext() ContextInfo {
 		info.Parts[n] = ContextPart{Bytes: bytes[n], Tokens: tok[n]}
 	}
 	return info
+}
+
+// status calls ev.Status when it is set.
+func (ev Events) status(st string) {
+	if ev.Status != nil {
+		ev.Status(st)
+	}
 }

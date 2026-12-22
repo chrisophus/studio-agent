@@ -130,3 +130,38 @@ func TestCtrlBIsOfferedUnderARunningCommandOnly(t *testing.T) {
 		t.Errorf("an idle session offers ctrl+b:\n%s", out)
 	}
 }
+
+// While the agent compacts between model calls nothing streams: the working
+// line and the status line say what it does instead of a bare "Working…",
+// for the session on screen only, and a new turn starts without it.
+func TestAgentStatusShowsWhileItCompacts(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width = 120
+	m.sid = "main"
+	m.busy = true
+	m.connecting = false
+	m.Update(statusMsg{"other", "compacting context"})
+	if strings.Contains(m.activityText(), "ompacting") {
+		t.Errorf("another session's status is shown: %q", m.activityText())
+	}
+	m.Update(statusMsg{"main", "compacting context"})
+	if a := m.activityText(); !strings.Contains(a, "Compacting context… (") || strings.Contains(a, "Working") {
+		t.Errorf("working line = %q", a)
+	}
+	if s := m.statusLine(); !strings.Contains(s, "compacting context") {
+		t.Errorf("status line = %q", s)
+	}
+	m.Update(statusMsg{"main", ""})
+	if a := m.activityText(); !strings.Contains(a, "Working… (") {
+		t.Errorf("working line after the compaction = %q", a)
+	}
+	m.Update(statusMsg{"main", "checking context"})
+	m.busy = false
+	if s := m.statusLine(); strings.Contains(s, "checking") {
+		t.Errorf("an idle session shows a status: %q", s)
+	}
+	m.startWork()
+	if m.agentStatus != "" {
+		t.Errorf("a new turn starts with status %q", m.agentStatus)
+	}
+}

@@ -80,7 +80,9 @@ func (s *Session) compactIdle(ctx context.Context, text string, ev Events) {
 	if harness {
 		p, known = 1, true
 	} else if s.cfg.Decision != nil && strings.TrimSpace(text) != "" {
+		ev.status("checking context")
 		p, task = s.related(ctx, text)
+		ev.status("")
 		known = true
 		if ctx.Err() != nil {
 			return
