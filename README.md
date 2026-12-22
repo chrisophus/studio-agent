@@ -988,8 +988,9 @@ most 8 jobs run at once. A job lasts only as long as the agent process: `studio-
 drivers such as Sandbox Studio that start the agent for each turn, end its
 jobs with the turn. So the prompt tells the model to `job wait` for a result
 it needs, and a model that ends its turn with a job still running is told so
-once (which jobs, and that they may end now) and may wait for it, stop it, or
-say in its reply that it runs.
+once per job (which jobs, and that they may end now) and may wait for it, stop
+it, or say in its reply that it runs. Later turns that end with the same job
+running add no note and no extra model call; a job started later gets its own.
 
 The model does not read that output as it comes; the decision model does.
 Each new stretch of output (once it has been quiet for 2 seconds, or 5
