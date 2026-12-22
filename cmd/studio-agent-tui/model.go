@@ -1548,7 +1548,8 @@ func (m *model) activityLine() string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return " " + strings.Join(parts, dim.Render(" · "))
+	// Cut short, not wrapped: a second line would push the view off the top.
+	return lipgloss.NewStyle().MaxWidth(max(m.width, 1)).Render(" " + strings.Join(parts, dim.Render(" · ")))
 }
 
 func (m *model) activityText() string {

@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // lineAboveStatus is the screen line just above the status bar.
@@ -67,3 +70,23 @@ func TestWorkingAndScrolledUpSaysBoth(t *testing.T) {
 var ansiRE = regexp.MustCompile("\x1b\\[[0-9;?]*[a-zA-Z]")
 
 func stripANSI(s string) string { return ansiRE.ReplaceAllString(s, "") }
+
+// A narrow window cuts the line short rather than letting it wrap and push
+// the view past the window.
+func TestTheLineFitsANarrowWindow(t *testing.T) {
+	m, _ := cfgRig(t, true)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	for i := 0; i < 80; i++ {
+		m.note("line")
+	}
+	typeLine(m, "do the thing")
+	m.busySince = time.Now().Add(-10 * time.Minute)
+	m.layout()
+	m.vp.GotoTop()
+	if got := lipgloss.Width(m.activityLine()); got > 40 {
+		t.Errorf("line is %d wide in a 40 window: %q", got, stripANSI(m.activityLine()))
+	}
+	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+		t.Errorf("view is %d lines, window is 20", got)
+	}
+}
