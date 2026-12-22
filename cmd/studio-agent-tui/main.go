@@ -172,7 +172,7 @@ func run() error {
 	// one asked to keep running (k in the quit box) goes on. When the child
 	// is that agent itself it is let go; when it is `attach`'s bridge to
 	// it, the bridge ends with the connection.
-	in.Close()
+	m.hangUp(in)
 	if m.kept != 0 && m.kept == cmd.Process.Pid {
 		_ = cmd.Process.Release()
 	} else {

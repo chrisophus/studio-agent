@@ -1521,3 +1521,33 @@ func (m *model) agentDied() bool {
 	n := len(m.tr.entries)
 	return n > 0 && m.tr.entries[n-1].kind == kindError
 }
+
+// hangUp ends the connection to the agent by closing its input. Quitting
+// without keeping the agent cancels what runs first: the agent holds the end
+// of its input back until a running turn is answered, and a cancelled turn
+// saves the messages queued behind it.
+func (m *model) hangUp(in io.Closer) {
+	if m.kept == 0 {
+		m.cancelRunning()
+	}
+	in.Close()
+}
+
+// cancelRunning sends session/cancel for the main session and for every fork
+// with a turn running. It is for quitting without keeping the agent: the
+// agent waits for a running turn before it ends, so the turn is stopped first.
+// The notifications are written before it returns.
+func (m *model) cancelRunning() {
+	ids := []acp.SessionId{}
+	if m.sid != "" {
+		ids = append(ids, m.sid)
+	}
+	for _, s := range m.subs {
+		if s.fork && s.state == "running" {
+			ids = append(ids, s.id)
+		}
+	}
+	for _, id := range ids {
+		_ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id})
+	}
+}

@@ -30,8 +30,12 @@ type Events struct {
 	// Steered names the steers (by SteerID's id) just added to the
 	// conversation: past taking back.
 	Steered func(ids []string)
-	Text    func(delta string)
-	Thought func(delta string)
+	// Restored is called for each steer that was loaded from the saved session
+	// when the loop adds it to the conversation: the client never sent it to
+	// this process, so it shows it as a user message.
+	Restored func(text string, images []llm.Image)
+	Text     func(delta string)
+	Thought  func(delta string)
 	// Discard is called when a failed model call had already shown chars
 	// characters of text and reasoning: the reply so far was discarded and is
 	// being sent again.
@@ -641,7 +645,9 @@ func open(cfg *config.Config, dir string, data []byte, transcript func() ([]byte
 	s.written = raw
 	s.saved = savedState{transcript: raw, meta: data}
 	for _, q := range s.Meta.Queued {
-		s.steers = append(s.steers, steerMsg{q.ID, q.Text, q.Images})
+		// The saved id is dropped: another client may number its steers the
+		// same, and this one cannot take it back or be told it was read.
+		s.steers = append(s.steers, steerMsg{text: q.Text, images: q.Images, loaded: true})
 	}
 	// A sub-agent has no one to ask, in later turns as in its first.
 	s.refuseUnasked = s.Meta.Parent != ""
@@ -1192,6 +1198,7 @@ type steerMsg struct {
 	id     string // the client's name for it, for Unsteer; may be empty
 	text   string
 	images []llm.Image
+	loaded bool // read from the saved session: no client has seen it yet
 }
 
 // Steer queues a user message for the prompt that is running. The loop adds
@@ -1210,7 +1217,7 @@ func (s *Session) SteerID(id, text string, images []llm.Image) bool {
 	if !s.steering {
 		return false
 	}
-	s.steers = append(s.steers, steerMsg{id, text, images})
+	s.steers = append(s.steers, steerMsg{id: id, text: text, images: images})
 	return true
 }
 
@@ -1270,14 +1277,18 @@ func (s *Session) steerPending() int {
 // drainSteers adds the queued messages to the conversation, in order, and
 // returns them with the ids of those that had one. iteration is the model call
 // they join.
-func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string) {
+func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string, []steerMsg) {
 	s.steerMu.Lock()
 	q := s.steers
 	s.steers = nil
 	s.steerMu.Unlock()
 	var added []json.RawMessage
 	var ids []string
+	var restored []steerMsg
 	for _, m := range q {
+		if m.loaded {
+			restored = append(restored, m)
+		}
 		if m.id != "" {
 			ids = append(ids, m.id)
 		}
@@ -1286,7 +1297,7 @@ func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string) {
 		s.messages = append(s.messages, msg)
 		s.event("steer", map[string]any{"length": len(m.text), "iteration": iteration})
 	}
-	return added, ids
+	return added, ids, restored
 }
 
 // Prompt gives the session a user message and runs the loop until the model
@@ -1420,7 +1431,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	failures := map[string]int{}
 	promptTurns := 0
 	for {
-		if added, ids := s.drainSteers(promptTurns + 1); len(added) > 0 {
+		if added, ids, restored := s.drainSteers(promptTurns + 1); len(added) > 0 {
 			if fallback != nil {
 				// A refused edit returns to the fallback; it must keep the steer.
 				fallback = append(fallback, added...)
@@ -1430,6 +1441,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 			if len(ids) > 0 && ev.Steered != nil {
 				ev.Steered(ids)
+			}
+			if ev.Restored != nil {
+				for _, m := range restored {
+					ev.Restored(m.text, m.images)
+				}
 			}
 		}
 		if reason := s.escalation(failures, promptTurns); reason != "" {

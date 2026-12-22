@@ -158,6 +158,15 @@ it, and the event log says so (`steer_kept`). The server's wake loop (the one
 that starts a turn for a job's news) starts a turn for them as soon as the
 session is idle, so a cancel does not drop them, and a process that stopped
 runs them when the session is resumed. The turn reads them like any steer. A
+steer loaded from `meta.json` loses its id (another client may number its
+steers the same, and the client that sent it is gone) and, when the turn reads
+it, the server sends its text to the client as a `user_message_chunk` (the
+`Events.Restored` callback), since the client's replay of the session does not
+have it. The TUI cancels main and each running fork before it closes the
+agent's input when it quits without keeping the agent: the agent holds the end
+of input back until a running prompt is answered, so without the cancel the
+turn would run until the TUI killed the agent and the queued messages would
+not be saved. A
 steer on an idle session is an ordinary
 prompt. Without the flag a busy session still refuses. This is the agent's
 only mid-turn input; interrupting is `session/cancel`.

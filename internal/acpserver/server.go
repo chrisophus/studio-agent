@@ -1318,7 +1318,15 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 	var snapMu sync.Mutex
 	snaps := map[string]*snapshot{}
 	ev := agent.Events{
-		Steered:  func(ids []string) { s.notifySteered(id, ids) },
+		Steered: func(ids []string) { s.notifySteered(id, ids) },
+		Restored: func(text string, images []llm.Image) {
+			for _, im := range images {
+				send(acp.UpdateUserMessage(acp.ImageBlock(im.Data, im.MediaType)))
+			}
+			if text != "" {
+				send(acp.UpdateUserMessageText(text))
+			}
+		},
 		Deadline: deadline,
 		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },

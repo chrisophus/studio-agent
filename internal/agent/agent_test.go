@@ -619,6 +619,49 @@ func TestKeptSteerSurvivesCancelAndReload(t *testing.T) {
 	}
 }
 
+// A steer loaded from the saved session has no id: another client's steers
+// may be numbered the same, and taking back that id takes back the new one.
+// The prompt that reads it hands its text to Events.Restored, once.
+func TestLoadedSteerHasNoIDAndIsReportedWhenRead(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 5"}}, fakellm.Step{Text: "answered"})
+	s := newSession(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := s.Prompt(ctx, "go", nil, Events{
+		ToolStart: func(string, string, int) {
+			s.SteerID("tui-1", "old steer", nil)
+			cancel()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A prompt is running: a steer is taken now.
+	loaded.steering = true
+	if !loaded.SteerID("tui-1", "new steer", nil) {
+		t.Fatal("the new steer was refused")
+	}
+	if !loaded.Unsteer("tui-1") {
+		t.Fatal("the new steer could not be taken back")
+	}
+	if n := loaded.steerPending(); n != 1 || loaded.steers[0].text != "old steer" {
+		t.Fatalf("the saved steer should stay: %+v", loaded.steers)
+	}
+	loaded.steering = false
+	var restored []string
+	if _, err := loaded.Prompt(context.Background(), "next", nil, Events{
+		Restored: func(text string, _ []llm.Image) { restored = append(restored, text) },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored) != 1 || restored[0] != "old steer" {
+		t.Fatalf("restored = %q, want the saved steer once", restored)
+	}
+}
+
 func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	f := fakellm.New(t, fakellm.Step{Text: "one"})
 	s := newSession(t, f)

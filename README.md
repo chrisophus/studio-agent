@@ -1496,6 +1496,14 @@ the conversation so far, then the rest of the turn as it runs.
 `studio-agent stop <session>` ends it. `-list` marks such sessions
 `(running, pid N)`.
 
+Quitting with `y` first sends `session/cancel` for main and for each fork with
+a turn running, then closes the agent's input, so the turn ends at once and
+the agent does not wait for it. A message queued behind that turn (a steer
+the model had not read) is not lost: it is saved with the session
+(`meta.json`, `queued`), and when the session is resumed the agent runs a turn
+for it. The resumed TUI shows the message as a user message when that turn
+reads it, once, before the answer.
+
 `install.sh` installs it. Each release also has it in its own archive,
 `studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its
