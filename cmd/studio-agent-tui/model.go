@@ -425,13 +425,13 @@ func (m *model) layout() {
 		inputH = m.jobViewHeight() + 3 // blank line + status bar
 	}
 	if m.perm != nil {
-		inputH = m.permHeight()
+		inputH = m.permHeight() + 2 // blank line + status bar
 	} else if m.quitAsk != nil {
-		inputH = strings.Count(m.quitView(), "\n") + 1
-	} else {
-		// a long cwd can wrap the status bar onto more than one line
-		inputH += m.statusH - 1
+		inputH = strings.Count(m.quitView(), "\n") + 3 // + blank line + status bar
 	}
+	// a long cwd can wrap the status bar onto more than one line; every view
+	// draws it
+	inputH += m.statusH - 1
 	m.vp.Width = m.width
 	m.vp.Height = max(m.height-inputH-1, 3)
 	m.refresh()

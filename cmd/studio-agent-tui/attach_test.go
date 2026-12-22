@@ -106,9 +106,28 @@ func TestStatusBarGrowingWhileWorkingStillFitsTheWindow(t *testing.T) {
 	m.sessionCwd = strings.Repeat("d", 24)
 	m.Update(workTickMsg{gen: m.workGen})
 	if h := lipgloss.Height(m.statusLine()); h < 2 {
-		t.Skipf("status bar did not wrap (%d line)", h)
+		t.Fatalf("test setup: status bar did not wrap (%d line)", h)
 	}
 	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
 		t.Errorf("view is %d lines, window is 20 (viewport was %d, now %d)", got, before, m.vp.Height)
+	}
+}
+
+// The quit box draws the status bar too: a wrapped bar must not push the view
+// past the window.
+func TestWrappedStatusBarWithQuitBoxStillFitsTheWindow(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	m.Update(connectedMsg{sid: "s"})
+	m.sessionCwd = "/tmp/" + strings.Repeat("long-directory-name/", 6)
+	m.Update(jobsMsg{jobs: []string{"a"}})
+	if m.quitAsk == nil {
+		t.Fatal("quit box did not open")
+	}
+	if h := lipgloss.Height(m.statusLine()); h < 2 {
+		t.Fatalf("test setup: status bar did not wrap (%d line)", h)
+	}
+	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+		t.Errorf("view is %d lines, window is 20", got)
 	}
 }
