@@ -213,7 +213,7 @@ type SubHost interface {
 	// SubStart is called with the sub-agent before its first turn. It returns
 	// the context the turn runs in (ending when the sub-agent is cancelled),
 	// the turn's events, and a function called with how the turn ended.
-	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(stop string, err error) (byDriver bool))
+	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(text, stop string, err error) (byDriver bool))
 }
 
 // SetSubHost makes the session tell h of the sub-agents it starts.
@@ -266,7 +266,7 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		defer s.Close()
 	}
 	ev := Events{}
-	var done func(string, error) bool
+	var done func(string, string, error) bool
 	byDriver := false
 	if parent != nil {
 		task := req.Text
@@ -287,7 +287,7 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 			stop = "error"
 		}
 		if done != nil {
-			byDriver = done(res.Stop, err)
+			byDriver = done(res.Text, res.Stop, err)
 		}
 		end := map[string]any{"session": s.Meta.ID, "stop": stop, "turns": s.Meta.Turn, "cost": s.Cost()}
 		if byDriver {
