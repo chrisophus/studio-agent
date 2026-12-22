@@ -917,14 +917,17 @@ func (m *model) quitStops() []string {
 
 // quitKey answers the question of whether to quit and stop what still runs.
 func (m *model) quitKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.keeping {
+		// The agent is being detached: any answer now would leave the TUI
+		// and the agent disagreeing. The reply decides.
+		return m, nil
+	}
 	switch k.String() {
 	case "y", "Y", "ctrl+c":
 		return m, tea.Quit
 	case "k", "K":
-		if !m.keeping {
-			m.keeping = true
-			return m, m.keepCmd()
-		}
+		m.keeping = true
+		return m, m.keepCmd()
 	case "n", "N", "esc":
 		m.quitAsk = nil
 		m.layout()

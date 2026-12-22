@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -144,11 +146,15 @@ func cmdStop(args []string) error {
 	if !ok {
 		return fmt.Errorf("no agent is running session %s", id)
 	}
+	// A crashed agent leaves agent.json behind and its pid may be reused.
+	if out, err := exec.Command("ps", "-p", strconv.Itoa(h.PID), "-o", "command=").Output(); err == nil && !strings.Contains(string(out), "studio-agent") {
+		return fmt.Errorf("pid %d is not a studio-agent (a stale %s/agent.json?); not signalling it", h.PID, id)
+	}
 	if err := syscall.Kill(h.PID, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("stop the agent (pid %d): %w", h.PID, err)
 	}
 	for deadline := time.Now().Add(stopWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if syscall.Kill(h.PID, 0) == syscall.ESRCH {
+		if err := syscall.Kill(h.PID, 0); err == syscall.ESRCH {
 			fmt.Printf("stopped the agent running session %s (pid %d)\n", id, h.PID)
 			return nil
 		}
