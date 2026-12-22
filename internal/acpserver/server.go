@@ -439,7 +439,14 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if working {
 		// The turn saves a call only when it ends: the calls running now are
 		// sent after the replay, so that their updates have a call to apply to.
+		saved := map[string]bool{}
+		for _, part := range parts {
+			if part.Kind == llm.PartCall {
+				saved[part.Call.ID] = true
+			}
+		}
 		s.open.mu.Lock()
+		s.open.forget(p.SessionId, saved)
 		for _, u := range s.open.updates(p.SessionId) {
 			if err := s.update(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
 				s.open.mu.Unlock()
