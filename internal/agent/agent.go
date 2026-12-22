@@ -1570,7 +1570,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		note += s.bud.note(s.Cost())
 		note += s.takeWarning()
-		note += s.trimNote(ctx)
+		if edited == nil {
+			// After an edit the context figure is stale until the next call.
+			note += s.trimNote(ctx)
+		}
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()

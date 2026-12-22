@@ -293,7 +293,8 @@ A check without a threshold uses 0.7.
 nothing else tells it when. With a `decision` block, once the context is past
 30k tokens and every 4 model calls, if tool results older than the last 4 turns
 hold at least 5k tokens (an estimate), the decision model reads the
-conversation (each command result cut to 500 bytes) and is asked whether a
+conversation (each command result cut to 500 bytes, the whole text to its last
+100 KB) and is asked whether a
 large part of it is command output or exploration whose result is already
 recorded later (a commit, the plan file, a PR, a reply) and no longer needed.
 At 0.7 or more the next tool results carry a `[harness]` note with about how
