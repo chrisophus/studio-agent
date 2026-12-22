@@ -73,11 +73,15 @@ type server struct {
 	// asides stop the running suggestion or recap of a session; a prompt
 	// that starts on it does (see aside).
 	asides map[asideKey]*context.CancelFunc
+	// replies is how each session's last turn ended, for `send` (see peers.go);
+	// sendWaits maps a session blocked in `send` to the one it waits for.
+	replies   map[acp.SessionId]reply
+	sendWaits map[acp.SessionId]acp.SessionId
 }
 
 // newServer is a server with no client yet.
 func newServer(ctx context.Context, cfg *config.Config) *server {
-	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}}
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]acp.SessionId{}}
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -376,6 +380,7 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	if s.subSessions {
 		sess.SetSubHost(subHost{s})
 	}
+	sess.SetPeers(peerHost{s})
 	return sess, nil
 }
 
@@ -1161,6 +1166,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			// A suggestion for this message is no longer wanted.
 			s.stopAsides(p.SessionId)
 			s.mu.Unlock()
+			delivered(ctx, false)
 			if woke {
 				// Tell the client a turn it did not ask for has begun.
 				s.notifyWoken(p.SessionId, true)
@@ -1185,6 +1191,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		queued := sess.SteerID(steerID, text, images)
 		s.mu.Unlock()
 		if queued {
+			delivered(ctx, true)
 			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 		}
 		// The running prompt cannot take it (it is ending, or the session is
@@ -1248,6 +1255,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}
 	res, err := sess.Prompt(ctx, text, images, ev)
 	s.mu.Lock()
+	s.replies[p.SessionId] = reply{res.Text, res.Stop, err}
 	switch {
 	case !woke:
 		s.budgets[p.SessionId] = promptBudget{limit: maxCost, base: res.BudgetBase, capped: res.CostLimitReached}

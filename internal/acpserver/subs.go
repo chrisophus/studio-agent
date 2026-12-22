@@ -93,6 +93,7 @@ func (s *server) attach(sess *agent.Session) {
 	s.mu.Lock()
 	on := s.subSessions
 	s.mu.Unlock()
+	sess.SetPeers(peerHost{s})
 	if on {
 		sess.SetSubHost(subHost{s})
 	}
