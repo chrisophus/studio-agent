@@ -414,3 +414,21 @@ func TestJoinAForkFromAnOlderAgentsList(t *testing.T) {
 		t.Errorf("calls %v:\n%s", f.calls, text(m, m.cur()))
 	}
 }
+
+// TestQuitAForkFromAnOlderAgentsList: /quit in a fork rebuilt from an
+// older agent's list (no fork field) ends it, as in a fork made here,
+// instead of saying /quit belongs to main.
+func TestQuitAForkFromAnOlderAgentsList(t *testing.T) {
+	m, _ := forkModel(t)
+	m.subsOn = true
+	m.applySubs([]subJSON{{SessionId: "fork1", Task: "fork: look elsewhere", State: "done", Turns: 1214}})
+	s := m.subByID("fork1")
+	m.switchTo(s)
+	cmd := typeLine(m, "/quit")
+	if cmd == nil {
+		t.Fatalf("/quit sent nothing:\n%s", text(m, m.cur()))
+	}
+	if _, ok := cmd().(forkEndedMsg); !ok || s.state != "ended" || m.viewing != nil {
+		t.Errorf("state %q, viewing %v:\n%s", s.state, m.viewing, text(m, m.cur()))
+	}
+}
