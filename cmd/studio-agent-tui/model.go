@@ -94,6 +94,9 @@ type (
 	}
 	// agentGoneMsg says the agent process ended.
 	agentGoneMsg struct{}
+	// agentStderrMsg carries what the agent wrote to stderr, read off the
+	// event loop because it may wait for the last of it.
+	agentStderrMsg struct{ text string }
 	// detachedMsg says another client attached to the agent, which
 	// stops talking to this one.
 	detachedMsg struct{}
@@ -442,15 +445,14 @@ func (m *model) note(text string) {
 	m.vp.GotoBottom()
 }
 
-// agentDetail is the agent's stderr, set off after an error line; "" if none.
-func (m *model) agentDetail() string {
-	if m.opts.agentErr == nil {
-		return ""
+// agentDetail is a command that reads the agent's stderr, which may sleep,
+// and delivers it as an agentStderrMsg; nil if there is no source.
+func (m *model) agentDetail() tea.Cmd {
+	f := m.opts.agentErr
+	if f == nil {
+		return nil
 	}
-	if d := m.opts.agentErr(); d != "" {
-		return "\n" + d
-	}
-	return ""
+	return func() tea.Msg { return agentStderrMsg{text: f()} }
 }
 
 // refresh redraws the conversation, staying at the bottom if it was there.
@@ -473,7 +475,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connecting = false
 		if msg.err != nil {
 			m.connErr = errText(msg.err)
-			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err) + m.agentDetail()})
+			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
+			m.refresh()
+			return m, m.agentDetail()
 		} else {
 			m.sid = msg.sid
 			m.subsOn = msg.subs
@@ -696,14 +700,20 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Not ended: it went to another client, as already shown.
 			return m, nil
 		}
-		text := "the agent process ended"
-		if m.connErr == "" { // else the error shown for the start has it
-			text += m.agentDetail()
-		}
-		m.tr.add(entry{kind: kindError, text: text})
+		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
 		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
 		m.tr.settle()
 		m.layout()
+		if m.connErr == "" { // else the error shown for the start has it
+			return m, m.agentDetail()
+		}
+		return m, nil
+
+	case agentStderrMsg:
+		if msg.text != "" {
+			m.tr.add(entry{kind: kindError, text: msg.text})
+			m.refresh()
+		}
 		return m, nil
 
 	case escConfirm:

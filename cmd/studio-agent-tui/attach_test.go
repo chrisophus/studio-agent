@@ -93,10 +93,17 @@ func TestAgentDeathShowsItsStderr(t *testing.T) {
 	const why = "studio-agent: tier medium: ANTHROPIC_BASE_URL is not set"
 	m := newModel(nil, options{agentErr: func() string { return why }})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m.Update(connectedMsg{err: errors.New("Internal error")})
-	m.Update(agentGoneMsg{})
+	_, cmd := m.Update(connectedMsg{err: errors.New("Internal error")})
+	if cmd == nil {
+		t.Fatal("no command to read the agent's stderr")
+	}
+	m.Update(cmd())
+	_, cmd = m.Update(agentGoneMsg{})
+	if cmd != nil { // the start error already carries it
+		t.Error("stderr read twice")
+	}
 	errs := errorLines(m)
-	if len(errs) != 2 || !strings.Contains(errs[0], why) || !strings.Contains(m.render(), why) {
+	if len(errs) != 3 || !strings.Contains(errs[1], why) || !strings.Contains(m.render(), why) {
 		t.Errorf("errors shown: %q", errs)
 	}
 }
