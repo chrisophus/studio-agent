@@ -58,6 +58,9 @@ type options struct {
 	tier   string
 	// historyFile keeps sent messages between runs; "" keeps them in memory only.
 	historyFile string
+	// agentErr gives what the agent wrote to stderr, to show with the errors
+	// that say it failed; nil or "" shows nothing.
+	agentErr func() string
 }
 
 type (
@@ -439,6 +442,17 @@ func (m *model) note(text string) {
 	m.vp.GotoBottom()
 }
 
+// agentDetail is the agent's stderr, set off after an error line; "" if none.
+func (m *model) agentDetail() string {
+	if m.opts.agentErr == nil {
+		return ""
+	}
+	if d := m.opts.agentErr(); d != "" {
+		return "\n" + d
+	}
+	return ""
+}
+
 // refresh redraws the conversation, staying at the bottom if it was there.
 func (m *model) refresh() {
 	atBottom := m.vp.AtBottom()
@@ -459,7 +473,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connecting = false
 		if msg.err != nil {
 			m.connErr = errText(msg.err)
-			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
+			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err) + m.agentDetail()})
 		} else {
 			m.sid = msg.sid
 			m.subsOn = msg.subs
@@ -682,7 +696,11 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Not ended: it went to another client, as already shown.
 			return m, nil
 		}
-		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
+		text := "the agent process ended"
+		if m.connErr == "" { // else the error shown for the start has it
+			text += m.agentDetail()
+		}
+		m.tr.add(entry{kind: kindError, text: text})
 		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
 		m.tr.settle()
 		m.layout()

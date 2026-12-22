@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -70,5 +73,60 @@ func TestTurnHeardOfDuringTheLoadIsTheSessions(t *testing.T) {
 	m.Update(wokenMsg{sid: "s", running: false})
 	if st, _ := m.status(); st == "working" {
 		t.Error("still working after the turn ended")
+	}
+}
+
+func errorLines(m *model) []string {
+	var errs []string
+	for _, e := range m.tr.entries {
+		if e.kind == kindError {
+			errs = append(errs, e.text)
+		}
+	}
+	return errs
+}
+
+// An agent that dies at startup: its stderr is shown with the errors, not
+// only the library's "Internal error".
+func TestAgentDeathShowsItsStderr(t *testing.T) {
+	const why = "studio-agent: tier medium: ANTHROPIC_BASE_URL is not set"
+	m := newModel(nil, options{agentErr: func() string { return why }})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(connectedMsg{err: errors.New("Internal error")})
+	m.Update(agentGoneMsg{})
+	errs := errorLines(m)
+	if len(errs) != 2 || !strings.Contains(errs[0], why) || !strings.Contains(m.render(), why) {
+		t.Errorf("errors shown: %q", errs)
+	}
+}
+
+// The real thing: a process that writes to stderr and exits.
+func TestStderrOfAnExitedAgent(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "echo 'boom: no key' >&2; exit 1")
+	buf := &capped{}
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agentStderr{buf: buf, done: make(chan struct{})}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(buf, pipe); close(a.done) }()
+	gone := make(chan struct{})
+	close(gone)
+	if got := a.detail(gone); got != "boom: no key" {
+		t.Errorf("detail = %q", got)
+	}
+	_ = cmd.Wait()
+}
+
+func TestStderrTailNamesTheLogWhenCut(t *testing.T) {
+	text := "a\nb\nc\nd\n"
+	if got := stderrTail(text, "/log", 2); got != "c\nd\n(cut; the whole of it is in /log)" {
+		t.Errorf("tail = %q", got)
+	}
+	if got := stderrTail(text, "/log", 9); got != "a\nb\nc\nd" {
+		t.Errorf("tail = %q", got)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +63,48 @@ func (c *capped) String() string {
 	return c.buf.String()
 }
 
+// agentStderr is what the agent wrote to stderr, for the error lines that say
+// it failed. done closes when the agent's stderr has been read to its end.
+type agentStderr struct {
+	buf     *capped
+	done    chan struct{}
+	logPath string
+}
+
+// detail is the last lines of the agent's stderr, to put after an error; ""
+// if it wrote nothing. gone closes when the connection to the agent has ended:
+// then the rest of its stderr is waited for, briefly, as it may still be in
+// flight. If the text is cut, the log file is named.
+func (a *agentStderr) detail(gone <-chan struct{}) string {
+	select {
+	case <-gone:
+		select {
+		case <-a.done:
+		case <-time.After(2 * time.Second):
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
+	return stderrTail(a.buf.String(), a.logPath, 8)
+}
+
+// stderrTail is the last n lines of text, with the log path if lines were cut.
+func stderrTail(text, logPath string, n int) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+		text = strings.Join(lines, "\n")
+		if logPath != "" {
+			text += "\n(cut; the whole of it is in " + logPath + ")"
+		}
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "studio-agent-tui:", err)
@@ -99,7 +142,7 @@ func run() error {
 	}
 	cmd := exec.Command(path, agentArgs...)
 	stderr := &capped{}
-	cmd.Stderr = stderr
+	var errSink io.Writer = stderr
 	// The agent's stderr is also kept in a file, the last run's, so a failure
 	// that leaves nothing on screen can still be read afterwards.
 	logPath := agentLogFile()
@@ -107,10 +150,16 @@ func run() error {
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err == nil {
 			if lf, err := os.Create(logPath); err == nil {
 				defer lf.Close()
-				cmd.Stderr = io.MultiWriter(stderr, lf)
+				errSink = io.MultiWriter(stderr, lf)
 			}
 		}
 	}
+	// Read through a pipe, so that the end of the agent's stderr is known.
+	errPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	agentErr := &agentStderr{buf: stderr, done: make(chan struct{}), logPath: logPath}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -122,6 +171,10 @@ func run() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	go func() {
+		_, _ = io.Copy(errSink, errPipe)
+		close(agentErr.done)
+	}()
 	cl := &client{send: func(tea.Msg) {}}
 	connection := acp.NewClientSideConnection(cl, in, out)
 	// The connection logs to stderr, which would paint over the screen
@@ -141,7 +194,8 @@ func run() error {
 		_ = cmd.Wait()
 		return err
 	}
-	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, historyFile: defaultHistoryFile()})
+	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, historyFile: defaultHistoryFile(),
+		agentErr: func() string { return agentErr.detail(connection.Done()) }})
 	guard := &mouseGuard{}
 	m.guard = guard
 	m.reporter = newStatusReporter(os.Stdout)

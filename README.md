@@ -1463,7 +1463,7 @@ Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 - keeps a transcript for each sub-agent, routing updates by session id, and
   marks each start and end in the main transcript (`agent 1 started: <task>`,
   `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`);
-- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
+- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. When the agent process ends, the error on screen includes the last lines of its stderr (and the log path if they are cut). Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
 - `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
   above the input box: up and down choose, enter switches, esc closes.
   `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`
