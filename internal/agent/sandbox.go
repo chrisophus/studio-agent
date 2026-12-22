@@ -485,6 +485,11 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	for _, d := range append(roFiles, sb.RO...) {
 		args = append(args, "--ro-bind", d, d)
 	}
+	// The kept agents' sockets: a connection to one makes the connecting
+	// command the agent's client, which a read-only mount does not stop. The
+	// folder is emptied in the box, always, since a job may outlive a detach.
+	_ = os.MkdirAll(AgentsDir(), 0o700)
+	args = append(args, "--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
 	// Last, so nothing above can uncover a hidden path.
 	for _, h := range sb.Hide {
 		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {

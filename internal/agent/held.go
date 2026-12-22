@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -46,6 +47,12 @@ func RemoveHolder(dir string, pid int) {
 func ReadHolder(dir string) (h Holder, ok bool) {
 	h, ok = readHolder(dir)
 	if !ok {
+		return Holder{}, false
+	}
+	// The file lies in a directory a boxed command can write, so the socket
+	// it names is trusted only where the agent puts it.
+	if filepath.Clean(h.Socket) != filepath.Join(AgentsDir(), fmt.Sprintf("%d.sock", h.PID)) {
+		_ = os.Remove(filepath.Join(dir, HolderFile))
 		return Holder{}, false
 	}
 	if !alive(h.PID) {

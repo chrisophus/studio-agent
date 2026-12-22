@@ -687,3 +687,24 @@ func TestSandboxPromptListsOnlyToolsThatRunInTheBox(t *testing.T) {
 		t.Errorf("without a sandbox the prompt should list sa-outside and no sandbox rules:\n%s", plain.Meta.System)
 	}
 }
+
+// The kept agents' sockets are out of reach of boxed commands and jobs.
+func TestSandboxAgentsDirIsEmpty(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	cwd := evalOr(t.TempDir())
+	s := sandboxSession(t, cwd)
+	mustWrite(t, filepath.Join(AgentsDir(), "1.sock"), "x")
+	cmd := "ls -A " + AgentsDir() + " | wc -l"
+	out, exit := runIn(t, s, cmd)
+	if exit != 0 || !strings.HasPrefix(strings.TrimSpace(out), "0\n") {
+		t.Errorf("command sees the agents directory: %q (exit %d)", out, exit)
+	}
+	out, exit, _ = runBash(context.Background(), cmd, s.Meta.Cwd, "", s.jobPrefix(), 20,
+		os.Environ(), filepath.Join(s.Dir, "out", "j.log"), nil, nil, nil)
+	if exit != 0 || !strings.HasPrefix(strings.TrimSpace(out), "0\n") {
+		t.Errorf("job sees the agents directory: %q (exit %d)", out, exit)
+	}
+	if _, err := os.Stat(filepath.Join(AgentsDir(), "1.sock")); err != nil {
+		t.Errorf("the agent's own file is gone: %v", err)
+	}
+}

@@ -213,13 +213,17 @@ func TestSessionHeldByAnotherAgentIsRefused(t *testing.T) {
 	}
 	dir := filepath.Join(home, "sessions", string(sess.SessionId))
 	other, _, _ := servePipes(t, cfg, &recorder{})
-	ln, err := net.Listen("unix", filepath.Join(home, "other.sock"))
+	// The parent process (go test) stands in for another live agent.
+	sock := filepath.Join(agent.AgentsDir(), fmt.Sprintf("%d.sock", os.Getppid()))
+	if err := os.MkdirAll(agent.AgentsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	// The parent process (go test) stands in for another live agent.
-	if err := agent.WriteHolder(dir, agent.Holder{PID: os.Getppid(), Socket: filepath.Join(home, "other.sock")}); err != nil {
+	if err := agent.WriteHolder(dir, agent.Holder{PID: os.Getppid(), Socket: sock}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = other.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir(), McpServers: []acp.McpServer{}})

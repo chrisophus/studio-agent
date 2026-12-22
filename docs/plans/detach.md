@@ -70,6 +70,14 @@ one PR each.
   are removed at exit. A stale `agent.json` (dead pid, or no socket file) is
   ignored and removed. The socket is never dialed to test it: a connection
   is an attach.
+- Under `--sandbox` the socket is kept from the model's commands: whoever
+  connects becomes the agent's client, and a read-only mount does not stop
+  a connection. The box mounts an empty read-only tmpfs over `<home>/agents`
+  (made 0700 if missing), for commands and jobs alike and always, not only
+  once the agent has detached, since a job may outlive that. And because
+  `agent.json` lies in the session directory, which the box mounts writable,
+  a holder file is trusted only when its socket is exactly
+  `<home>/agents/<pid>.sock`; any other path is stale and removed.
 - Instead of a lock file, an agent refuses to load a session whose
   `agent.json` names another live agent ("held by an agent still running
   (pid N); attach to it"). That closes the hole of a kept agent and a new
