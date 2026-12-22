@@ -74,7 +74,10 @@ type job struct {
 	log     string
 	cmd     *exec.Cmd
 	started time.Time
-	done    chan struct{}
+	// told: a turn that ended while the job ran has been reminded of it
+	// (guarded by the job set's mutex).
+	told bool
+	done chan struct{}
 	// drained is closed when the output pipe has reached EOF: later than done
 	// while a background process still holds it.
 	drained chan struct{}
@@ -720,13 +723,16 @@ func (s *Session) anyJobRunning() bool {
 
 // runningJobsNote is said to a model that ends its turn with jobs running:
 // under a driver that starts the agent for one turn they end with it, and
-// the agent cannot tell which driver it has.
+// the agent cannot tell which driver it has. Each job is named once, the
+// first time a turn ends while it runs; it is "" when every running job has
+// been told about already.
 func (s *Session) runningJobsNote() string {
 	js := s.jobSet()
 	js.mu.Lock()
 	var names []string
 	for _, j := range js.jobs {
-		if j.running() {
+		if j.running() && !j.told {
+			j.told = true
 			names = append(names, j.label())
 		}
 	}

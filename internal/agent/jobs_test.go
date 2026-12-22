@@ -263,6 +263,50 @@ func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
 	}
 }
 
+// A job is reminded about on the first turn that ends while it runs only; a
+// later job gets its own single reminder.
+func TestJobReminderComesOncePerJob(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "r1"}, fakellm.Step{Text: "r1 again"}, // turn 1: note, second call
+		fakellm.Step{Text: "r2"}, // turn 2: no note, one call
+		fakellm.Step{Text: "r3"}, fakellm.Step{Text: "r3 again"}) // turn 3: note for the new job
+	s, err := New(guidedConfig(t, f, nil, nil), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	ctx := context.Background()
+	s.runJob(ctx, HelperRequest{Kind: "job_start", Name: "web", Text: "exec sleep 60"})
+	if _, err := s.Prompt(ctx, "turn one", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 2 {
+		t.Fatalf("turn 1 made %d model calls, want 2", n)
+	}
+	if !strings.Contains(strings.Join(f.Messages(1), "\n"), "job 1 (web) is still running") {
+		t.Error("turn 1: no note")
+	}
+	res, err := s.Prompt(ctx, "turn two", nil, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 3 || res.Text != "r2" {
+		t.Fatalf("turn 2: %d model calls in all, reply %q; want 3 and r2", n, res.Text)
+	}
+	s.runJob(ctx, HelperRequest{Kind: "job_start", Name: "db", Text: "exec sleep 60"})
+	if _, err := s.Prompt(ctx, "turn three", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.Requests(); n != 5 {
+		t.Fatalf("turn 3: %d model calls in all, want 5", n)
+	}
+	m := f.Messages(4)
+	note := m[len(m)-1]
+	if !strings.Contains(note, "job 2 (db) is still running") || strings.Contains(note, "job 1 (web) is still running") {
+		t.Errorf("turn 3 note should name only the new job:\n%s", note)
+	}
+}
+
 // A turn that ends with a job running is told once which jobs run and that
 // they may end with it; the second finish ends the turn.
 func TestEndingATurnWithAJobRunningIsToldOnce(t *testing.T) {
