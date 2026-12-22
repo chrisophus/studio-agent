@@ -465,6 +465,23 @@ func (e *APIError) Class() Class {
 	return ""
 }
 
+// ToolBlocked says whether the answer is a 403 permission_error: a proxy in
+// front of the model refuses a tool (such as web search) for that model.
+func (e *APIError) ToolBlocked() bool {
+	if e.Status != 403 || e.NoKey != "" {
+		return false
+	}
+	_, typ, _ := errorFields(e.Body)
+	return typ == "permission_error"
+}
+
+// ToolBlocked is whether err's chain holds an APIError for which
+// (*APIError).ToolBlocked is true.
+func ToolBlocked(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.ToolBlocked()
+}
+
 var regainRe = regexp.MustCompile(`(?i)regain access on (.+?)(?:\.(?:\s|$)|$)`)
 
 // Until is the date access returns, when the provider says.
