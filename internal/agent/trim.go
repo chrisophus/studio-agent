@@ -108,7 +108,7 @@ func (s *Session) trimNote(ctx context.Context) string {
 		return ""
 	}
 	s.trimAsked = s.Meta.Turn
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, s.trimInput(), []decide.Question{{Name: trimName, Ask: trimAsk}})
 	if err != nil {
