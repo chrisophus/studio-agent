@@ -329,7 +329,7 @@ func TestRunningSubAgentShowsTimeAndTokens(t *testing.T) {
 	m.Update(updateMsg{u: acp.UpdateAgentMessageText(strings.Repeat("x", 400)), sid: "s1"})
 	m.Update(updateMsg{u: acp.UpdateAgentMessageText(strings.Repeat("y", 400)), sid: "main"}) // not the sub's
 	sb.since = time.Now().Add(-75 * time.Second)
-	if got := m.statusLine(); !strings.Contains(got, "agent 1 · working (1m 15s · ↓ 100 tokens · esc stops · ctrl+b backgrounds commands)") {
+	if got := m.activityText(); !strings.Contains(got, "agent 1 working… (1m 15s · ↓ 100 tokens · esc stops · ctrl+b backgrounds commands)") {
 		t.Errorf("status %q", got)
 	}
 	if m.busy {
@@ -342,7 +342,7 @@ func TestRunningSubAgentShowsTimeAndTokens(t *testing.T) {
 	// A new turn in the sub-agent starts the readout again.
 	sb.state = "done"
 	runCmd(typeLine(m, "again"))
-	if got := m.statusLine(); !strings.Contains(got, "agent 1 · working (0s · esc stops · ctrl+b backgrounds commands)") {
+	if got := m.activityText(); !strings.Contains(got, "agent 1 working… (0s · esc stops · ctrl+b backgrounds commands)") {
 		t.Errorf("status after a new turn %q", got)
 	}
 }
@@ -360,7 +360,7 @@ func TestSubAgentSeenByItsUpdatesShowsItsTime(t *testing.T) {
 		t.Errorf("since %v, cmd %v, gen %d→%d: the readout does not start", sb.since, cmd != nil, gen, m.workGen)
 	}
 	runCmd(typeLine(m, "/agents "+fmt.Sprint(sb.n)))
-	if got := m.statusLine(); !strings.Contains(got, fmt.Sprintf("agent %d · working (0s · ↓ 1 tokens · esc stops", sb.n)) {
+	if got := m.activityText(); !strings.Contains(got, fmt.Sprintf("agent %d working… (0s · ↓ 1 tokens · esc stops", sb.n)) {
 		t.Errorf("status %q", got)
 	}
 }
