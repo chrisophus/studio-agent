@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -32,11 +31,13 @@ const (
 	idleTask = 0.5
 	// idleKeepTurns: turns kept when the request is about something else.
 	idleKeepTurns = 2
+	// topicResultBytes is how much of each command result the topic question sees.
+	topicResultBytes = 300
 )
 
-const relatedQuestion = "The text has a new request from a user and, after it, the last things the user said in the conversation so far. " +
-	"Does the new request continue the same work as those earlier messages (the same task, files, bug or topic, a follow-up, a correction, or a question about it)? " +
-	"Answer no when it is about something different."
+const relatedQuestion = "The text has a new request from a user and, after it, the recent conversation between the user and a coding agent (the user's messages, the agent's replies, its commands with short results), oldest first. " +
+	"Does the new request continue the same work as that conversation (the same task, files, bug or topic, a follow-up, a correction, an answer to or a question about the agent's last reply)? " +
+	"A short reply to what the agent last said continues the work. Answer no when it is about something different."
 
 const taskQuestion = "Does the new request ask for work: a task, a question to answer, or a change to make? " +
 	"Answer no when it is only a greeting, a test message, thanks, an acknowledgement or small talk."
@@ -127,15 +128,28 @@ func cutsAny(messages []json.RawMessage, keep int) bool {
 	return c > 0
 }
 
+// idleWindowBytes is how much recent conversation the topic question sees:
+// 24k tokens at the decision input's bytes-per-token estimate.
+const idleWindowBytes = 24_000 * decide.BytesPerToken
+
+// relatedInput is the new request followed by the recent conversation,
+// newest turns first in priority: as many of the latest messages (the user's,
+// the agent's replies, its commands with short results) as fit in
+// idleWindowBytes and under the decision input cap with qs, oldest first.
+func (s *Session) relatedInput(text string, qs []decide.Question) string {
+	head := "New request:\n" + cut(text, 2000) + "\n\nThe conversation so far, oldest first:\n"
+	room := min(idleWindowBytes, decide.InputBytes(qs)-len(head))
+	return decide.Fit(head, strings.Join(newestEntries(s.conversationEntries(false, topicResultBytes), room), ""), qs)
+}
+
 // related is the decision model's probability that text continues the recent
 // conversation, and that it asks for work at all; each is -1 when it could
 // not tell.
 func (s *Session) related(ctx context.Context, text string) (continues, task float64) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	input := "New request:\n" + cut(text, 2000) + "\n\nEarlier messages from the user, oldest first:\n" + recentUserText(s.messages, 4, 600)
-	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, input,
-		[]decide.Question{{Name: "continues", Ask: relatedQuestion}, {Name: "task", Ask: taskQuestion}})
+	qs := []decide.Question{{Name: "continues", Ask: relatedQuestion}, {Name: "task", Ask: taskQuestion}}
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, s.relatedInput(text, qs), qs)
 	if err != nil {
 		s.ledger("idle", llm.Usage{}, 0, err)
 		return -1, -1
@@ -149,51 +163,4 @@ func (s *Session) related(ctx context.Context, text string) (continues, task flo
 		task = p
 	}
 	return continues, task
-}
-
-// recentUserText is the last n prompts of the user (messages that start a
-// turn, not tool results), without harness notes, each cut to max bytes.
-func recentUserText(messages []json.RawMessage, n, max int) string {
-	var out []string
-	for i := len(messages) - 1; i >= 0 && len(out) < n; i-- {
-		var m struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(messages[i], &m) != nil || m.Role != "user" {
-			continue
-		}
-		var text string
-		if json.Unmarshal(m.Content, &text) != nil {
-			var blocks []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			}
-			if json.Unmarshal(m.Content, &blocks) != nil {
-				continue
-			}
-			isResult := false
-			for _, b := range blocks {
-				if b.Type == "tool_result" {
-					isResult = true
-				}
-				if b.Type == "text" {
-					text += b.Text + "\n"
-				}
-			}
-			if isResult {
-				continue
-			}
-		}
-		if strings.HasPrefix(text, "[harness]") {
-			continue
-		}
-		if k := strings.Index(text, "\n[harness]"); k >= 0 {
-			text = text[:k]
-		}
-		if text = strings.TrimSpace(text); text != "" {
-			out = append([]string{fmt.Sprintf("- %s", cut(text, max))}, out...)
-		}
-	}
-	return strings.Join(out, "\n")
 }
