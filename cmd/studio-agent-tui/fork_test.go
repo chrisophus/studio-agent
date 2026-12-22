@@ -388,3 +388,29 @@ func TestJoinAForkFromTheAgentsList(t *testing.T) {
 		t.Errorf("calls %v:\n%s", f.calls, text(m, m.cur()))
 	}
 }
+
+// An agent older than the subs list's fork field (it outlives the TUI that
+// started it) names a fork only by its task: the fork can still be joined,
+// and the list shows it idle, without its parent's turns.
+func TestJoinAForkFromAnOlderAgentsList(t *testing.T) {
+	m, f := forkModel(t)
+	m.subsOn = true
+	m.applySubs([]subJSON{{SessionId: "fork1", Task: "fork: look elsewhere", State: "done", Turns: 1214}})
+	s := m.subByID("fork1")
+	if s == nil || !s.fork {
+		t.Fatalf("not a fork: %+v", s)
+	}
+	m.agentsOpen = true
+	if v := m.agentsListView(); !strings.Contains(v, "agent 1 · idle, /join brings it back") || strings.Contains(v, "1214") {
+		t.Errorf("list: %s", v)
+	}
+	m.switchTo(s)
+	cmd := typeLine(m, "/join")
+	if cmd == nil {
+		t.Fatalf("/join sent nothing:\n%s", text(m, m.cur()))
+	}
+	cmd()
+	if len(f.calls) == 0 || f.calls[len(f.calls)-1] != joinMethod {
+		t.Errorf("calls %v:\n%s", f.calls, text(m, m.cur()))
+	}
+}

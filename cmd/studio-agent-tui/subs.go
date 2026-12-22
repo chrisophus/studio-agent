@@ -66,6 +66,21 @@ type sub struct {
 // after that.
 func (s *sub) over() bool { return s.state == "joined" || s.state == "ended" }
 
+// listLine is the sub-agent's line in the agents list. A fork between turns
+// is idle, waiting for a message or a /join, not done; and its turn count
+// would be its parent's as well, so it has none.
+func (s *sub) listLine() string {
+	if s.fork {
+		state := s.state
+		if state == "done" {
+			state = "idle, /join brings it back"
+		}
+		return fmt.Sprintf("agent %d · %s · %s · %s", s.n, state, costText(s.cost), oneLine(s.task))
+	}
+	return fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
+		s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task))
+}
+
 // subState is the model's part that concerns sub-agents.
 type subState struct {
 	subsOn     bool
@@ -183,7 +198,10 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 			s.task = j.Task
 		}
 		// A fork made before this program started is known only from here.
-		s.fork = s.fork || j.Fork
+		// An agent older than the fork field names it by its task alone,
+		// and agents outlive the TUI that started them; a session that is not
+		// a fork is refused by the join itself.
+		s.fork = s.fork || j.Fork || strings.HasPrefix(j.Task, "fork: ")
 		if !s.announced {
 			s.announced = true
 			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
@@ -332,8 +350,7 @@ func (m *model) agentsListView() string {
 	}
 	lines := []string{"main"}
 	for _, s := range m.subs {
-		lines = append(lines, fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
-			s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task)))
+		lines = append(lines, s.listLine())
 	}
 	for _, j := range m.jobs {
 		lines = append(lines, j.listLine())
