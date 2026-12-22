@@ -58,6 +58,9 @@ type options struct {
 	tier   string
 	// historyFile keeps sent messages between runs; "" keeps them in memory only.
 	historyFile string
+	// agentErr gives what the agent wrote to stderr, to show with the errors
+	// that say it failed; nil or "" shows nothing.
+	agentErr func() string
 }
 
 type (
@@ -91,6 +94,9 @@ type (
 	}
 	// agentGoneMsg says the agent process ended.
 	agentGoneMsg struct{}
+	// agentStderrMsg carries what the agent wrote to stderr, read off the
+	// event loop because it may wait for the last of it.
+	agentStderrMsg struct{ text string }
 	// detachedMsg says another client attached to the agent, which
 	// stops talking to this one.
 	detachedMsg struct{}
@@ -144,7 +150,10 @@ type model struct {
 	ready      bool
 	connecting bool
 	connErr    string
-	busy       bool
+	// stderrAsked: the agent's stderr was asked for and not found empty,
+	// so it is shown once whichever of the start error and the death is first.
+	stderrAsked bool
+	busy        bool
 	// unprompted is work the agent began on its own (a background job woke
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
@@ -469,6 +478,17 @@ func (m *model) note(text string) {
 	m.vp.GotoBottom()
 }
 
+// agentDetail is a command that reads the agent's stderr, which may sleep,
+// and delivers it as an agentStderrMsg; nil if there is no source.
+func (m *model) agentDetail() tea.Cmd {
+	f := m.opts.agentErr
+	if f == nil || m.stderrAsked {
+		return nil
+	}
+	m.stderrAsked = true
+	return func() tea.Msg { return agentStderrMsg{text: f()} }
+}
+
 // refresh redraws the conversation, staying at the bottom if it was there.
 func (m *model) refresh() {
 	atBottom := m.vp.AtBottom()
@@ -490,6 +510,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.connErr = errText(msg.err)
 			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
+			m.refresh()
+			return m, m.agentDetail()
 		} else {
 			m.sid = msg.sid
 			m.subsOn = msg.subs
@@ -719,6 +741,15 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
 		m.tr.settle()
 		m.layout()
+		return m, m.agentDetail()
+
+	case agentStderrMsg:
+		if msg.text == "" {
+			m.stderrAsked = false // nothing yet: a later death may find it
+		} else {
+			m.tr.add(entry{kind: kindError, text: msg.text})
+			m.refresh()
+		}
 		return m, nil
 
 	case escConfirm:
