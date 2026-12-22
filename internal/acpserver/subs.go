@@ -24,6 +24,8 @@ type subInfo struct {
 	task      string
 	tier      string
 	started   time.Time
+	// fork is set for a fork listed here: the driver can join it.
+	fork bool
 
 	mu sync.Mutex
 	// stopped is set when the driver cancelled the turn the parent started.
@@ -73,6 +75,8 @@ type subJSON struct {
 	Turns     int     `json:"turns"`
 	CostUSD   float64 `json:"costUSD"`
 	StartedAt string  `json:"startedAt"`
+	// Fork says the sub-agent is a fork, which the driver can join.
+	Fork bool `json:"fork,omitempty"`
 }
 
 func (s *server) listSubs(parent acp.SessionId) []subJSON {
@@ -82,7 +86,7 @@ func (s *server) listSubs(parent acp.SessionId) []subJSON {
 	out := []subJSON{}
 	for _, i := range infos {
 		i.mu.Lock()
-		out = append(out, subJSON{string(i.id), i.task, i.tier, i.state, i.turns, i.cost, i.started.UTC().Format(time.RFC3339)})
+		out = append(out, subJSON{string(i.id), i.task, i.tier, i.state, i.turns, i.cost, i.started.UTC().Format(time.RFC3339), i.fork})
 		i.mu.Unlock()
 	}
 	return out
@@ -184,6 +188,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	ev.Usage = info.watch(ev.Usage)
 	return pctx, ev, func(stop string, err error) bool {
 		info.finish(stop, err)
+		s.open.clear(id)
 		s.mu.Lock()
 		delete(s.busy, id)
 		delete(s.cancels, id)
@@ -213,7 +218,7 @@ func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agen
 		task = agent.CutBytes(task, 200)
 	}
 	id := acp.SessionId(fork.Meta.ID)
-	info := &subInfo{id: id, parent: parent, parentDir: parentDir, task: "fork: " + task, tier: fork.Meta.Tier, started: time.Now(), state: "done"}
+	info := &subInfo{id: id, parent: parent, parentDir: parentDir, task: "fork: " + task, tier: fork.Meta.Tier, started: time.Now(), state: "done", fork: true}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.subSessions || s.sessions[parent] == nil {

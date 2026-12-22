@@ -365,5 +365,26 @@ func TestForkStatusShowsItsTurnTime(t *testing.T) {
 	r.waitFor("started: forked from this conversation")
 	r.type_("/agents 1\r")
 	r.waitForFile("started")
-	r.waitFor("agent 1 · working (2s")
+	r.waitFor("agent 1 working… (2s")
+}
+
+// A fork the program learns of from the agent's list (it was made before a
+// restart) is still a fork: /join in its view joins it.
+func TestJoinAForkFromTheAgentsList(t *testing.T) {
+	m, f := forkModel(t)
+	m.subsOn = true
+	m.applySubs([]subJSON{{SessionId: "fork1", Task: "fork: look elsewhere", State: "done", Fork: true}})
+	s := m.subByID("fork1")
+	if s == nil {
+		t.Fatal("the fork is not listed")
+	}
+	m.switchTo(s)
+	cmd := typeLine(m, "/join")
+	if cmd == nil {
+		t.Fatalf("/join sent nothing:\n%s", text(m, m.cur()))
+	}
+	cmd()
+	if len(f.calls) == 0 || f.calls[len(f.calls)-1] != joinMethod {
+		t.Errorf("calls %v:\n%s", f.calls, text(m, m.cur()))
+	}
 }

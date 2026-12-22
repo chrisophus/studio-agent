@@ -103,3 +103,30 @@ func TestRunningCommandWithoutOutputSaysSo(t *testing.T) {
 		t.Fatalf("a finished command with no output must not say it:\n%s", out)
 	}
 }
+
+// ctrl+b is offered only where it does something: under a command that is
+// running, after its output, and not on the working line.
+func TestCtrlBIsOfferedUnderARunningCommandOnly(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width = 80
+	m.busy = true
+	m.tr.apply(acp.StartToolCall("c1", "sleep 9", acp.WithStartStatus(acp.ToolCallStatusInProgress)))
+	m.tr.apply(acp.UpdateToolCall("c1", acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("line 1\n"))})))
+	out := m.render()
+	i, j := strings.Index(out, "line 1"), strings.Index(out, "ctrl+b backgrounds it")
+	if i < 0 || j < i {
+		t.Fatalf("the hint must follow the running command's output:\n%s", out)
+	}
+	if strings.Contains(m.activityText(), "ctrl+b") {
+		t.Errorf("the working line offers ctrl+b: %q", m.activityText())
+	}
+	m.tr.apply(acp.UpdateToolCall("c1", acp.WithUpdateStatus(acp.ToolCallStatusCompleted)))
+	if out := m.render(); strings.Contains(out, "ctrl+b") {
+		t.Errorf("no command runs, yet ctrl+b is offered:\n%s", out)
+	}
+	m.busy = false
+	m.tr.apply(acp.StartToolCall("c2", "replayed, never finished", acp.WithStartStatus(acp.ToolCallStatusInProgress)))
+	if out := m.render(); strings.Contains(out, "ctrl+b") {
+		t.Errorf("an idle session offers ctrl+b:\n%s", out)
+	}
+}

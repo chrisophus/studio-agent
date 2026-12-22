@@ -39,6 +39,9 @@ var (
 	detachMax = 24 * time.Hour
 	// detachPoll is how often a kept agent looks whether anything runs.
 	detachPoll = time.Second
+	// detachNotifyWait is how long a takeover waits for the old client to take
+	// its detached notice before it closes the connection anyway.
+	detachNotifyWait = time.Second
 )
 
 // OnDetach is called once when a client asks the agent to keep running,
@@ -287,7 +290,18 @@ func (s *server) takeOver(l *link) {
 	s.cmu.Unlock()
 	slog.Info("a client attached")
 	if old != nil {
-		_ = old.conn.NotifyExtension(s.ctx, DetachedMethod, map[string]string{"reason": "attached elsewhere"})
+		// A client that stopped reading blocks the write once its buffer is
+		// full: wait for it a moment, then close the connection, which makes
+		// the blocked write fail.
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			_ = old.conn.NotifyExtension(s.ctx, DetachedMethod, map[string]string{"reason": "attached elsewhere"})
+		}()
+		select {
+		case <-sent:
+		case <-time.After(detachNotifyWait):
+		}
 		old.end()
 		// Release the old reader's wait for replies it can no longer send, so
 		// its connection finishes and its open questions move to the new client.
