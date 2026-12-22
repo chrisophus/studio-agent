@@ -31,7 +31,7 @@ Three consequences for this agent:
   driver cancels. The spend limit is the one the agent enforces itself, because
   only it knows what the next call may cost: it cuts `max_tokens` to what the
   rest pays for and ends the prompt when 4096 tokens no longer fit. The finish checks send the model back once with what was
-  flagged and its probability, and say the check can be wrong. The requester never sees the exchange: a reply marked `CHECK-WRONG:` is only logged.
+  flagged and its probability, and say the check can be wrong. The requester never sees the exchange: a reply marked `CHECK-WRONG:` is only logged. A trim check, asked every few calls once the context is large, adds a note when old command output looks spent; it is advice, rate-limited after a note.
 
 The numbers in the paper are the authors' own, on task sets of 63 to 600, and
 have not been reproduced here.
