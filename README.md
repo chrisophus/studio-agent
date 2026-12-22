@@ -1039,7 +1039,9 @@ From the detach on, the agent listens on that Unix socket
 both when it exits. `studio-agent attach <session>` is `acp` through that
 socket when an agent holds the session, and a fresh `acp` when none does
 (`-resume` in the terminal client starts it). Through it, `session/load` of a
-session mid-turn replays the conversation as last saved. The running turn is
+session mid-turn replays the conversation as last saved, then sends a
+`tool_call` for each command of the turn still running, with its output so
+far, so that their later updates have a call to apply to. The running turn is
 reported as a woken one (`_studio-agent/woken_turn` with `running: true`,
 then `false` at its end), and a prompt steers it. The TUI shows such a turn
 as working, and what is typed meanwhile as queued steers. `session/list` marks a
@@ -1048,7 +1050,8 @@ session that a live one holds, and names the `attach` command.
 
 One client talks to the agent at a time. A second one that attaches takes
 over. The first gets `_studio-agent/detached` (`{"reason": "attached
-elsewhere"}`), and nothing more is sent to it. An open permission question
+elsewhere"}`), and nothing more is sent to it; a client that does not read it
+within a second is cut off all the same. An open permission question
 moves to the new client. Keeping applies to one connection: a client that
 attached and then leaves without `detach` ends the agent, as quitting does.
 

@@ -325,6 +325,15 @@ it through a Unix socket that it opens at the detach.
   conversation would race with the turn writing it. The turn is then reported
   as a woken one, so the existing handling of turns the agent began on its own
   applies.
+- A turn saves a bash call only when it ends, so the replay lacks the calls
+  running at the load, and a reply's calls are saved together once all have
+  finished. The server keeps each session's calls (command and output so far,
+  `calls.go`) until the turn ends, a finished one with its final output and
+  status, and sends them as `tool_call` updates after the replay, leaving out
+  those the replay already shows. It does this under the lock that records and
+  sends the live updates, so a call is not missed or doubled. This was chosen over having the client
+  turn an update for an unknown call into a call: the client would not know
+  the command's title.
 - `studio-agent stop` sends SIGTERM rather than a shutdown request over the
   socket, because connecting would take the agent from an attached client.
   SIGTERM already cancels the turns, stops the jobs and closes the sessions.

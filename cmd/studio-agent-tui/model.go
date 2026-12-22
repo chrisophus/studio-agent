@@ -433,9 +433,16 @@ func (m *model) layout() {
 	// a long cwd can wrap the status bar onto more than one line; every view
 	// draws it
 	inputH += m.statusH - 1
+	// Whether the view was at the bottom is read before resizing it: a
+	// shorter view (a queued message, the jobs line) would otherwise end above
+	// the bottom and stop following what comes in.
+	atBottom := m.vp.AtBottom()
 	m.vp.Width = m.width
 	m.vp.Height = max(m.height-inputH-1, 3)
-	m.refresh()
+	m.vp.SetContent(m.render())
+	if atBottom {
+		m.vp.GotoBottom()
+	}
 }
 
 // note adds a note and scrolls to the bottom so it is seen.
@@ -1529,7 +1536,7 @@ func (m *model) View() string {
 	} else if m.quitAsk != nil {
 		bottom = m.quitView()
 	} else if m.jobView != nil {
-		return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.jobViewView()
+		return m.vp.View() + "\n" + m.moreBelow() + "\n" + m.statusLine() + "\n" + m.jobViewView()
 	}
 	if line := m.queueLine(); line != "" {
 		bottom = line + "\n" + bottom
@@ -1542,7 +1549,17 @@ func (m *model) View() string {
 			bottom += "\n" + line
 		}
 	}
-	return m.vp.View() + "\n\n" + m.statusLine() + "\n" + m.completionView() + bottom + m.agentsListView()
+	return m.vp.View() + "\n" + m.moreBelow() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom + m.agentsListView()
+}
+
+// moreBelow is the line between the conversation and the status bar: blank at
+// the bottom, and scrolled up, how much is below and how to get there.
+func (m *model) moreBelow() string {
+	if m.vp.AtBottom() {
+		return ""
+	}
+	n := m.vp.TotalLineCount() - m.vp.YOffset - m.vp.Height
+	return toolSty.Render(fmt.Sprintf(" ↓ %d more lines below · pgdown or scroll down", n))
 }
 
 // agentDied says the conversation ended because the agent process did.
