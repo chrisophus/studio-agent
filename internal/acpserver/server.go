@@ -430,7 +430,8 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if working {
 		history = sess.SavedHistory
 	}
-	for _, u := range replay(history()) {
+	parts := history()
+	for _, u := range replay(parts) {
 		if err := s.update(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
 			return acp.LoadSessionResponse{}, err
 		}
@@ -1261,6 +1262,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		ev.Usage = info.watch(ev.Usage)
 	}
 	res, err := sess.Prompt(ctx, text, images, ev)
+	s.open.clear(p.SessionId)
 	s.mu.Lock()
 	switch {
 	case !woke:
@@ -1376,7 +1378,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 			content := append([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))}, snap.after()...)
 			s.open.mu.Lock()
 			defer s.open.mu.Unlock()
-			s.open.end(sid, id)
+			s.open.end(sid, id, output, exit, took, exit != 0)
 			send(acp.UpdateToolCall(acp.ToolCallId(id),
 				acp.WithUpdateStatus(status),
 				acp.WithUpdateContent(content),
