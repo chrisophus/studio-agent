@@ -73,7 +73,7 @@ func bashArgs(command, first string) []string {
 //
 // While it runs, progress (when not nil) is called with the output so far,
 // capped as the final output is and without the status line, at most once per
-// progressEvery and only when the output has grown. It is not called after
+// ProgressEvery and only when the output has grown. It is not called after
 // runBash has returned.
 func runBash(ctx context.Context, command, cwd, first string, prefix []string, timeoutS int, env []string, logPath string, progress func(string), fg *fgCmd, adopt adoptFunc) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
@@ -202,11 +202,12 @@ func capOutput(out string, size int64, logPath string) (string, bool) {
 		out[:half], size-int64(outputCap), logPath, out[len(out)-half:]), true
 }
 
-// progressEvery is how often a running command's output so far is reported.
-var progressEvery = time.Second
+// ProgressEvery is how often a running command's output so far is reported
+// (a variable so that tests can shorten it).
+var ProgressEvery = time.Second
 
 // watchOutput reports the log file's text so far to progress every
-// progressEvery while it keeps growing. The returned function stops it and
+// ProgressEvery while it keeps growing. The returned function stops it and
 // waits until no report is in flight.
 func watchOutput(logPath string, progress func(string)) (stop func()) {
 	if progress == nil {
@@ -215,7 +216,7 @@ func watchOutput(logPath string, progress func(string)) (stop func()) {
 	done, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
-		t := time.NewTicker(progressEvery)
+		t := time.NewTicker(ProgressEvery)
 		defer t.Stop()
 		var last int64
 		for {

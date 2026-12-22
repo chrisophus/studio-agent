@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
-	wait := "touch started; while [ ! -f go ]; do sleep 0.05; done; echo waited"
+	wait := "touch started; while [ ! -f go ]; do sleep 0.05; done; echo done-$((6*7))"
 	first := newRigWith(t, home, options{}, fakellm.Step{Commands: []string{wait}}, fakellm.Step{Text: "the turn's reply"})
 	first.waitFor("ready")
 	first.type_("work on it\r")
@@ -62,8 +63,15 @@ func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
 	// one line: the layout counts it as one.
 	second.p.Send(tea.WindowSizeMsg{Width: 250, Height: 30})
 	second.waitFor("work on it")
+	// The command is still running: it shows, though the turn has not saved it.
+	second.waitFor("touch started")
+	if strings.Contains(second.scr.text(), "the turn's reply") {
+		t.Fatal("the reply showed before the command ended")
+	}
 	if err := os.WriteFile(filepath.Join(first.cwd, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The command's end applies to the call the TUI was told of.
+	second.waitFor("done-42")
 	second.waitFor("the turn's reply")
 }
