@@ -146,7 +146,8 @@ func (s *Session) relatedInput(text string, qs []decide.Question) string {
 // conversation, and that it asks for work at all; each is -1 when it could
 // not tell.
 func (s *Session) related(ctx context.Context, text string) (continues, task float64) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Sized for up to ~24k tokens of input, like one trim-check window.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	qs := []decide.Question{{Name: "continues", Ask: relatedQuestion}, {Name: "task", Ask: taskQuestion}}
 	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, s.relatedInput(text, qs), qs)
