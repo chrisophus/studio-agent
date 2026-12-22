@@ -240,6 +240,12 @@ type Session struct {
 	// status line carries.
 	warned  bool
 	warning string
+	// trimAsked is the turn of the last trim question; trimNoted is whether a
+	// trim note was sent and not answered by an edit, trimNotedAt the lowest
+	// context since then (see trimNote).
+	trimAsked   int
+	trimNoted   bool
+	trimNotedAt int64
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
 	// lastPromptOK is whether the last prompt ended with the model's reply,
@@ -1539,6 +1545,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.editEvent("unusable", stat, nil)
 		}
 		if edited != nil {
+			s.trimNoted = false
 			edit = stat
 			edit.contextBefore = s.Meta.Context
 			editCommands = editCommands[:0:0]
@@ -1563,6 +1570,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		note += s.bud.note(s.Cost())
 		note += s.takeWarning()
+		if edited == nil {
+			// After an edit the context figure is stale until the next call.
+			note += s.trimNote(ctx)
+		}
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()
