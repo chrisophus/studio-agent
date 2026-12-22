@@ -184,6 +184,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	ev.Usage = info.watch(ev.Usage)
 	return pctx, ev, func(stop string, err error) bool {
 		info.finish(stop, err)
+		s.open.clear(id)
 		s.mu.Lock()
 		delete(s.busy, id)
 		delete(s.cancels, id)
