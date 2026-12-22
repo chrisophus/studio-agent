@@ -268,7 +268,7 @@ func TestSandboxedJobStartsWhileTheSessionSaves(t *testing.T) {
 func TestJobReminderComesOncePerJob(t *testing.T) {
 	f := fakellm.New(t,
 		fakellm.Step{Text: "r1"}, fakellm.Step{Text: "r1 again"}, // turn 1: note, second call
-		fakellm.Step{Text: "r2"}, // turn 2: no note, one call
+		fakellm.Step{Text: "r2"},                                 // turn 2: no note, one call
 		fakellm.Step{Text: "r3"}, fakellm.Step{Text: "r3 again"}) // turn 3: note for the new job
 	s, err := New(guidedConfig(t, f, nil, nil), Options{Cwd: t.TempDir()})
 	if err != nil {
