@@ -1,6 +1,7 @@
 # Plan: keep the agent running after the TUI quits, and reattach
 
-Status: proposed, nothing built. One PR per step below.
+Status: step 1 built (the PR that adds this plan); steps 2 and 3 to come,
+one PR each.
 
 ## What the user sees
 
@@ -41,14 +42,14 @@ Status: proposed, nothing built. One PR per step below.
 - The TUI starts the agent with `Setsid`, so closing the terminal (SIGHUP to
   its process group) does not kill it. The agent never reads the terminal.
 - Add `_studio-agent/detach`. On that request the server sets `detached`,
-  moves its stderr to the session's log file, and starts listening (step 2).
+  moves its stderr to `<home>/agents/<pid>.log`, and starts listening (step 2).
   When stdin then ends, `Serve` does not close the sessions or cancel the
   prompts.
 - Put `s.conn` behind a holder, `client()`, which is nil while detached:
   - `SessionUpdate` and `NotifyExtension` with no client are dropped. The
     session's own files already record the conversation.
   - `RequestPermission` with no client answers no ("no one is attached to
-    ask"), and the model is told so. See the open question below.
+    ask"), and the model is told so. See decision 1 below.
   - `promptContext` cancels on the holder's "client gone and not detached".
 - Lifetime: a detached agent exits once nothing runs (no turn, no sub-agent
   at work, no job) and no client has attached for 10 minutes, or after 24
@@ -94,15 +95,27 @@ Status: proposed, nothing built. One PR per step below.
 - e2e test: quit with `k` during a turn, then `-resume`. The turn's reply
   arrives in the new TUI.
 
-## Open questions
+## Decisions
 
-1. A permission question while no one is attached: refuse it (as above, so
-   the turn goes on without that command), or hold the turn until someone
-   attaches (within the 24h limit)? Refusing is simpler and never hangs.
-   Holding is closer to what the user would have answered.
-2. After its work is done, should a kept agent wait 10 minutes for a
-   reattach, or exit at once? Waiting keeps forks and their prompt caches
-   warm. Exiting frees memory sooner. `-resume` works either way, since an
-   exited agent's sessions reload from their files.
-3. Should anything tell you when a kept agent finishes (herdr notification,
-   macOS notification, nothing)?
+1. A permission question while no one is attached is refused, and the model
+   is told no one was there to ask (`agent.ConfirmUnattended`). Refusing
+   never hangs a turn.
+2. A kept agent waits 10 minutes after its work is done for a reattach,
+   which keeps forks and their prompt caches warm, then exits. It also exits
+   24 hours after its client left, running or not.
+3. Nothing tells you when a kept agent finishes, for now; `-list` (step 2)
+   shows which are still running.
+
+## Built in step 1
+
+- `_studio-agent/detach` (`internal/acpserver/detach.go`) replies `{pid}`.
+  The client then closes its pipes. The drain of replies at end of input no
+  longer waits for a client that has gone, and the server's updates go
+  through `client()`, nil once a kept agent's client has left.
+- `studio-agent acp` sets `acpserver.OnDetach`: SIGPIPE and SIGHUP are
+  ignored, and stderr moves to `<home>/agents/<pid>.log`.
+- The TUI starts the agent with `Setsid`. Nothing in the TUI sends
+  `detach` yet (step 3).
+- Checked by hand: an `acp` agent detached, its stdout and stderr closed,
+  then a prompt: the agent, reparented to pid 1, ran the turn, wrote its
+  reply to the session's transcript, and logged to the file.
