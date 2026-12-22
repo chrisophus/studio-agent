@@ -121,6 +121,7 @@ var (
 const toolTail = 8
 
 type model struct {
+	statusH    int         // rendered height of the status bar at the last layout
 	guard      *mouseGuard // set by main; esc waits a moment for it to rule out a cut mouse report
 	md         mdRenderer
 	conn       conn
@@ -410,6 +411,7 @@ func (m *model) layout() {
 		return
 	}
 	m.input.SetWidth(m.width - 2)
+	m.statusH = lipgloss.Height(m.statusLine())
 	inputH := m.input.Height() + 4 + m.completionHeight() // box borders + blank line + status bar + list
 	if m.jobsLine() != "" {
 		inputH++
@@ -428,7 +430,7 @@ func (m *model) layout() {
 		inputH = strings.Count(m.quitView(), "\n") + 1
 	} else {
 		// a long cwd can wrap the status bar onto more than one line
-		inputH += lipgloss.Height(m.statusLine()) - 1
+		inputH += m.statusH - 1
 	}
 	m.vp.Width = m.width
 	m.vp.Height = max(m.height-inputH-1, 3)

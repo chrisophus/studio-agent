@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/charmbracelet/lipgloss"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
@@ -87,5 +89,26 @@ func TestWrappedStatusBarStillFitsTheWindow(t *testing.T) {
 	m.layout()
 	if got := strings.Count(m.View(), "\n") + 1; got != want || got > 20 {
 		t.Errorf("view is %d lines, want %d (window 20)", got, want)
+	}
+}
+
+// The status text grows while a turn runs (elapsed time, streamed tokens)
+// without any event that calls layout; Update must re-measure it.
+func TestStatusBarGrowingWhileWorkingStillFitsTheWindow(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	m.Update(connectedMsg{sid: "s"})
+	m.busy = true
+	m.busySince = time.Now()
+	m.layout()
+	before := m.vp.Height
+	m.busySince = time.Now().Add(-10 * time.Minute)
+	m.sessionCwd = strings.Repeat("d", 24)
+	m.Update(workTickMsg{gen: m.workGen})
+	if h := lipgloss.Height(m.statusLine()); h < 2 {
+		t.Skipf("status bar did not wrap (%d line)", h)
+	}
+	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+		t.Errorf("view is %d lines, window is 20 (viewport was %d, now %d)", got, before, m.vp.Height)
 	}
 }
