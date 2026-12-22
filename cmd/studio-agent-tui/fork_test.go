@@ -365,5 +365,5 @@ func TestForkStatusShowsItsTurnTime(t *testing.T) {
 	r.waitFor("started: forked from this conversation")
 	r.type_("/agents 1\r")
 	r.waitForFile("started")
-	r.waitFor("agent 1 · working (2s")
+	r.waitFor("agent 1 working… (2s")
 }

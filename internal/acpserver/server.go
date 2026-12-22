@@ -77,6 +77,8 @@ type server struct {
 	// sendWaits counts, per session blocked in `send`, the sessions it waits for.
 	replies   map[acp.SessionId]reply
 	sendWaits map[acp.SessionId]map[acp.SessionId]int
+	// open holds the calls of running turns that have not ended.
+	open openCalls
 }
 
 // newServer is a server with no client yet.
@@ -433,10 +435,30 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if working {
 		history = sess.SavedHistory
 	}
-	for _, u := range replay(history()) {
+	parts := history()
+	for _, u := range replay(parts) {
 		if err := s.update(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
 			return acp.LoadSessionResponse{}, err
 		}
+	}
+	if working {
+		// The turn saves a call only when it ends: the calls running now are
+		// sent after the replay, so that their updates have a call to apply to.
+		saved := map[string]bool{}
+		for _, part := range parts {
+			if part.Kind == llm.PartCall {
+				saved[part.Call.ID] = true
+			}
+		}
+		s.open.mu.Lock()
+		s.open.forget(p.SessionId, saved)
+		for _, u := range s.open.updates(p.SessionId) {
+			if err := s.update(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
+				s.open.mu.Unlock()
+				return acp.LoadSessionResponse{}, err
+			}
+		}
+		s.open.mu.Unlock()
 	}
 	s.sendCommands(ctx, p.SessionId, sess)
 	s.mu.Lock()
@@ -1256,6 +1278,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		ev.Usage = info.watch(ev.Usage)
 	}
 	res, err := sess.Prompt(ctx, text, images, ev)
+	s.open.clear(p.SessionId)
 	s.mu.Lock()
 	s.replies[p.SessionId] = reply{res.Text, res.Stop, err}
 	switch {
@@ -1327,6 +1350,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 	// What each running command found in the tree before it started.
 	var snapMu sync.Mutex
 	snaps := map[string]*snapshot{}
+	sid := id // the call events below name their call id id
 	ev := agent.Events{
 		Steered:  func(ids []string) { s.notifySteered(id, ids) },
 		Deadline: deadline,
@@ -1341,6 +1365,9 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 				snaps[id] = snap
 				snapMu.Unlock()
 			}
+			s.open.mu.Lock()
+			defer s.open.mu.Unlock()
+			s.open.begin(sid, id, command, timeoutS)
 			send(acp.StartToolCall(acp.ToolCallId(id), title(command),
 				acp.WithStartKind(acp.ToolKindExecute),
 				acp.WithStartStatus(acp.ToolCallStatusInProgress),
@@ -1349,6 +1376,9 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 		// Each update carries all the output so far: a tool call update's
 		// content replaces the content before it.
 		ToolOutput: func(id, output string) {
+			s.open.mu.Lock()
+			defer s.open.mu.Unlock()
+			s.open.output(sid, id, output)
 			send(acp.UpdateToolCall(acp.ToolCallId(id),
 				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))})))
 		},
@@ -1363,6 +1393,9 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 			delete(snaps, id)
 			snapMu.Unlock()
 			content := append([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))}, snap.after()...)
+			s.open.mu.Lock()
+			defer s.open.mu.Unlock()
+			s.open.end(sid, id, output, exit, took, exit != 0)
 			send(acp.UpdateToolCall(acp.ToolCallId(id),
 				acp.WithUpdateStatus(status),
 				acp.WithUpdateContent(content),

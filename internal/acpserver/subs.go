@@ -185,6 +185,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	ev.Usage = info.watch(ev.Usage)
 	return pctx, ev, func(text, stop string, err error) bool {
 		info.finish(stop, err)
+		s.open.clear(id)
 		s.mu.Lock()
 		// Recorded before busy clears, so a `send` waiting on this turn reads it.
 		s.replies[id] = reply{text, stop, err}

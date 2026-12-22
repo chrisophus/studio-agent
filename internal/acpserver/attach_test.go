@@ -63,14 +63,21 @@ func shortHome(t *testing.T) string {
 // command's work directory and a channel closed when Serve returns.
 func keptMidTurn(t *testing.T, command string) (id acp.SessionId, sessDir, work string, served <-chan struct{}) {
 	t.Helper()
+	return keptSteps(t,
+		fakellm.Step{Commands: []string{command}},
+		fakellm.Step{Text: "All done while you were away."},
+	)
+}
+
+// keptSteps is keptMidTurn for a turn of the given model replies; the turn
+// must create the file "started" in its work directory.
+func keptSteps(t *testing.T, steps ...fakellm.Step) (id acp.SessionId, sessDir, work string, served <-chan struct{}) {
+	t.Helper()
 	shortLife(t)
 	llm.Retries = 0
 	shortHome(t)
 	t.Setenv("TEST_KEY", "k")
-	f := fakellm.New(t,
-		fakellm.Step{Commands: []string{command}},
-		fakellm.Step{Text: "All done while you were away."},
-	)
+	f := fakellm.New(t, steps...)
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
 		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
 	}}
@@ -237,5 +244,100 @@ func TestSessionHeldByAnotherAgentIsRefused(t *testing.T) {
 	ln.Close()
 	if _, err := other.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir(), McpServers: []acp.McpServer{}}); err != nil {
 		t.Errorf("load once that agent's socket is gone: %v", err)
+	}
+}
+
+// A client that stopped reading must not keep another from attaching: its
+// full connection blocks the agent's writes, and the takeover closes it
+// after a moment all the same.
+func TestAttachTakesOverFromAClientThatStoppedReading(t *testing.T) {
+	old := detachNotifyWait
+	detachNotifyWait = 200 * time.Millisecond
+	pe := agent.ProgressEvery
+	agent.ProgressEvery = 20 * time.Millisecond
+	t.Cleanup(func() { detachNotifyWait = old; agent.ProgressEvery = pe })
+	// Each update carries all the output so far, so the first client's
+	// connection fills up quickly.
+	id, dir, work, _ := keptMidTurn(t, "touch started; for i in $(seq 12); do head -c 100000 /dev/zero | tr '\\0' x; sleep 0.25; done; touch finished")
+	h, ok := agent.ReadHolder(dir)
+	if !ok {
+		t.Fatal("no live agent")
+	}
+	c, err := net.Dial("unix", h.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	load, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/load",
+		"params": acp.LoadSessionRequest{SessionId: id, Cwd: work, McpServers: []acp.McpServer{}}})
+	init, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}})
+	if _, err := c.Write(append(append(init, '\n'), append(load, '\n')...)); err != nil {
+		t.Fatal(err)
+	}
+	// It never reads. Let the output fill its connection.
+	time.Sleep(1500 * time.Millisecond)
+
+	rec := newAttachRec()
+	conn, _ := dial(t, dir, rec)
+	loaded := make(chan error, 1)
+	go func() {
+		_, err := conn.LoadSession(context.Background(), acp.LoadSessionRequest{SessionId: id, Cwd: work, McpServers: []acp.McpServer{}})
+		loaded <- err
+	}()
+	select {
+	case err := <-loaded:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second client's load was not answered while the first one stopped reading")
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		rec.mu.Lock()
+		text := rec.text.String()
+		rec.mu.Unlock()
+		if strings.Contains(text, "All done while you were away.") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the turn's reply did not reach the second client")
+		}
+	}
+}
+
+// A client that loads a session mid-turn is sent each call once: the saved
+// ones by the replay, the finished and the running one of the reply at work
+// by the registry.
+func TestLoadMidTurnSendsEachCallOnce(t *testing.T) {
+	id, dir, work, _ := keptSteps(t,
+		fakellm.Step{Commands: []string{"true"}},
+		fakellm.Step{Commands: []string{"true", "touch started; sleep 2"}},
+		fakellm.Step{Text: "All done while you were away."},
+	)
+	rec := newAttachRec()
+	conn, _ := dial(t, dir, rec)
+	if _, err := conn.LoadSession(context.Background(), acp.LoadSessionRequest{SessionId: id, Cwd: work, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	count := map[acp.ToolCallId]int{}
+	var order []acp.ToolCallId
+	for _, u := range rec.updates {
+		if u.ToolCall != nil {
+			if count[u.ToolCall.ToolCallId] == 0 {
+				order = append(order, u.ToolCall.ToolCallId)
+			}
+			count[u.ToolCall.ToolCallId]++
+		}
+	}
+	if len(order) != 3 {
+		t.Fatalf("tool calls shown = %v, want three different ones", order)
+	}
+	for id, n := range count {
+		if n != 1 {
+			t.Errorf("call %s was started %d times, want once", id, n)
+		}
 	}
 }
