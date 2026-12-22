@@ -35,7 +35,7 @@ func keepProcess() {
 		}
 	}()
 	path := detachLog(os.Getpid())
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		slog.Warn("no log for the kept agent", "err", err)
 		return
 	}

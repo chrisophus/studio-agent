@@ -389,8 +389,13 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	s.mu.Lock()
 	working := s.busy[p.SessionId]
 	if working {
-		s.adopted[p.SessionId] = true
-		s.waking[p.SessionId] = true
+		// Only a running prompt clears these marks at its end; a session
+		// busy for another reason (compacting, a config change, another
+		// load) is replayed as it stands and not marked.
+		if _, running := s.cancels[p.SessionId]; running {
+			s.adopted[p.SessionId] = true
+			s.waking[p.SessionId] = true
+		}
 	} else {
 		s.busy[p.SessionId] = true
 	}

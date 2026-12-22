@@ -203,6 +203,12 @@ func (s *server) listen() error {
 	if err != nil {
 		return err
 	}
+	// Only the user may connect: the socket lets its client run the agent.
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(path)
+		return err
+	}
 	s.cmu.Lock()
 	s.listener, s.socket = ln, path
 	s.cmu.Unlock()
@@ -283,6 +289,9 @@ func (s *server) takeOver(l *link) {
 	if old != nil {
 		_ = old.conn.NotifyExtension(s.ctx, DetachedMethod, map[string]string{"reason": "attached elsewhere"})
 		old.end()
+		// Release the old reader's wait for replies it can no longer send, so
+		// its connection finishes and its open questions move to the new client.
+		old.keep.Do(func() { close(old.kept) })
 	}
 	select {
 	case s.changed <- struct{}{}:
