@@ -70,7 +70,7 @@ func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
 	}
 	// The turn the first client started is shown as running, and what is
 	// typed meanwhile waits as a queued steer until the model reads it.
-	second.waitFor("working (")
+	second.waitFor("Working… (")
 	// Quitting asks, listing the running turn, and offers to keep it going.
 	for _, quit := range []string{"/quit\r", "\x04"} {
 		second.type_(quit)

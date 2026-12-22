@@ -144,6 +144,7 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 	m.tr = transcript{entries: slices.Clone(p.tr.entries), usage: p.tr.usage}
 	m.tr.settle()
 	m.busy, m.cancelling, m.unprompted, m.turnFailed, m.wokenBusy = false, false, false, false, false
+	m.lastDone = time.Time{}
 	m.dropSuggestion(false)
 	m.subState = subState{subsOn: p.subs.subsOn}
 	m.running = nil
@@ -237,6 +238,7 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	m.dropSuggestion(false)
 	m.busySince, m.streamed = p.busySince, p.streamed
 	m.subState, m.running, m.sess = p.subs, p.running, p.sess
+	m.lastDone = time.Time{}
 	m.switchTo(m.viewing)
 	kept := fmt.Sprintf("side thread %s %s", msg.fork, ended)
 	switch {

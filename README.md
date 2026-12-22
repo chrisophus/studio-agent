@@ -988,8 +988,9 @@ most 8 jobs run at once. A job lasts only as long as the agent process: `studio-
 drivers such as Sandbox Studio that start the agent for each turn, end its
 jobs with the turn. So the prompt tells the model to `job wait` for a result
 it needs, and a model that ends its turn with a job still running is told so
-once (which jobs, and that they may end now) and may wait for it, stop it, or
-say in its reply that it runs.
+once per job (which jobs, and that they may end now) and may wait for it, stop
+it, or say in its reply that it runs. Later turns that end with the same job
+running add no note and no extra model call; a job started later gets its own.
 
 The model does not read that output as it comes; the decision model does.
 Each new stretch of output (once it has been quiet for 2 seconds, or 5
@@ -1471,7 +1472,7 @@ Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 - keeps a transcript for each sub-agent, routing updates by session id, and
   marks each start and end in the main transcript (`agent 1 started: <task>`,
   `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`);
-- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
+- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. When the agent process ends, the error on screen includes the last lines of its stderr (and the log path if they are cut). Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
 - `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
   above the input box: up and down choose, enter switches, esc closes.
   `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`

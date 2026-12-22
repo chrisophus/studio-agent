@@ -58,6 +58,9 @@ type options struct {
 	tier   string
 	// historyFile keeps sent messages between runs; "" keeps them in memory only.
 	historyFile string
+	// agentErr gives what the agent wrote to stderr, to show with the errors
+	// that say it failed; nil or "" shows nothing.
+	agentErr func() string
 }
 
 type (
@@ -91,6 +94,9 @@ type (
 	}
 	// agentGoneMsg says the agent process ended.
 	agentGoneMsg struct{}
+	// agentStderrMsg carries what the agent wrote to stderr, read off the
+	// event loop because it may wait for the last of it.
+	agentStderrMsg struct{ text string }
 	// detachedMsg says another client attached to the agent, which
 	// stops talking to this one.
 	detachedMsg struct{}
@@ -114,7 +120,12 @@ var (
 	statusSt = lipgloss.NewStyle().Reverse(true).Bold(true).Padding(0, 1)
 	inputSty = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
 	boxSty   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
+	workSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true)
 )
+
+// workFrames is the glyph before a running turn's line, one a second, so the
+// line moves and is seen.
+var workFrames = []string{"·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"}
 
 // toolTail is how many lines of a call's output show unless the user asks to
 // see all of it (ctrl+o).
@@ -139,7 +150,10 @@ type model struct {
 	ready      bool
 	connecting bool
 	connErr    string
-	busy       bool
+	// stderrAsked: the agent's stderr was asked for and not found empty,
+	// so it is shown once whichever of the start error and the death is first.
+	stderrAsked bool
+	busy        bool
 	// unprompted is work the agent began on its own (a background job woke
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
@@ -153,8 +167,12 @@ type model struct {
 	// in since, and which one-second tick chain is current.
 	busySince time.Time
 	streamed  int
-	workGen   int
-	expanded  bool
+	// lastTook and lastDone are how long the last turn of the session on
+	// screen took and when it ended, for the line above the status bar.
+	lastTook time.Duration
+	lastDone time.Time
+	workGen  int
+	expanded bool
 	// perm is the question the agent is waiting on, if any.
 	perm *permMsg
 	// quitAsk is what quitting would stop (a turn, sub-agents, open forks,
@@ -379,13 +397,22 @@ func (m *model) connect() tea.Cmd {
 }
 
 // promptCmd sends a prompt, or a steer when steer is set; steerID names a
-// steer the user may take back.
-func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID string) tea.Cmd {
+// steer the user may take back. images are files dropped into the message,
+// read and sent with it.
+func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID string, images ...string) tea.Cmd {
 	// Decided now: by the time the turn ends another session may be on screen
 	// (/fork), and the turn still ended in this one.
 	isSub := sid != m.sid
 	return func() tea.Msg {
 		req := acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
+		for _, p := range images {
+			mime, data, err := loadImage(p)
+			if err != nil {
+				req.Prompt = append(req.Prompt, acp.TextBlock("[the client could not attach "+p+": "+err.Error()+"]"))
+				continue
+			}
+			req.Prompt = append(req.Prompt, acp.ImageBlock(data, mime))
+		}
 		if steer {
 			req.Meta = acp.Meta{"steer": json.RawMessage("true")}
 			if steerID != "" {
@@ -452,6 +479,17 @@ func (m *model) note(text string) {
 	m.vp.GotoBottom()
 }
 
+// agentDetail is a command that reads the agent's stderr, which may sleep,
+// and delivers it as an agentStderrMsg; nil if there is no source.
+func (m *model) agentDetail() tea.Cmd {
+	f := m.opts.agentErr
+	if f == nil || m.stderrAsked {
+		return nil
+	}
+	m.stderrAsked = true
+	return func() tea.Msg { return agentStderrMsg{text: f()} }
+}
+
 // refresh redraws the conversation, staying at the bottom if it was there.
 func (m *model) refresh() {
 	atBottom := m.vp.AtBottom()
@@ -473,6 +511,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.connErr = errText(msg.err)
 			m.tr.add(entry{kind: kindError, text: "could not start a session: " + errText(msg.err)})
+			m.refresh()
+			return m, m.agentDetail()
 		} else {
 			m.sid = msg.sid
 			m.subsOn = msg.subs
@@ -682,6 +722,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.parkedTurnDone(msg)
 			return m, nil
 		}
+		if m.busy && !m.busySince.IsZero() {
+			m.lastTook, m.lastDone = time.Since(m.busySince), time.Now()
+		}
 		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
@@ -727,6 +770,15 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy, m.perm, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, false, true, false
 		m.tr.settle()
 		m.layout()
+		return m, m.agentDetail()
+
+	case agentStderrMsg:
+		if msg.text == "" {
+			m.stderrAsked = false // nothing yet: a later death may find it
+		} else {
+			m.tr.add(entry{kind: kindError, text: msg.text})
+			m.refresh()
+		}
 		return m, nil
 
 	case escConfirm:
@@ -1260,7 +1312,10 @@ func (m *model) send(text string) tea.Cmd {
 		m.vp.GotoBottom()
 		m.refresh()
 		m.layout()
-		return tea.Batch(tick, m.promptCmd(sb.id, text, steer, steerID))
+		imgs := droppedImages(text)
+		attached(&sb.tr, imgs)
+		m.refresh()
+		return tea.Batch(tick, m.promptCmd(sb.id, text, steer, steerID, imgs...))
 	}
 	m.turnFailed = false
 	steer := m.busy
@@ -1281,7 +1336,17 @@ func (m *model) send(text string) tea.Cmd {
 	m.vp.GotoBottom()
 	m.refresh()
 	m.layout()
-	return tea.Batch(tick, m.promptCmd(m.sid, text, steer, steerID))
+	imgs := droppedImages(text)
+	attached(&m.tr, imgs)
+	m.refresh()
+	return tea.Batch(tick, m.promptCmd(m.sid, text, steer, steerID, imgs...))
+}
+
+// attached notes in tr each image sent with a message.
+func attached(tr *transcript, images []string) {
+	for _, p := range images {
+		tr.add(entry{kind: kindNote, text: "image attached: " + filepath.Base(p)})
+	}
 }
 
 // permKey answers the agent's question: the number of an option, or the
@@ -1455,10 +1520,13 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
 		sty = failSty
 	}
 	s := sty.Render(mark) + " " + toolSty.Render("$ "+e.title)
-	if working && strings.TrimSpace(e.text) == "" && e.status == acp.ToolCallStatusInProgress {
+	running := working && e.status == acp.ToolCallStatusInProgress
+	// ctrl+b is offered where it applies: under the command it moves.
+	const bg = "  ctrl+b backgrounds it"
+	if running && strings.TrimSpace(e.text) == "" {
 		// Output streams in as the command writes it; until then say so, or
 		// ctrl-o seems to show only the commands before this one.
-		return wrap.Render(s + "\n" + dim.Render("  no output yet"))
+		return wrap.Render(s + "\n" + dim.Render("  no output yet") + "\n" + dim.Render(bg))
 	}
 	if out := strings.TrimRight(e.text, "\n"); out != "" {
 		lines := strings.Split(out, "\n")
@@ -1470,6 +1538,9 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
 			s += "\n" + dim.Render("  "+l)
 		}
 	}
+	if running {
+		s += "\n" + dim.Render(bg)
+	}
 	return wrap.Render(s)
 }
 
@@ -1479,10 +1550,7 @@ func (m *model) statusLine() string {
 		st := "ready"
 		switch {
 		case sb.state == "running":
-			st = "working (esc stops · ctrl+b backgrounds commands)"
-			if !sb.since.IsZero() {
-				st = "working (" + workText(time.Since(sb.since), sb.streamed) + " · esc stops · ctrl+b backgrounds commands)"
-			}
+			st = "working"
 			if sb.joinWait {
 				st += " · joins when the turn ends"
 			}
@@ -1506,7 +1574,7 @@ func (m *model) statusLine() string {
 		case m.perm != nil:
 			parts = append(parts, "waiting for you")
 		case m.busy:
-			parts = append(parts, "working ("+workText(time.Since(m.busySince), m.streamed)+" · esc stops · ctrl+b backgrounds commands)")
+			parts = append(parts, "working")
 		default:
 			parts = append(parts, "ready")
 		}
@@ -1536,7 +1604,7 @@ func (m *model) View() string {
 	} else if m.quitAsk != nil {
 		bottom = m.quitView()
 	} else if m.jobView != nil {
-		return m.vp.View() + "\n" + m.moreBelow() + "\n" + m.statusLine() + "\n" + m.jobViewView()
+		return m.vp.View() + "\n" + m.activityLine() + "\n" + m.statusLine() + "\n" + m.jobViewView()
 	}
 	if line := m.queueLine(); line != "" {
 		bottom = line + "\n" + bottom
@@ -1549,17 +1617,63 @@ func (m *model) View() string {
 			bottom += "\n" + line
 		}
 	}
-	return m.vp.View() + "\n" + m.moreBelow() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom + m.agentsListView()
+	return m.vp.View() + "\n" + m.activityLine() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom + m.agentsListView()
 }
 
-// moreBelow is the line between the conversation and the status bar: blank at
-// the bottom, and scrolled up, how much is below and how to get there.
-func (m *model) moreBelow() string {
-	if m.vp.AtBottom() {
+// activityLine is the line between the conversation and the status bar. It
+// says what the session on screen is doing, where the eye is, as Claude Code
+// does: a running turn with its time and tokens, or how long the last one
+// took; and scrolled up, how much is below and how to get there.
+func (m *model) activityLine() string {
+	var parts []string
+	if t := m.activityText(); t != "" {
+		parts = append(parts, t)
+	}
+	if !m.vp.AtBottom() {
+		n := m.vp.TotalLineCount() - m.vp.YOffset - m.vp.Height
+		parts = append(parts, toolSty.Render(fmt.Sprintf("↓ %d more lines below · pgdown or scroll down", n)))
+	}
+	if len(parts) == 0 {
 		return ""
 	}
-	n := m.vp.TotalLineCount() - m.vp.YOffset - m.vp.Height
-	return toolSty.Render(fmt.Sprintf(" ↓ %d more lines below · pgdown or scroll down", n))
+	// Cut short, not wrapped: a second line would push the view off the top.
+	return lipgloss.NewStyle().MaxWidth(max(m.width, 1)).Render(" " + strings.Join(parts, dim.Render(" · ")))
+}
+
+func (m *model) activityText() string {
+	frame := func(since time.Time) string {
+		return workFrames[int(time.Since(since)/time.Second)%len(workFrames)]
+	}
+	const keys = " · esc stops"
+	if sb := m.viewing; sb != nil {
+		if sb.state != "running" {
+			return ""
+		}
+		t := fmt.Sprintf("agent %d working…", sb.n)
+		if !sb.since.IsZero() {
+			t += " (" + workText(time.Since(sb.since), sb.streamed) + keys + ")"
+		}
+		return workSty.Render(frame(sb.since) + " " + t)
+	}
+	switch {
+	case m.sid == "" || m.connecting:
+		return ""
+	case m.perm != nil:
+		return workSty.Render("? Waiting for your answer")
+	case m.cancelling:
+		return workSty.Render(frame(m.busySince) + " Stopping…")
+	case m.sess.working != "":
+		return workSty.Render(frame(m.busySince) + " " + m.sess.working)
+	case m.busy:
+		return workSty.Render(frame(m.busySince) + " Working… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
+	case !m.lastDone.IsZero():
+		verb := "Worked"
+		if m.turnFailed {
+			verb = "Failed after working"
+		}
+		return dim.Render(fmt.Sprintf("✻ %s for %s · done %s", verb, workText(m.lastTook, 0), m.lastDone.Format("3:04 PM")))
+	}
+	return ""
 }
 
 // agentDied says the conversation ended because the agent process did.
