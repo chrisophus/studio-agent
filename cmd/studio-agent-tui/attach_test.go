@@ -72,3 +72,20 @@ func TestTurnHeardOfDuringTheLoadIsTheSessions(t *testing.T) {
 		t.Error("still working after the turn ended")
 	}
 }
+
+// A cwd too long for the window wraps the status bar; the view must still
+// be no taller than with a short cwd, or the renderer drops the transcript's
+// top line.
+func TestWrappedStatusBarStillFitsTheWindow(t *testing.T) {
+	m := newModel(nil, options{})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	m.Update(connectedMsg{sid: "s"})
+	m.sessionCwd = "/tmp"
+	m.layout()
+	want := strings.Count(m.View(), "\n") + 1
+	m.sessionCwd = "/tmp/" + strings.Repeat("long-directory-name/", 6)
+	m.layout()
+	if got := strings.Count(m.View(), "\n") + 1; got != want || got > 20 {
+		t.Errorf("view is %d lines, want %d (window 20)", got, want)
+	}
+}

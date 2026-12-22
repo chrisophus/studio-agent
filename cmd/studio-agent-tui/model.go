@@ -426,6 +426,9 @@ func (m *model) layout() {
 		inputH = m.permHeight()
 	} else if m.quitAsk != nil {
 		inputH = strings.Count(m.quitView(), "\n") + 1
+	} else {
+		// a long cwd can wrap the status bar onto more than one line
+		inputH += lipgloss.Height(m.statusLine()) - 1
 	}
 	m.vp.Width = m.width
 	m.vp.Height = max(m.height-inputH-1, 3)
