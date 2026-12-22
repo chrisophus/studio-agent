@@ -552,6 +552,15 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.running {
 				m.turnFailed = false
 				m.dropSuggestion(false)
+				if !m.busy {
+					// Shown as a turn of its own: working in the status line,
+					// and what is typed meanwhile is a steer, queued until read.
+					m.busy = true
+					return m, m.startWork()
+				}
+			} else {
+				m.busy, m.cancelling = false, false
+				m.layout()
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running

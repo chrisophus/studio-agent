@@ -62,8 +62,14 @@ func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
 	// one line: the layout counts it as one.
 	second.p.Send(tea.WindowSizeMsg{Width: 250, Height: 30})
 	second.waitFor("work on it")
+	// The turn the first client started is shown as running, and what is
+	// typed meanwhile waits as a queued steer until the model reads it.
+	second.waitFor("working (")
+	second.type_("one more thing\r")
+	second.waitFor("queued: one more thing")
 	if err := os.WriteFile(filepath.Join(first.cwd, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	second.waitFor("one more thing  (steer)")
 	second.waitFor("the turn's reply")
 }

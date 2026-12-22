@@ -1041,7 +1041,8 @@ socket when an agent holds the session, and a fresh `acp` when none does
 (`-resume` in the terminal client starts it). Through it, `session/load` of a
 session mid-turn replays the conversation as last saved. The running turn is
 reported as a woken one (`_studio-agent/woken_turn` with `running: true`,
-then `false` at its end), and a prompt steers it. `session/list` marks a
+then `false` at its end), and a prompt steers it. The TUI shows such a turn
+as working, and what is typed meanwhile as queued steers. `session/list` marks a
 held session with `_meta.agent: {"pid": n}`. Another agent refuses to load a
 session that a live one holds, and names the `attach` command.
 
