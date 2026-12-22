@@ -30,6 +30,9 @@ const (
 	ConfirmAllowOnce    ConfirmAnswer = "allow_once"
 	ConfirmAllowSession ConfirmAnswer = "allow_session"
 	ConfirmReject       ConfirmAnswer = "reject"
+	// ConfirmUnattended is a refusal because no one was there to ask: the
+	// agent was kept running after its client left.
+	ConfirmUnattended ConfirmAnswer = "unattended"
 )
 
 // ConfirmRequest is a flagged command put to the driver.
@@ -151,6 +154,10 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	why := "it looked destructive (" + reason + ")"
 	if by == "model_error" {
 		why = reason + ", so it was put to the user"
+	}
+	if answer == ConfirmUnattended {
+		return "[harness] This command was not run: " + why + " and no one is attached to ask (the user left the agent running). " +
+			"Do not try the same effect another way; carry on without it, and say in your reply what you need and why."
 	}
 	return "[harness] This command was not run: " + why + " and the user declined to allow it. " +
 		"Do not try the same effect another way; carry on without it, or say in your reply what you need and why."

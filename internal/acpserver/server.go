@@ -29,6 +29,16 @@ import (
 type server struct {
 	cfg  *config.Config
 	conn *acp.AgentSideConnection
+	// cmu guards detached and gone. detached is set when the client asked
+	// the agent to keep running (DetachMethod); gone once that client's
+	// connection has ended. lost is closed when the connection ends and the
+	// agent was not kept: the running prompts stop.
+	cmu      sync.Mutex
+	detached bool
+	gone     bool
+	lost     chan struct{}
+	// kept is closed when detached is set.
+	kept chan struct{}
 
 	mu       sync.Mutex
 	sessions map[acp.SessionId]*agent.Session
@@ -63,14 +73,18 @@ type server struct {
 
 // Serve speaks ACP on in and out until the client disconnects.
 func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) error {
-	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}}
+	s := &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), kept: make(chan struct{})}
 	// On end of input the replies to requests already read are still written.
 	p := newPending()
 	ready := make(chan struct{})
-	s.conn = acp.NewAgentSideConnection(s, answerWriter{out, p}, &drainReader{r: bufio.NewReader(in), p: p, done: ctx.Done(), ready: ready})
+	s.conn = acp.NewAgentSideConnection(s, answerWriter{out, p}, &drainReader{r: bufio.NewReader(in), p: p, done: ctx.Done(), kept: s.kept, ready: ready})
 	close(ready)
 	select {
 	case <-s.conn.Done():
+		if s.clientLeft() {
+			// Kept running: carry on until the work is done.
+			s.keepRunning(ctx)
+		}
 	case <-ctx.Done():
 	}
 	s.mu.Lock()
@@ -237,7 +251,7 @@ func (s *server) sendCommands(ctx context.Context, id acp.SessionId, sess *agent
 		cmds = append(cmds, acp.AvailableCommand{Name: sk.Name, Description: sk.Description,
 			Input: &acp.AvailableCommandInput{Unstructured: &acp.UnstructuredCommandInput{Hint: "what to do with it"}}})
 	}
-	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id,
+	_ = s.update(ctx, acp.SessionNotification{SessionId: id,
 		Update: acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
 			SessionUpdate: "available_commands_update", AvailableCommands: cmds}}})
 }
@@ -379,7 +393,7 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 		sess.SetMCPServers(mcpServers(p.McpServers))
 	}
 	for _, u := range replay(sess.History()) {
-		if err := s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
+		if err := s.update(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
 			return acp.LoadSessionResponse{}, err
 		}
 	}
@@ -670,7 +684,7 @@ func (s *server) configOptions(sess *agent.Session) []acp.SessionConfigOption {
 
 // sendConfigOptions tells the client the session's current option values.
 func (s *server) sendConfigOptions(ctx context.Context, id acp.SessionId, sess *agent.Session) {
-	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id,
+	_ = s.update(ctx, acp.SessionNotification{SessionId: id,
 		Update: acp.SessionUpdate{ConfigOptionUpdate: &acp.SessionConfigOptionUpdate{
 			SessionUpdate: "config_option_update", ConfigOptions: s.configOptions(sess)}}})
 }
@@ -746,7 +760,7 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 
 // sendUsage sends a usage update for the session's current model.
 func (s *server) sendUsage(ctx context.Context, id acp.SessionId, sess *agent.Session) {
-	_ = s.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: usageUpdate(sess.Usage())})
+	_ = s.update(ctx, acp.SessionNotification{SessionId: id, Update: usageUpdate(sess.Usage())})
 }
 
 // BackgroundMethod is the extension method a client sends (ctrl-b in the
@@ -804,7 +818,7 @@ const (
 
 // notifySteered tells the client its steers are in the conversation.
 func (s *server) notifySteered(id acp.SessionId, ids []string) {
-	_ = s.conn.NotifyExtension(s.ctx, SteeredMethod, map[string]any{"sessionId": id, "steerIds": ids})
+	s.notify(SteeredMethod, map[string]any{"sessionId": id, "steerIds": ids})
 }
 
 // RecapMethod is the extension method a client sends for a sentence or two
@@ -900,6 +914,9 @@ func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *age
 
 // HandleExtensionMethod serves the agent's own extension methods.
 func (s *server) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method == DetachMethod {
+		return s.detach()
+	}
 	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
@@ -978,13 +995,14 @@ func (s *server) Cancel(_ context.Context, n acp.CancelNotification) error {
 // running prompt whenever another prompt for it arrives, which would turn
 // every steer into an interrupt, so the prompt does not take its
 // cancellation from the request. It ends on session/cancel (Cancel) or when
-// the client disconnects. The caller holds s.mu.
+// the client disconnects, unless it asked the agent to keep running
+// (DetachMethod). The caller holds s.mu.
 func (s *server) promptContext(ctx context.Context, id acp.SessionId) (context.Context, func()) {
 	pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.cancels[id] = cancel
 	go func() {
 		select {
-		case <-s.conn.Done():
+		case <-s.lost:
 			cancel()
 		case <-pctx.Done():
 		}
@@ -1243,7 +1261,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 	send := func(u acp.SessionUpdate) {
 		sending.Lock()
 		defer sending.Unlock()
-		_ = s.conn.SessionUpdate(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: id, Update: u})
+		_ = s.update(context.WithoutCancel(ctx), acp.SessionNotification{SessionId: id, Update: u})
 	}
 	// What each running command found in the tree before it started.
 	var snapMu sync.Mutex
@@ -1383,7 +1401,11 @@ const (
 // support the request, fails it, or does not answer before the prompt ends
 // counts as rejecting.
 func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.ConfirmRequest) agent.ConfirmAnswer {
-	resp, err := s.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+	c := s.client()
+	if c == nil {
+		return agent.ConfirmUnattended
+	}
+	resp, err := c.RequestPermission(ctx, acp.RequestPermissionRequest{
 		SessionId: id,
 		ToolCall: acp.ToolCallUpdate{
 			ToolCallId: acp.ToolCallId(r.ID),
@@ -1399,6 +1421,10 @@ func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.Co
 			{OptionId: optReject, Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
 		},
 	})
+	if err != nil && s.leftKept(c) {
+		// The client left a kept agent while the question was open.
+		return agent.ConfirmUnattended
+	}
 	if err != nil || resp.Outcome.Selected == nil {
 		return agent.ConfirmReject
 	}

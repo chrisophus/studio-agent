@@ -66,19 +66,22 @@ func (p *pending) answered(line []byte) {
 	p.mu.Unlock()
 }
 
-// wait blocks until every request read so far has been answered, or done is closed.
-func (p *pending) wait(done <-chan struct{}) {
+// wait blocks until every request read so far has been answered, or done
+// or kept is closed.
+func (p *pending) wait(done, kept <-chan struct{}) {
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
 		select {
 		case <-done:
-			p.mu.Lock()
-			p.ids = map[string]int{}
-			p.idle.Broadcast()
-			p.mu.Unlock()
+		case <-kept:
 		case <-stop:
+			return
 		}
+		p.mu.Lock()
+		p.ids = map[string]int{}
+		p.idle.Broadcast()
+		p.mu.Unlock()
 	}()
 	p.mu.Lock()
 	for len(p.ids) > 0 {
@@ -93,6 +96,9 @@ type drainReader struct {
 	r    *bufio.Reader
 	p    *pending
 	done <-chan struct{}
+	// kept is closed when the client asked the agent to keep running: it
+	// will not read the replies, so end of input is not held back for them.
+	kept <-chan struct{}
 	// ready is closed once the connection is built; nothing is read before,
 	// so no request is handled while the server is still being set up.
 	ready <-chan struct{}
@@ -110,7 +116,7 @@ func (d *drainReader) Read(b []byte) (int, error) {
 		}
 		if len(d.buf) == 0 {
 			if d.err == io.EOF {
-				d.p.wait(d.done)
+				d.p.wait(d.done, d.kept)
 			}
 			return 0, d.err
 		}

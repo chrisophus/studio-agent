@@ -166,6 +166,7 @@ func cmdACP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	acpserver.OnDetach = keepProcess
 	return acpserver.Serve(ctx, cfg, os.Stdin, os.Stdout)
 }
 

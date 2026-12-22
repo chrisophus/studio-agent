@@ -31,7 +31,7 @@ const WokenTurnMethod = "_studio-agent/woken_turn"
 // notifyWoken tells the client a woken turn has begun or ended. A client that
 // does not know the method ignores it.
 func (s *server) notifyWoken(id acp.SessionId, running bool) {
-	_ = s.conn.NotifyExtension(s.ctx, WokenTurnMethod, map[string]any{"sessionId": id, "running": running})
+	s.notify(WokenTurnMethod, map[string]any{"sessionId": id, "running": running})
 }
 
 // wakeOnJobs starts a turn on sess when a background job has news and no
