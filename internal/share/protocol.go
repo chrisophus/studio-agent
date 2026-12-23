@@ -25,6 +25,13 @@ import (
 // A key names a message: one sent again under a key the hub has seen is not
 // passed on twice. A call's request and answer stay out of the log.
 //
+// The clients share the agent's one connection and read every answer, so
+// the ids of their requests must differ: a client makes its ids with a
+// prefix of its own (a random one will do). A request whose id is that of
+// one still waiting for its answer is refused. The agent's own requests (a
+// permission question) reach every client: the first answer is passed on
+// and logged, and a later one is dropped.
+//
 // The hub's lines:
 //
 //	{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>"}}
@@ -33,9 +40,11 @@ import (
 //	{"seq": 42, "msg": <JSON-RPC message>}   an entry: the agent's message,
 //	{"seq": 43, "sent": true, "msg": ...}    or one a client sent
 //	{"answer": "<id>", "msg": <JSON-RPC answer>}, or {"answer": "<id>", "error": "..."}
+//	{"refused": <id>, "error": "..."}   the client's request with this id was
+//	    not passed on: another request with that id waits for its answer
 //	{"notice": {"kind", "title", "body", "session"}}   to a watcher, of what
 //	    happened while no client was reading the log
-//	{"gone": true}    last: that hub, or that part of its log, is no more; start over
+//	{"gone": true}    last: that hub is no more; start over
 //	{"closed": true}  last: the agent's connection to the hub ended
 //
 // A client that reads the log counts as someone looking; a watcher does not.
@@ -79,7 +88,7 @@ const maxLine = 96 << 20
 // Serve serves one sharing client on in and out until it leaves, its hub
 // ends or ctx does. join finds the hub the client's first line asks for, and
 // joins it as a viewer unless the client only watches; it reports false
-// when that hub, or that part of its log, is no more. socket is told to the
+// when that hub is no more. socket is told to the
 // client as where more sharing clients connect.
 func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join func(Hello) (*Hub, bool)) {
 	w := &lineWriter{w: out}
@@ -128,7 +137,14 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 			}
 			switch {
 			case len(m.Send) > 0:
-				h.Send(m.Send, m.Key) // a hub that has ended says so below
+				// A hub that has ended says so below.
+				if err := h.Send(m.Send, m.Key); errors.Is(err, ErrID) {
+					var req struct {
+						ID json.RawMessage `json:"id"`
+					}
+					_ = json.Unmarshal(m.Send, &req)
+					_ = w.write(map[string]any{"refused": req.ID, "error": err.Error()})
+				}
 			case m.Call != "":
 				go func() {
 					answer, err := h.Call(ctx, m.Method, m.Params)
@@ -152,15 +168,14 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 			if w.write(line) != nil {
 				return
 			}
-			next = e.Seq + 1
 		}
-		if !hello.Watch && next <= st.Upto {
-			next = st.Upto + 1 // the last entries were replaced by later ones
+		if !hello.Watch {
+			next = st.Next
+			if next <= st.Upto {
+				continue // the log holds more than was read at once
+			}
 		}
 		switch {
-		case st.Gap && !hello.Watch:
-			_ = w.write(map[string]any{"gone": true})
-			return
 		case st.Ended:
 			_ = w.write(map[string]any{"closed": true})
 			return

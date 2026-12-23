@@ -39,6 +39,8 @@ type shareConn struct {
 	// started for the connection wrote there, once it has ended.
 	close  func()
 	stderr func() string
+	// hub is the id of the hub a page's stream reached on it.
+	hub string
 	// eof is closed when a read has failed: the hub's lines are at an end.
 	eof     chan struct{}
 	eofOnce sync.Once
@@ -266,11 +268,10 @@ func (s *server) notify(n notice) {
 // ({"conn", "upto"}): the hub's id, to send under and to come back with,
 // and the last sequence number the log holds now. After them: `closed`
 // ({"error": the end of the agent's stderr}) when the agent's connection has
-// ended, or `gap` when the log no longer holds what the page has yet to read.
+// ended, or `gap` when the hub was replaced: the page starts over.
 //
 // With `conn` and `after` the page continues a stream that broke: it reads on
-// in that hub's log, and gets 410 when the hub or that part of its log is no
-// more. It names its `session` too, so that the hub is found though this
+// in that hub's log, and gets 410 when the hub is no more. It names its `session` too, so that the hub is found though this
 // server has been restarted since. Without `conn` the page reads a log from
 // the start: the hub of the agent kept running for `session`, or a new
 // agent's.
@@ -286,32 +287,86 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
+	after := int64(-1)
 	again := q.Get("conn")
-	hello := map[string]any{"hub": "", "after": -1}
-	opened := func() {} // lets the next page that opens this session go on
-	var c *shareConn
-	var err error
 	if again != "" {
-		after, perr := strconv.ParseInt(q.Get("after"), 10, 64)
-		if perr != nil {
+		var err error
+		if after, err = strconv.ParseInt(q.Get("after"), 10, 64); err != nil {
 			http.Error(w, "bad after", http.StatusBadRequest)
 			return
 		}
-		hello = map[string]any{"hub": again, "after": after}
+	}
+	p := &pageStream{w: w, fl: fl}
+	c, upto := s.reach(p, again, after, session)
+	if c == nil {
+		return
+	}
+	defer c.close()
+	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"upto\":%d}\n\n", c.hub, upto)
+	fl.Flush()
+	p.copy(r.Context(), c, s.ping)
+}
+
+// pageStream is a page's stream of events.
+type pageStream struct {
+	w  http.ResponseWriter
+	fl http.Flusher
+}
+
+// begin starts the stream of events: no HTTP error can follow it.
+func (p *pageStream) begin() {
+	hd := p.w.Header()
+	hd.Set("Content-Type", "text/event-stream")
+	hd.Set("Cache-Control", "no-cache")
+	hd.Set("X-Accel-Buffering", "no")
+}
+
+// closed tells the page its agent's connection ended, with the end of what
+// a program started for it wrote to stderr.
+func (p *pageStream) closed(c *shareConn) {
+	text := ""
+	if c.stderr != nil {
+		text = c.stderr()
+	}
+	detail, _ := json.Marshal(map[string]string{"error": text})
+	fmt.Fprintf(p.w, "event: closed\ndata: %s\n\n", detail)
+	p.fl.Flush()
+}
+
+// gap tells the page to start over, on a new stream from the start.
+func (p *pageStream) gap() {
+	io.WriteString(p.w, "event: gap\ndata: {}\n\n")
+	p.fl.Flush()
+}
+
+// gone answers a page whose hub is no more.
+func (p *pageStream) gone() {
+	http.Error(p.w, "that connection has gone", http.StatusGone)
+}
+
+// reach connects a page's stream to its hub: the hub `again` names, to read
+// on after entry `after`, or else the hub of the session's agent, or a new
+// agent's, from the start. It returns the connection, on which the hub's
+// entries follow, and the log's last entry now. When there is none it has
+// answered the page itself, and returns nil.
+func (s *server) reach(p *pageStream, again string, after int64, session string) (c *shareConn, upto int64) {
+	opened := func() {} // lets the next page that opens this session go on
+	var err error
+	switch {
+	case again != "":
 		switch ref := s.hub(again); {
 		case ref != nil:
 			c, err = s.dial(ref.socket)
 		case session != "":
 			c, err = s.start(session)
 		default:
-			http.Error(w, "that connection has gone", http.StatusGone)
-			return
+			err = errors.New("no such hub")
 		}
 		if err != nil {
-			http.Error(w, "that connection has gone", http.StatusGone)
-			return
+			p.gone()
+			return nil, 0
 		}
-	} else {
+	default:
 		if session != "" {
 			// One page at a time, until the hub is known (see lockOpening).
 			opened = s.lockOpening(session)
@@ -324,70 +379,61 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			opened()
-			http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
-			return
+			http.Error(p.w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
+			return nil, 0
 		}
 	}
-	defer c.close()
-	defer opened() // if the stream ends before its hub was known
+	ok, conn := false, c // c is nil by the time a failed reach returns
+	defer func() {
+		opened() // if it was not before: the hub is known, or will not be
+		if !ok {
+			conn.close()
+		}
+	}()
 
-	sse := func() {
-		hd := w.Header()
-		hd.Set("Content-Type", "text/event-stream")
-		hd.Set("Cache-Control", "no-cache")
-		hd.Set("X-Accel-Buffering", "no")
-	}
-	// closed tells the page its agent's connection ended, with the end of
-	// what a program started for it wrote to stderr.
-	closed := func() {
-		text := ""
-		if c.stderr != nil {
-			text = c.stderr()
-		}
-		detail, _ := json.Marshal(map[string]string{"error": text})
-		fmt.Fprintf(w, "event: closed\ndata: %s\n\n", detail)
-		fl.Flush()
-	}
 	var first hubLine
-	if err = c.write(hello); err == nil {
+	if err = c.write(map[string]any{"hub": again, "after": after}); err == nil {
 		first, err = c.read()
 	}
 	switch {
 	case again != "" && (err != nil || first.Hello == nil):
-		http.Error(w, "that connection has gone", http.StatusGone)
-		return
+		p.gone()
+		return nil, 0
 	case err != nil || first.Hello == nil:
 		// The agent did not start (its stderr says why).
-		sse()
-		closed()
-		return
+		p.begin()
+		p.closed(c)
+		return nil, 0
 	}
 	asked := ""
 	if again == "" {
 		asked = session
 	}
 	_, err = s.watch(first.Hello.Hub, first.Hello.Socket, asked)
-	opened()
-	if again != "" && err != nil {
-		http.Error(w, "that connection has gone", http.StatusGone)
-		return
-	}
-	sse()
-	if err != nil {
+	switch {
+	case again != "" && err != nil:
+		p.gone()
+		return nil, 0
+	case err != nil:
 		// The hub was replaced between the two connections: start over.
-		io.WriteString(w, "event: gap\ndata: {}\n\n")
-		fl.Flush()
-		return
+		p.begin()
+		p.gap()
+		return nil, 0
 	}
-	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"upto\":%d}\n\n", first.Hello.Hub, first.Hello.Upto)
-	fl.Flush()
+	p.begin()
+	c.hub = first.Hello.Hub
+	ok = true
+	return c, first.Hello.Upto
+}
 
+// copy sends the hub's lines on c to the page, and a ping every so often,
+// until either end leaves.
+func (p *pageStream) copy(ctx context.Context, c *shareConn, ping time.Duration) {
 	type read struct {
 		l   hubLine
 		err error
 	}
 	lines := make(chan read)
-	ctx := r.Context()
 	go func() {
 		for {
 			l, err := c.read()
@@ -401,7 +447,7 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	tick := time.NewTicker(s.ping)
+	tick := time.NewTicker(ping)
 	defer tick.Stop()
 	var out bytes.Buffer
 	for {
@@ -409,18 +455,17 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if _, err := io.WriteString(w, "event: ping\ndata: {}\n\n"); err != nil {
+			if _, err := io.WriteString(p.w, "event: ping\ndata: {}\n\n"); err != nil {
 				return
 			}
-			fl.Flush()
+			p.fl.Flush()
 		case rd := <-lines:
 			switch l := rd.l; {
 			case rd.err != nil, l.Closed:
-				closed()
+				p.closed(c)
 				return
 			case l.Gone:
-				io.WriteString(w, "event: gap\ndata: {}\n\n")
-				fl.Flush()
+				p.gap()
 				return
 			case l.Seq != nil:
 				out.Reset()
@@ -431,10 +476,10 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 				out.WriteString("data: ")
 				out.Write(l.Msg)
 				out.WriteString("\n\n")
-				if _, err := w.Write(out.Bytes()); err != nil {
+				if _, err := p.w.Write(out.Bytes()); err != nil {
 					return
 				}
-				fl.Flush()
+				p.fl.Flush()
 			}
 		}
 	}

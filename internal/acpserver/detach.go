@@ -48,8 +48,9 @@ var (
 	detachNotifyWait = time.Second
 )
 
-// OnDetach is called once when a client asks the agent to keep running,
-// before the reply is sent. The studio-agent command sets it to make the
+// OnDetach is called once, when the agent is first to outlive the client
+// that started it: that client asks it to keep running (before the reply is
+// sent), or another client takes it over. The studio-agent command sets it to make the
 // process survive its client: a broken stdout or stderr must not kill it,
 // and stderr goes to a file. In tests it does nothing.
 var OnDetach = func() {}
@@ -180,28 +181,34 @@ func (s *server) leftKept(l *link) bool {
 // its connection no longer stops the agent. The first detach starts the
 // socket a later client attaches on.
 func (s *server) detach() (any, error) {
-	s.cmu.Lock()
-	l := s.cur
-	first := s.listener == nil
-	s.cmu.Unlock()
-	if l != nil {
+	if l := s.current(); l != nil {
 		l.keep.Do(func() { close(l.kept) })
 	}
-	if first {
+	s.outlive.Do(func() {
 		OnDetach()
-		if err := s.listen(); err != nil {
-			slog.Warn("no socket to attach on", "err", err)
-		}
 		slog.Info("the agent keeps running when its client leaves")
-	}
+	})
+	s.listening()
 	s.cmu.Lock()
 	sock := s.socket
 	s.cmu.Unlock()
 	return map[string]any{"pid": os.Getpid(), "socket": sock}, nil
 }
 
-// listen opens the agent's socket, <home>/agents/<pid>.sock, and names it in
-// every session the agent holds.
+// listening opens the agent's sockets if they are not open yet. An agent
+// listens from its first session on, kept or not, so that a second client
+// of that session finds the agent (attach takes it over, share joins it)
+// and does not start another one on the same session.
+func (s *server) listening() {
+	s.listenOnce.Do(func() {
+		if err := s.listen(); err != nil {
+			slog.Warn("no socket for another client to reach the agent on", "err", err)
+		}
+	})
+}
+
+// listen opens the agent's socket, <home>/agents/<pid>.sock. Each session
+// the agent then makes or opens names it (held).
 func (s *server) listen() error {
 	dir := agent.AgentsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -225,22 +232,21 @@ func (s *server) listen() error {
 	if err := s.listenShared(); err != nil {
 		slog.Warn("no socket to share the agent on", "err", err)
 	}
-	s.mu.Lock()
-	ids := make([]acp.SessionId, 0, len(s.sessions))
-	for id := range s.sessions {
-		ids = append(ids, id)
-	}
-	s.mu.Unlock()
-	for _, id := range ids {
-		s.held(id)
-	}
+	// No session to name it in yet: this is before the agent's first one.
 	go s.accept(ln)
 	return nil
 }
 
-// held names the agent's socket in the session's directory, once the agent
-// listens.
+// held names the agent's socket in the session's directory, for a session
+// the agent has made or opened.
 func (s *server) held(id acp.SessionId) {
+	s.listening()
+	s.record(id)
+}
+
+// record names the agent's socket in the session's directory, if the agent
+// listens.
+func (s *server) record(id acp.SessionId) {
 	s.cmu.Lock()
 	sock := s.socket
 	s.cmu.Unlock()
@@ -301,6 +307,8 @@ func (s *server) takeOver(l *link) {
 	s.cmu.Unlock()
 	slog.Info("a client attached")
 	if old != nil {
+		// The agent may now outlive the client that started it.
+		s.outlive.Do(OnDetach)
 		// A client that stopped reading blocks the write once its buffer is
 		// full: wait for it a moment, then close the connection, which makes
 		// the blocked write fail.

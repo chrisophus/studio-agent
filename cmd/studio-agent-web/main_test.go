@@ -71,6 +71,8 @@ type host struct {
 	t       *testing.T
 	reply   func(line string) []string
 	started chan *fakeAgent
+	// viewers hears each change in a hub's count of viewers.
+	viewers chan int
 	// fail makes the next agent end before it says anything.
 	fail bool
 
@@ -90,14 +92,19 @@ type hostAgent struct {
 }
 
 func newHost(t *testing.T, reply func(line string) []string) *host {
-	return &host{t: t, reply: reply, started: make(chan *fakeAgent, 8), agents: map[string]*hostAgent{}, sessions: map[string]*hostAgent{}}
+	return &host{t: t, reply: reply, started: make(chan *fakeAgent, 8), viewers: make(chan int, 64), agents: map[string]*hostAgent{}, sessions: map[string]*hostAgent{}}
 }
 
 // newHub gives the agent a hub on a new fake agent. a.mu is held.
 func (a *hostAgent) newHub(session string) {
 	f := &fakeAgent{session: session, reply: a.h.reply}
 	in, out := f.pipes()
-	a.hub, a.fake = share.New(in, out, nil), f
+	a.hub, a.fake = share.New(a.h.t.TempDir(), in, out, func(n int) {
+		select {
+		case a.h.viewers <- n:
+		default:
+		}
+	}), f
 	a.h.started <- f
 }
 

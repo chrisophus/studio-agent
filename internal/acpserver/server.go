@@ -40,10 +40,14 @@ type server struct {
 	socket   string
 	// shared is the socket clients that share the agent connect on, open
 	// with listener; hmu makes one hub at a time (share.go).
-	shared  net.Listener
-	hmu     sync.Mutex
-	lost    chan struct{}
-	changed chan struct{}
+	shared net.Listener
+	hmu    sync.Mutex
+	// listenOnce opens the sockets, at the agent's first session; outlive
+	// calls OnDetach, when the agent may first outlive its first client.
+	listenOnce sync.Once
+	outlive    sync.Once
+	lost       chan struct{}
+	changed    chan struct{}
 	// adopted holds the busy sessions a client loaded mid-turn: it hears
 	// of the turn as a woken turn, and of its end (see LoadSession).
 	adopted map[acp.SessionId]bool

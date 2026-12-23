@@ -39,9 +39,19 @@ func rig(t *testing.T, answer func(line string) []string) (*Hub, *fake) {
 			}
 		}
 	}()
-	h := New(inW, outR, nil)
+	h := New(logDir(t), inW, outR, nil)
 	t.Cleanup(func() { h.Close(); outW.Close(); inR.Close() })
 	return h, f
+}
+
+// logDir is where a test's hub keeps its log; useMemory makes it none.
+var useMemory bool
+
+func logDir(t *testing.T) string {
+	if useMemory {
+		return ""
+	}
+	return t.TempDir()
 }
 
 // read returns the n entries after `from`, waiting for them.
@@ -52,13 +62,12 @@ func read(t *testing.T, h *Hub, from int64, n int) []Entry {
 	for {
 		es, st, changed := h.Next(from)
 		all = append(all, es...)
-		if len(es) > 0 {
-			from = es[len(es)-1].Seq + 1
-		} else if st.Upto >= from {
-			from = st.Upto + 1
-		}
+		from = st.Next
 		if len(all) >= n {
 			return all
+		}
+		if from <= st.Upto {
+			continue
 		}
 		select {
 		case <-changed:
@@ -116,7 +125,7 @@ func TestLogIsTheSameForEveryClient(t *testing.T) {
 	h.Leave()
 	// Nobody is joined; the agent goes on, and what it says is kept.
 	f.say(`{"n":1}`)
-	if !h.Send([]byte(`{"n":2}`), "") {
+	if h.Send([]byte(`{"n":2}`), "") != nil {
 		t.Fatal("send failed")
 	}
 	if got := <-f.got; got != `{"n":2}` {
@@ -139,7 +148,7 @@ func TestLogIsTheSameForEveryClient(t *testing.T) {
 func TestKeyedMessageIsSentOnce(t *testing.T) {
 	h, f := rig(t, nil)
 	for i := 0; i < 2; i++ {
-		if !h.Send([]byte(`{"jsonrpc":"2.0","id":"a-1","method":"initialize"}`), "init") {
+		if h.Send([]byte(`{"jsonrpc":"2.0","id":"a-1","method":"initialize"}`), "init") != nil {
 			t.Fatal("send failed")
 		}
 	}
@@ -157,42 +166,98 @@ func TestKeyedMessageIsSentOnce(t *testing.T) {
 }
 
 // Of a running command's output-so-far updates only the last is kept, and
-// the log is bounded: a client that needs what was dropped is told.
-func TestLogKeepsTheLastOutputAndIsBounded(t *testing.T) {
-	old := MaxLog
-	MaxLog = 1 << 20
-	t.Cleanup(func() { MaxLog = old })
+// the ones it replaces do not pile up in the log's file.
+func TestLogKeepsTheLastOutput(t *testing.T) {
 	h, f := rig(t, nil)
 	upd := func(status, text string) string {
 		return fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":%q,"content":%q}}}`, status, text)
 	}
 	f.say(upd("in_progress", "one"))
 	f.say(upd("in_progress", "one two"))
-	f.say(upd("completed", "one two three"))
+	last := upd("completed", "one two three")
+	f.say(last)
 	waitUpto(t, h, 2)
 	es, _, _ := h.Next(0)
-	if len(es) != 1 || es[0].Seq != 2 || !strings.Contains(string(es[0].Line), "one two three") {
+	if len(es) != 1 || es[0].Seq != 2 || string(es[0].Line) != last {
 		t.Fatalf("kept %v, want only the last update, numbered 2", lines(es))
 	}
-	if !h.Whole() {
-		t.Fatal("the log is not whole before it is full")
+	h.mu.Lock()
+	end := h.end
+	h.mu.Unlock()
+	if end != int64(len(last)) {
+		t.Errorf("the file holds %d bytes, want the last update's %d", end, len(last))
 	}
-	big := `{"pad":"` + strings.Repeat("x", 300<<10) + `"}`
-	for i := 0; i < 5; i++ {
-		f.say(big)
+}
+
+// The log is never cut: a client that joins a long session late reads all
+// of it, in parts, and so needs no hub of its own. The same holds for a hub
+// that has no file.
+func TestLongLogIsReadFromTheStart(t *testing.T) {
+	for _, mem := range []bool{false, true} {
+		useMemory = mem
+		h, f := rig(t, nil)
+		useMemory = false
+		big := strings.Repeat("x", 300<<10)
+		const n = 12 // more than Next reads at once
+		for i := 0; i < n; i++ {
+			f.say(fmt.Sprintf(`{"n":%d,"pad":%q}`, i, big))
+		}
+		waitUpto(t, h, n-1)
+		if !h.Join(-1) {
+			t.Fatalf("memory=%v: a late client could not join from the start", mem)
+		}
+		es, st, _ := h.Next(0)
+		if len(es) == 0 || len(es) >= n || st.Next != int64(len(es)) || st.Upto != n-1 {
+			t.Fatalf("memory=%v: the first read gave %d entries, next %d, upto %d; want a part", mem, len(es), st.Next, st.Upto)
+		}
+		all := read(t, h, 0, n)
+		for i, e := range all {
+			if e.Seq != int64(i) || !strings.HasPrefix(string(e.Line), fmt.Sprintf(`{"n":%d,`, i)) || len(e.Line) < len(big) {
+				t.Fatalf("memory=%v: entry %d is numbered %d and starts %.20s", mem, i, e.Seq, e.Line)
+			}
+		}
 	}
-	waitUpto(t, h, 7)
-	if h.Whole() {
-		t.Error("the log is still whole past its bound")
+}
+
+// Two clients' requests may not have one id while the first waits for its
+// answer, and of two answers to the agent's question only the first goes to
+// the agent.
+func TestIDsAreKeptApart(t *testing.T) {
+	h, f := rig(t, nil)
+	req := []byte(`{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{}}`)
+	if err := h.Send(req, ""); err != nil {
+		t.Fatal(err)
 	}
-	if _, st, _ := h.Next(0); !st.Gap {
-		t.Error("reading from the start: no gap reported")
+	<-f.got
+	if err := h.Send(req, ""); err != ErrID {
+		t.Fatalf("a second request with a waiting id gave %v, want ErrID", err)
 	}
-	if h.Join(-1) {
-		t.Error("a client joined to read a log whose start is gone")
+	f.say(`{"jsonrpc":"2.0","id":1,"result":{}}`)
+	waitUpto(t, h, 1)
+	if err := h.Send(req, ""); err != nil {
+		t.Fatalf("the id could not be used again once answered: %v", err)
 	}
-	if !h.Join(7) {
-		t.Error("a client that has all but the end could not come back")
+	<-f.got
+
+	f.say(`{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{}}`)
+	waitUpto(t, h, 3)
+	if err := h.Send([]byte(`{"jsonrpc":"2.0","id":7,"result":{"first":true}}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-f.got; !strings.Contains(got, "first") {
+		t.Fatalf("the agent got %q", got)
+	}
+	if err := h.Send([]byte(`{"jsonrpc":"2.0","id":7,"result":{"second":true}}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send([]byte(`{"n":"after"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-f.got; !strings.Contains(got, "after") {
+		t.Fatalf("the agent got %q: the second answer was passed on", got)
+	}
+	if _, st, _ := h.Next(0); st.Upto != 5 {
+		t.Errorf("the log holds up to %d, want 5: the second answer was logged", st.Upto)
 	}
 }
 
@@ -280,7 +345,7 @@ func TestEndIsReported(t *testing.T) {
 	if h.Join(0) {
 		t.Error("a client joined an ended hub")
 	}
-	if h.Send([]byte(`{}`), "") {
+	if h.Send([]byte(`{}`), "") != ErrGone {
 		t.Error("a send to an ended hub reported success")
 	}
 }

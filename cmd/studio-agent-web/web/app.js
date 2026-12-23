@@ -77,6 +77,9 @@ function resetState() {
 // holds the session, or a new one.
 function connect(session) {
   want.session = session || '';
+  // The session may turn out to be a fork or sub-agent of the one its
+  // agent's hub has open: that one is opened, and this one shown (poll).
+  want.show = session || '';
   wantOpen = true;
   lastSeq = -1;
   connId = '';
@@ -950,6 +953,10 @@ async function poll() {
         if (v.fork && !v.over && v.sid !== sid && !list.some((s) => s.sessionId === v.sid) && v.info && !seenSubs.has(v.sid)) list.push(v.info);
       }
       st.subs = list;
+      if (want.show) {
+        if (want.show !== sid && list.some((s) => s.sessionId === want.show)) show(want.show);
+        want.show = '';
+      }
     }
     const j = await call('_studio-agent/jobs', { sessionId: sid, details: true });
     if (my !== gen || sid !== st.sid) return;

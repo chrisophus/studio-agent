@@ -164,9 +164,11 @@ func TestNoticesGoOutOnlyWhenNobodyLooks(t *testing.T) {
 	default:
 	}
 	hangUp()
-	hub := h.the(sess).hub
-	for deadline := time.Now().Add(5 * time.Second); hub.Viewers() != 0; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
+	for left := false; !left; {
+		select {
+		case n := <-h.viewers:
+			left = n == 0
+		case <-time.After(5 * time.Second):
 			t.Fatal("the page never left")
 		}
 	}
