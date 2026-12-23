@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -233,10 +234,23 @@ func (w *factWalk) rmTarget(t string) {
 			break
 		}
 	}
+	var inside []string
 	for c, from := range w.moved {
 		if p == c || within(p, c) {
 			origin = fmt.Sprintf("moved here from %s; what was at %s is removed with it", from, from)
+			inside = nil
 			break
+		}
+		if within(c, p) {
+			inside = append(inside, from)
+		}
+	}
+	if len(inside) > 0 {
+		slices.Sort(inside)
+		if strings.HasPrefix(origin, "created ") {
+			origin += ", but it holds what was moved in from " + strings.Join(inside, ", ") + "; that is removed with it"
+		} else {
+			origin += "; it holds what was moved in from " + strings.Join(inside, ", ") + ", which is removed with it"
 		}
 	}
 	w.add(label + ": " + strings.Join(where, "; ") + "; " + origin + ".")
