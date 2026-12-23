@@ -246,6 +246,9 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if ev.Confirm != nil && by != "model_error" {
 		if ap, ok := s.askedFor(ctx, call.Command, cwd, reason); ok {
 			f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": "asked", "asked_p": ap, "asked_threshold": askedThreshold}
+			if by == "list" {
+				f["rule"] = ruleOf(reason)
+			}
 			if by == "model" {
 				f["p"], f["threshold"] = p, s.confirmThreshold()
 			}
@@ -274,6 +277,9 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		logged = "no_prompt"
 	}
 	f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": logged}
+	if by == "list" {
+		f["rule"] = ruleOf(reason)
+	}
 	if by == "model" {
 		f["p"], f["threshold"] = p, s.confirmThreshold()
 	}
@@ -1095,3 +1101,51 @@ func unpushedWork(cwd string) bool {
 // RefuseUnasked makes a flagged command count as declined when no driver can
 // be asked, as for a sub-agent.
 func (s *Session) RefuseUnasked() { s.refuseUnasked = true }
+
+// ruleTable names the built-in rule behind a reason. flagBuiltin's reasons
+// often carry the command's own target, so stats counts list flags by this
+// short fixed name instead. The first prefix that matches wins.
+var ruleTable = []struct{ prefix, rule string }{
+	{"the command could not be parsed", "unparsable command"},
+	{"it drops a database object", "drop statement"},
+	{"it overwrites ", "overwrite outside cwd"},
+	{"dd writes to ", "dd"},
+	{"mkfs ", "mkfs"},
+	{"shred ", "shred"},
+	{"truncate ", "truncate"},
+	{"rsync ", "rsync --delete"},
+	{"docker ", "docker prune"},
+	{"kubectl delete", "kubectl delete"},
+	{"terraform destroy", "terraform destroy"},
+	{"find -delete", "find -delete"},
+	{"rm -r ", "rm -r"},
+	{"git push --delete", "git push delete"},
+	{"git push --mirror", "git push mirror"},
+	{"git push +", "git push force"},
+	{"git push :", "git push delete"},
+	{"git push ", "git push force"},
+	{"git filter-branch", "git filter-branch"},
+	{"git reset --hard", "git reset --hard"},
+	{"git checkout ", "git checkout"},
+	{"git restore ", "git restore"},
+	{"git branch -D", "git branch -D"},
+	{"git stash ", "git stash drop"},
+	{"git clean", "git clean"},
+}
+
+// ruleOf is the short fixed rule name for a reason flagBuiltin returned, or
+// "" when the reason has none (a new reason must be added to ruleTable).
+func ruleOf(reason string) string {
+	// "find -exec: <reason of the inner command>" is the inner command's rule.
+	if strings.HasPrefix(reason, "find -") {
+		if _, inner, ok := strings.Cut(reason, ": "); ok {
+			return ruleOf(inner)
+		}
+	}
+	for _, r := range ruleTable {
+		if strings.HasPrefix(reason, r.prefix) {
+			return r.rule
+		}
+	}
+	return ""
+}

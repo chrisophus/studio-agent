@@ -107,6 +107,7 @@ type Event struct {
 	P         float64 `json:"p,omitempty"`
 	Threshold float64 `json:"threshold,omitempty"`
 	Reason    string  `json:"reason,omitempty"`
+	Rule      string  `json:"rule,omitempty"`
 	From      string  `json:"from,omitempty"`
 	// Limit is the context limit in tokens, on a "context_warning" or
 	// "compact" event. A compact event's ContextAfter is an estimate (the

@@ -29,8 +29,9 @@ type Confirm struct {
 	// RejectRate is the share of rejects among the commands a person
 	// answered at a prompt (allow_once, allow_session, reject).
 	RejectRate float64 `json:"reject_rate"`
-	// Reasons counts the commands the built-in list flagged by its reason.
-	Reasons map[string]int `json:"list_reasons,omitempty"`
+	// Rules counts the commands the built-in list flagged by rule name (the
+	// event's rule; an older event without one counts by its reason).
+	Rules map[string]int `json:"list_rules,omitempty"`
 	// Scored counts the commands the decision model scored, flagged or not.
 	Scored int `json:"scored"`
 	// Bands are the scores in bands around the limit.
@@ -85,11 +86,11 @@ func (c *Confirm) add(e agent.Event) {
 		c.Prompts++
 		c.By[e.By]++
 		c.Answers[answer]++
-		if e.By == "list" && e.Reason != "" {
-			if c.Reasons == nil {
-				c.Reasons = map[string]int{}
+		if key := listKey(e); e.By == "list" && key != "" {
+			if c.Rules == nil {
+				c.Rules = map[string]int{}
 			}
-			c.Reasons[e.Reason]++
+			c.Rules[key]++
 		}
 	}
 	if e.By == "model" && e.Threshold > 0 {
@@ -129,11 +130,11 @@ func (c *Confirm) merge(o *Confirm) {
 	for k, v := range o.Answers {
 		c.Answers[k] += v
 	}
-	for k, v := range o.Reasons {
-		if c.Reasons == nil {
-			c.Reasons = map[string]int{}
+	for k, v := range o.Rules {
+		if c.Rules == nil {
+			c.Rules = map[string]int{}
 		}
-		c.Reasons[k] += v
+		c.Rules[k] += v
 	}
 	for i, b := range o.Bands {
 		c.Bands[i].Count += b.Count
@@ -148,8 +149,8 @@ func (c *Confirm) merge(o *Confirm) {
 	c.finish()
 }
 
-// maxReasons is how many list reasons the text report shows.
-const maxReasons = 15
+// maxRules is how many list rules the text report shows.
+const maxRules = 15
 
 var answerOrder = []string{"allow_once", "allow_session", "reject", "asked", "unattended", "no_prompt", "no_answer", "cancelled", "none"}
 
@@ -188,24 +189,24 @@ func writeConfirm(w io.Writer, c *Confirm) error {
 	fmt.Fprintf(w, "\nConfirm gate: %d flagged, reject rate %.0f%% (%d of %d put to a person)\n", c.Prompts, 100*c.RejectRate, c.Answers["reject"], c.decided())
 	fmt.Fprintf(w, "  by: %s\n", countsText(c.By, []string{"list", "model", "model_error"}))
 	fmt.Fprintf(w, "  answers: %s\n", countsText(c.Answers, answerOrder))
-	if len(c.Reasons) > 0 {
-		reasons := make([]string, 0, len(c.Reasons))
-		for r := range c.Reasons {
-			reasons = append(reasons, r)
+	if len(c.Rules) > 0 {
+		rules := make([]string, 0, len(c.Rules))
+		for r := range c.Rules {
+			rules = append(rules, r)
 		}
-		sort.Slice(reasons, func(i, j int) bool {
-			if c.Reasons[reasons[i]] != c.Reasons[reasons[j]] {
-				return c.Reasons[reasons[i]] > c.Reasons[reasons[j]]
+		sort.Slice(rules, func(i, j int) bool {
+			if c.Rules[rules[i]] != c.Rules[rules[j]] {
+				return c.Rules[rules[i]] > c.Rules[rules[j]]
 			}
-			return reasons[i] < reasons[j]
+			return rules[i] < rules[j]
 		})
-		fmt.Fprintln(w, "  list flags by reason:")
-		for i, r := range reasons {
-			if i == maxReasons {
-				fmt.Fprintf(w, "    ... and %d more reasons\n", len(reasons)-i)
+		fmt.Fprintln(w, "  list flags by rule:")
+		for i, r := range rules {
+			if i == maxRules {
+				fmt.Fprintf(w, "    ... and %d more rules\n", len(rules)-i)
 				break
 			}
-			fmt.Fprintf(w, "    %4d  %s\n", c.Reasons[r], r)
+			fmt.Fprintf(w, "    %4d  %s\n", c.Rules[r], r)
 		}
 	}
 	if c.Scored > 0 {
@@ -218,4 +219,13 @@ func writeConfirm(w io.Writer, c *Confirm) error {
 		return tw.Flush()
 	}
 	return nil
+}
+
+// listKey is what a list flag is counted under: its fixed rule name, or its
+// reason for an event from before rules were recorded.
+func listKey(e agent.Event) string {
+	if e.Rule != "" {
+		return e.Rule
+	}
+	return e.Reason
 }

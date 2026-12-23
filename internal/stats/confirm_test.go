@@ -29,7 +29,7 @@ func TestConfirmReport(t *testing.T) {
 		// old format: no p, no flagged-by detail beyond list
 		`{"type":"confirm","command":"git branch -D x","flagged":true,"by":"list","reason":"git branch -D deletes a branch that may not be merged","answer":"allow_session"}`,
 		`{"type":"confirm","command":"git branch -D y","flagged":true,"by":"list","reason":"git branch -D deletes a branch that may not be merged","answer":"allow_once"}`,
-		`{"type":"confirm","command":"git worktree remove w","flagged":true,"by":"list","reason":"worktree","answer":"reject"}`,
+		`{"type":"confirm","command":"git worktree remove w","flagged":true,"by":"list","reason":"rm -r removes w","rule":"rm -r","answer":"reject"}`,
 		// model, flagged at the limit and asked for
 		`{"type":"confirm","command":"./x","flagged":true,"by":"model","reason":"r","answer":"asked","asked_p":0.95,"p":0.7,"threshold":0.6}`,
 		// model, flagged just above the limit
@@ -42,7 +42,7 @@ func TestConfirmReport(t *testing.T) {
 	})
 	b := writeSession(t, "b", []string{
 		`{"type":"confirm","command":"cat","flagged":false,"by":"model","p":0.3,"threshold":0.5}`,
-		`{"type":"confirm","command":"rm -rf q","flagged":true,"by":"list","reason":"rm","answer":"no_prompt"}`,
+		`{"type":"confirm","command":"rm -rf q","flagged":true,"by":"list","reason":"rm -r removes q","rule":"rm -r","answer":"no_prompt"}`,
 		`{"type":"confirm","command":"git branch -D q","flagged":true,"by":"list","reason":"git branch -D deletes a branch that may not be merged","answer":"allow_session"}`,
 	})
 	c := writeSession(t, "c", []string{`{"type":"prompt","phase":"start"}`})
@@ -75,8 +75,8 @@ func TestConfirmReport(t *testing.T) {
 	if want := 2.0 / 6; cf.RejectRate < want-1e-9 || cf.RejectRate > want+1e-9 {
 		t.Errorf("reject rate %v", cf.RejectRate)
 	}
-	if cf.Reasons["git branch -D deletes a branch that may not be merged"] != 3 || cf.Reasons["worktree"] != 1 {
-		t.Errorf("reasons %v", cf.Reasons)
+	if cf.Rules["git branch -D deletes a branch that may not be merged"] != 3 || cf.Rules["rm -r"] != 2 || len(cf.Rules) != 2 {
+		t.Errorf("rules %v", cf.Rules)
 	}
 	if cf.Scored != 5 {
 		t.Errorf("scored %d", cf.Scored)
@@ -97,7 +97,7 @@ func TestConfirmReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"Confirm gate: 8 flagged, reject rate 33% (2 of 6 put to a person)", "by: list 5, model 2, model_error 1",
-		"answers: allow_once 2, allow_session 2, reject 2, asked 1, no_prompt 1", "3  git branch -D deletes", "-0.10 to limit", "limit to +0.10"} {
+		"answers: allow_once 2, allow_session 2, reject 2, asked 1, no_prompt 1", "3  git branch -D deletes", "2  rm -r\n", "-0.10 to limit", "limit to +0.10"} {
 		if !strings.Contains(out.String(), s) {
 			t.Errorf("text lacks %q:\n%s", s, out.String())
 		}

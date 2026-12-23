@@ -54,7 +54,7 @@ list still applies). `job start` is gated the same way, and refused when
 there is no one to ask. Every command the decision model scores leaves a
 `confirm` event, flagged or not, with its `p`, so `studio-agent stats` can show
 across sessions how the limit and the list behave; a refusal with no one to ask
-is logged as `no_prompt`, a failed question to the client as `no_answer`, and a prompt cancelled mid-question as `cancelled`; none is counted in the reject rate. See "Using the agent outside a sandbox" in the README.
+is logged as `no_prompt`, a failed question to the client as `no_answer`, and a prompt cancelled mid-question as `cancelled`; none is counted in the reject rate. A list flag's event carries a short fixed `rule` (`rm -r`, `git push force`, ...) beside its `reason`, which names the command's own target; stats counts list flags by `rule`, or by `reason` for an event without one. See "Using the agent outside a sandbox" in the README.
 
 The boundary moves to where it runs. Under OpenShell the agent's process tree
 sees only the worktree and its own state directory, and reaches only the
