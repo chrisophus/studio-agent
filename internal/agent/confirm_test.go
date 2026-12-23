@@ -16,7 +16,7 @@ import (
 )
 
 func TestFlagBuiltin(t *testing.T) {
-	cwd := t.TempDir() // not a git repository
+	cwd := t.TempDir()                         // not a git repository
 	t.Setenv("HOME", "/nonexistent-home/user") // outside every temp root; need not exist
 	for _, tc := range []struct {
 		command string
