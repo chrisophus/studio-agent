@@ -55,6 +55,10 @@ type Events struct {
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
+	// Person says the prompt's text is a person's own message, as the
+	// client sent it: not one the framework, a job or another agent wrote.
+	// Only then may the gate run a flagged command that message asked for.
+	Person bool
 	// Status is called when the agent does something between model calls
 	// that the person would otherwise see as a stall: "checking context"
 	// while the decision model is asked whether to compact at the start of a
@@ -242,6 +246,9 @@ type Session struct {
 	// allowed are the exact command texts the user allowed for this session.
 	confirmMu sync.Mutex
 	allowed   map[string]bool
+	// ask is the person's latest message, for the gate to tell a command
+	// they asked for from one they did not (see noteAsk). Under confirmMu.
+	ask personAsk
 	// confirmNoted is set once the user has been told what the gate relies on.
 	confirmNoted bool
 	// refuseUnasked makes a flagged command count as declined when the driver
@@ -1135,9 +1142,9 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				// A cancel while the call waited its turn means it never runs.
 				// A command the user declined (or that a cancel caught while
 				// the user was asked) never runs and has no exit code.
-				refused := ""
+				refused, note := "", ""
 				if ctx.Err() == nil {
-					refused = s.gate(ctx, call, ev)
+					refused, note = s.gate(ctx, call, ev)
 				}
 				if refused != "" && ctx.Err() == nil {
 					out = refused
@@ -1156,6 +1163,9 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				}
 				if exits[i] != nil {
 					out += s.clk.usage(t0, s.timeout(call), time.Now())
+					if note != "" {
+						out = note + "\n" + out
+					}
 				}
 				outputs[i] = out
 				if ev.ToolEnd != nil {
@@ -1217,6 +1227,7 @@ type steerMsg struct {
 	text   string
 	images []llm.Image
 	loaded bool // read from the saved session: no client has seen it yet
+	person bool // a person's own message (see SteerFrom)
 }
 
 // Steer queues a user message for the prompt that is running. The loop adds
@@ -1230,12 +1241,18 @@ func (s *Session) Steer(text string, images []llm.Image) bool {
 // SteerID is Steer with the client's name for the message, which Unsteer
 // takes and Events.Steered reports.
 func (s *Session) SteerID(id, text string, images []llm.Image) bool {
+	return s.SteerFrom(id, text, images, false)
+}
+
+// SteerFrom is SteerID that says whether a person wrote the message, as
+// Events.Person says it of a prompt.
+func (s *Session) SteerFrom(id, text string, images []llm.Image, person bool) bool {
 	s.steerMu.Lock()
 	defer s.steerMu.Unlock()
 	if !s.steering {
 		return false
 	}
-	s.steers = append(s.steers, steerMsg{id: id, text: text, images: images})
+	s.steers = append(s.steers, steerMsg{id: id, text: text, images: images, person: person})
 	return true
 }
 
@@ -1310,6 +1327,7 @@ func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string, []ste
 		if m.id != "" {
 			ids = append(ids, m.id)
 		}
+		s.noteAsk(m.text, m.person)
 		msg := s.client.UserMessage(m.text, m.images)
 		added = append(added, msg)
 		s.messages = append(s.messages, msg)
@@ -1361,6 +1379,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			end["stop"], end["error"] = "error", err.Error()
 		}
 		s.lastPromptOK = err == nil && res.Stop == llm.StopEnd
+		s.noteAsk("", false) // a later turn's commands answer to its own prompt
 		s.closeSteering(false)
 		s.turnEnded()
 		if n := s.steerPending(); n > 0 {
@@ -1421,6 +1440,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	defer s.settleHelpers()
 	// What background jobs said while the agent was idle comes with the prompt.
 	request := text
+	s.noteAsk(text, ev.Person)
 	if note := s.jobNote(); note != "" {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 		if strings.HasPrefix(request, "[harness]") {

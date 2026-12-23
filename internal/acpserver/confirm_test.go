@@ -237,9 +237,17 @@ func TestConfirmWithDecisionModel(t *testing.T) {
 	if n != 2 {
 		t.Errorf("%d requests, want 2", n)
 	}
-	inputs, _ := d.Calls()
-	if len(inputs) != 4 {
-		t.Errorf("decision model asked %d times, want once per command (4)", len(inputs))
+	// One question per command, and for each flagged one whether the
+	// person's message asked for it ("go" did not: the fake says 0).
+	_, names := d.Calls()
+	count := map[string]int{}
+	for _, n := range names {
+		for _, q := range n {
+			count[q]++
+		}
+	}
+	if count["destructive"] != 4 || count["asked"] != 2 || len(names) != 6 {
+		t.Errorf("decision model asked %v in %d calls, want destructive once per command (4) and asked once per flagged one (2)", count, len(names))
 	}
 	evs := confirmEvents(t, sess.SessionId)
 	var flagged []map[string]any
