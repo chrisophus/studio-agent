@@ -100,3 +100,15 @@ func TestUnpromptedTurnDropsSuggestion(t *testing.T) {
 		t.Errorf("a stale answer was shown")
 	}
 }
+
+// A new session (/clear) drops the old session's suggestion without counting it.
+func TestClearDropsSuggestion(t *testing.T) {
+	m := suggModel()
+	m.Update(clearMsg{old: "s", sid: "s2"})
+	if m.sugg.text != "" || m.sugg.ignored != 0 || strings.Contains(m.input.Placeholder, "commit this") {
+		t.Errorf("after clear: %+v %q", m.sugg, m.input.Placeholder)
+	}
+	if m.acceptSuggestion("tab") {
+		t.Errorf("tab took a stale suggestion")
+	}
+}

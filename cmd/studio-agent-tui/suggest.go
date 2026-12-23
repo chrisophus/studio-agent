@@ -75,7 +75,7 @@ func (m *model) showSuggestion(msg suggestMsg) {
 
 // acceptSuggestion fills the empty input with the suggestion on tab or →.
 func (m *model) acceptSuggestion(key string) bool {
-	if m.sugg.text == "" || m.input.Value() != "" || m.viewing != nil || (key != "tab" && key != "right") {
+	if m.sugg.text == "" || m.sugg.sid != m.sid || m.input.Value() != "" || m.viewing != nil || (key != "tab" && key != "right") {
 		return false
 	}
 	m.input.SetValue(m.sugg.text)
