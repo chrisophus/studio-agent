@@ -220,6 +220,8 @@ func TestFlagBuiltinTempFolder(t *testing.T) {
 		{"rm -rf " + wt, true},
 		{"rm -rf " + repo, true},
 		{"rm -rf " + link, true},
+		{"rm -rf " + filepath.Join(repo, "src"), true},
+		{"rm -rf " + filepath.Join(wt, "src"), true},
 		{"echo hi > " + log, false},
 		{"bash -c 'echo hi > " + log + "'", false},
 	} {

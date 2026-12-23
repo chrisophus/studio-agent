@@ -670,7 +670,8 @@ With the gate on, each command is checked before it runs:
    `.cache`, ...) or an absolute (or `~`) path below the system temp folder
    (`/tmp`, `/private/tmp`, `/var/tmp`, `os.TempDir()`, `$TMPDIR`; not the
    folder itself, nothing with a glob, `$`, backtick or `..`, no symlink, and
-   no directory with a `.git` in it), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
+   no directory with a `.git` in it or in a folder above it; a `.git` nested
+   deeper inside the target is not looked for), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
    `+branch`, `--delete`, `:branch`), `git filter-branch`,
    `git reset --hard` when the tree has uncommitted changes or commits no
    upstream has, `git checkout` and `git restore` of files, `git branch -D`,

@@ -777,8 +777,12 @@ func tempTarget(t string) bool {
 	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join(p, ".git")); err == nil {
-		return false
+	// A .git in the target or in any folder above it, up to the temp root,
+	// means the target is, or sits inside, a checkout.
+	for d := p; inTemp(d); d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+			return false
+		}
 	}
 	return true
 }
