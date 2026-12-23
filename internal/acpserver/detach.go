@@ -305,6 +305,7 @@ func (s *server) takeOver(l *link) {
 	old := s.cur
 	s.cur = l
 	s.cmu.Unlock()
+	s.draining.Store(false) // a new client: the last one's bye is moot
 	slog.Info("a client attached")
 	if old != nil {
 		// The agent may now outlive the client that started it.
@@ -347,6 +348,8 @@ func (s *server) hold(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.stop:
+			return
 		case <-s.changed:
 		case <-l.conn.Done():
 			l.end()
@@ -371,7 +374,7 @@ func (s *server) clientLeft(l *link) (goOn bool) {
 		s.cur = nil
 		return true
 	}
-	close(s.lost)
+	s.lostOnce.Do(func() { close(s.lost) })
 	return false
 }
 
@@ -419,6 +422,8 @@ func (s *server) keepRunning(ctx context.Context) bool {
 		select {
 		case <-ctx.Done():
 			return false
+		case <-s.stop:
+			return false
 		case <-s.changed:
 			return true
 		case <-t.C:
@@ -427,6 +432,12 @@ func (s *server) keepRunning(ctx context.Context) bool {
 			return true
 		}
 		now := time.Now()
+		if s.draining.Load() {
+			if h := s.hub(); h == nil || !h.OpenTurns() {
+				slog.Info("the clients' turns have finished and the last client had said bye; exiting")
+				return false
+			}
+		}
 		if s.running() {
 			idle = now
 		}

@@ -1,5 +1,5 @@
 // Command studio-agent-tui is a terminal client for studio-agent. It starts
-// `studio-agent acp` and talks to it over the Agent Client Protocol, as any
+// `studio-agent share-acp` and talks to it over the Agent Client Protocol, as any
 // other driver does; it shares no code with the agent but the protocol.
 package main
 
@@ -19,6 +19,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
 )
 
 // agentBinary finds studio-agent: the one beside this program, else on PATH.
@@ -69,6 +71,10 @@ type agentStderr struct {
 	buf     *tailBuf
 	done    chan struct{}
 	logPath string
+	// ownLog is the file the agent keeps its stderr in once it is kept (see
+	// acpserver.OnDetach), "" when not known. A failure after the start is
+	// written there, not here.
+	ownLog string
 }
 
 // tailBuf keeps the end of what is written to it, up to 8192 bytes.
@@ -130,6 +136,18 @@ func (a *agentStderr) detail(gone <-chan struct{}) string {
 	if dropped && out != "" && !strings.Contains(out, "(cut;") && a.logPath != "" {
 		out += "\n(cut; the whole of it is in " + a.logPath + ")"
 	}
+	select {
+	case <-gone:
+		// The agent's stderr moves to its own log early; what it wrote there
+		// is not in the text above.
+		if fi, err := os.Stat(a.ownLog); a.ownLog != "" && err == nil && fi.Size() > 0 {
+			if out != "" {
+				out += "\n"
+			}
+			out += "(the agent's own log: " + a.ownLog + ")"
+		}
+	default:
+	}
 	return out
 }
 
@@ -180,11 +198,17 @@ func run() error {
 		return fmt.Errorf("studio-agent was not found: %w (install it, or name it with -agent)", err)
 	}
 
-	// A session to resume may still be held by an agent kept running after
-	// its client left; attach reaches it, and is acp otherwise.
-	agentArgs := append([]string{"acp"}, flag.Args()...)
-	if *resume != "" && !*list {
-		agentArgs = append([]string{"attach", *resume}, flag.Args()...)
+	// The agent is shared with other clients (a page of the web client on
+	// the same session): share-acp is plain ACP here, over the agent's
+	// sharing socket. A session to resume may still be held by an agent kept
+	// running; share-acp joins it, and is the agent itself otherwise. -list
+	// needs no agent of its own.
+	agentArgs := append([]string{"share-acp"}, flag.Args()...)
+	if *resume != "" {
+		agentArgs = append([]string{"share-acp", *resume}, flag.Args()...)
+	}
+	if *list {
+		agentArgs = append([]string{"acp"}, flag.Args()...)
 	}
 	cmd := exec.Command(path, agentArgs...)
 	stderr := &capped{}
@@ -219,11 +243,15 @@ func run() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	if !*list {
+		// The agent that is this child keeps its stderr in <home>/agents/<pid>.log.
+		agentErr.ownLog = filepath.Join(agent.Home(), "agents", fmt.Sprintf("%d.log", cmd.Process.Pid))
+	}
 	go func() {
 		_, _ = io.Copy(errSink, errPipe)
 		close(agentErr.done)
 	}()
-	cl := &client{send: func(tea.Msg) {}}
+	cl := &client{send: func(tea.Msg) {}, left: make(chan struct{})}
 	connection := acp.NewClientSideConnection(cl, in, out)
 	// The connection logs to stderr, which would paint over the screen
 	// ("connection closed" when another client takes the agent over);
@@ -271,12 +299,36 @@ func run() error {
 	}()
 
 	_, runErr := p.Run()
-	// Closing its input ends the agent, which closes its sessions first;
-	// one asked to keep running (k in the quit box) goes on. When the child
-	// is that agent itself it is let go; when it is `attach`'s bridge to
-	// it, the bridge ends with the connection.
+	// Closing its input is leaving. The agent is shared: it ends only if no
+	// other client is there and no client's prompt is unanswered, and says which; one asked to
+	// keep running (k in the quit box) goes on. When the child is that agent
+	// itself it is let go; when it is the adapter of a client of another
+	// agent, it ends with the connection.
 	m.hangUp(in)
-	if m.kept != 0 && m.kept == cmd.Process.Pid {
+	var still leftNote     // the agent still runs, for other clients
+	settled := m.kept != 0 // known: the child ended, or was told to keep running
+	if m.kept == 0 {
+		select {
+		case <-cl.left:
+			if !cl.note.stopped {
+				still = cl.note
+			}
+		case <-connection.Done():
+			// The connection ended; a note sent just before it still counts.
+			select {
+			case <-cl.left:
+				if !cl.note.stopped {
+					still = cl.note
+				}
+			default:
+			}
+		case <-time.After(5 * time.Second):
+		}
+	}
+	if (m.kept != 0 || still.pid != 0) && max(m.kept, still.pid) == cmd.Process.Pid {
+		_ = cmd.Process.Release()
+	} else if !settled {
+		// No word on whether the agent is still shared: never kill it.
 		_ = cmd.Process.Release()
 	} else {
 		done := make(chan error, 1)
@@ -294,7 +346,11 @@ func run() error {
 	}
 	switch {
 	case m.sid != "" && m.kept != 0:
-		fmt.Fprintf(os.Stderr, "session: %s, still running (pid %d): -resume %s attaches to it, `studio-agent stop %s` ends it\n", m.sid, m.kept, m.sid, m.sid)
+		fmt.Fprintf(os.Stderr, "session: %s, still running (pid %d): -resume %s joins it, `studio-agent stop %s` ends it\n", m.sid, m.kept, m.sid, m.sid)
+	case m.sid != "" && still.pid != 0 && still.running:
+		fmt.Fprintf(os.Stderr, "session: %s, the agent (pid %d) finishes what still runs and then ends: -resume %s joins it until then, `studio-agent stop %s` ends it now\n", m.sid, still.pid, m.sid, m.sid)
+	case m.sid != "" && still.pid != 0:
+		fmt.Fprintf(os.Stderr, "session: %s, still running for %d other client(s) (pid %d), which keeps it: -resume %s joins it, `studio-agent stop %s` ends it\n", m.sid, still.viewers, still.pid, m.sid, m.sid)
 	case m.sid != "":
 		fmt.Fprintf(os.Stderr, "session: %s (continue with -resume %s)\n", m.sid, m.sid)
 	}

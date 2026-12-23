@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"sync"
+	"sync/atomic"
 )
 
 // The sharing protocol: how a client talks to a hub over a connection, one
@@ -21,9 +22,18 @@ import (
 //
 //	{"send": <JSON-RPC message>, "key": "k"}
 //	{"call": "<id>", "method": "session/list", "params": {}}
+//	{"bye": true}
 //
 // A key names a message: one sent again under a key the hub has seen is not
 // passed on twice. A call's request and answer stay out of the log.
+//
+// A bye is a client leaving who does not want the agent kept for it: the hub
+// ends the client's stream, and the agent exits if no other client is joined
+// (what runs is stopped); otherwise it goes on. The hub says which, last:
+//
+//	{"left": {"stopped": false, "viewers": 1}}
+//
+// A client that leaves without a bye leaves the agent running.
 //
 // The clients share the agent's one connection and read every answer, so
 // the ids of their requests must differ: a client makes its ids with a
@@ -63,6 +73,7 @@ type clientLine struct {
 	Call   string          `json:"call"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	Bye    bool            `json:"bye"`
 }
 
 // lineWriter writes whole lines from several goroutines.
@@ -85,12 +96,25 @@ func (l *lineWriter) write(v any) error {
 // maxLine bounds one line from a sharing client (a prompt with images).
 const maxLine = 96 << 20
 
+// Left is what a client that said bye is told: whether its leaving ended the
+// agent, and how many other clients stay joined.
+type Left struct {
+	Stopped bool `json:"stopped"`
+	Viewers int  `json:"viewers"`
+	// Running: nobody else is joined, but a prompt a client sent is still
+	// unanswered; the agent finishes it and then ends, jobs and its own
+	// turns notwithstanding (Stopped is false).
+	Running bool `json:"running,omitempty"`
+}
+
 // Serve serves one sharing client on in and out until it leaves, its hub
 // ends or ctx does. join finds the hub the client's first line asks for, and
 // joins it as a viewer unless the client only watches; it reports false
 // when that hub is no more. socket is told to the
-// client as where more sharing clients connect.
-func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join func(Hello) (*Hub, bool)) {
+// client as where more sharing clients connect. bye, if not nil, is called
+// when a client that joined as a viewer says bye, after it has left: it ends
+// the agent if it is to, and says whether it did.
+func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join func(Hello) (*Hub, bool), bye func(*Hub) Left) {
 	w := &lineWriter{w: out}
 	rd := bufio.NewReaderSize(in, 64<<10)
 	first, err := readLine(rd, 1<<20)
@@ -108,12 +132,23 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 		return
 	}
 	next := int64(math.MaxInt64) // a watcher reads no entries
+	var said atomic.Bool         // the client said bye
 	var notices <-chan Notice
 	if hello.Watch {
 		var stop func()
 		notices, stop = h.Watch()
 		defer stop()
 	} else {
+		defer func() {
+			if !said.Load() {
+				return
+			}
+			left := Left{Viewers: h.Viewers()}
+			if bye != nil {
+				left = bye(h)
+			}
+			_ = w.write(map[string]any{"left": left})
+		}()
 		defer h.Leave()
 		next = hello.After + 1
 	}
@@ -136,6 +171,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 				continue
 			}
 			switch {
+			case m.Bye && !hello.Watch:
+				said.Store(true)
+				return
 			case len(m.Send) > 0:
 				// A hub that has ended says so below.
 				if err := h.Send(m.Send, m.Key); errors.Is(err, ErrID) {

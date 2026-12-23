@@ -349,6 +349,21 @@ it through a Unix socket that it opens at the detach.
 - `studio-agent attach <session>` bridges bytes between stdin/stdout and the
   socket, so the client needs no idea of homes or sockets. When no agent holds
   the session, it is plain `acp`.
+- The terminal client does not attach: it runs `studio-agent share-acp`,
+  `share`'s protocol behind an adapter (`internal/share/adapter.go`) that
+  speaks plain ACP on stdio, so a page and the TUI can have one session open
+  together (the hub is the agent's one client, and both read its log). The
+  adapter was chosen over teaching the TUI the protocol: the TUI's ACP
+  client is unchanged. It answers a `session/load` of a session the log shows
+  open from the log, not by the agent, which would replay the history to
+  every client. It sends `bye` when the TUI quits without `k`: the agent
+  then ends at once if no other client is joined (jobs and its own turns
+  are stopped); if a prompt a client sent is unanswered it finishes that and
+  then ends, jobs notwithstanding, unless a client joins first
+  (`left` says `running`). The app cancels only the turns it started: a turn
+  it only heard of is another client's. A bye on a hub that is no longer the
+  agent's client does nothing. `attach` is as before and still takes the
+  agent over.
 - Keeping applies to one connection, not to the process. A client that
   attached and quits normally ends the agent, as quitting always has. Keeping
   it again takes another `k`.

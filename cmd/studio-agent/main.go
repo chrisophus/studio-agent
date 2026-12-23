@@ -3,6 +3,7 @@
 //	studio-agent acp                      speak the Agent Client Protocol on stdin/stdout
 //	studio-agent attach <session>         acp, attached to the agent still running the session if there is one
 //	studio-agent share [session]          an agent several clients use together, over a numbered log of its messages
+//	studio-agent share-acp [session]      acp, on an agent shared with other clients (the terminal app)
 //	studio-agent stop <session>           end the agent still running the session
 //	studio-agent run [-C dir] "<task>"    run one task and print the final reply
 //	studio-agent ask -tier T "<prompt>"   one reply from a model (stdin is added to the prompt)
@@ -57,6 +58,9 @@ func main() {
 	case "share":
 		protectMemory()
 		err = cmdShare(ctx, args)
+	case "share-acp":
+		protectMemory()
+		err = cmdShareACP(ctx, args)
 	case "stop":
 		err = cmdStop(args)
 	case "run":
@@ -126,6 +130,10 @@ func usage() {
                                           an agent several clients use together: each reads
                                           a numbered log of its ACP messages on stdout and
                                           sends through it on stdin (not ACP itself)
+  studio-agent share-acp [session] [acp flags]
+                                          acp on stdin/stdout, on an agent that other clients
+                                          share (share's): joins the agent kept for the session
+                                          or is one; what the terminal app uses
   studio-agent stop <session>             end the agent kept running for the session
   studio-agent run [-C dir] [-tier T] [-resume dir] [-json] [-label key=value ...] "<task>"
                                           run one task and print the final reply

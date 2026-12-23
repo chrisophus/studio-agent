@@ -648,6 +648,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case permAnsweredMsg:
+		m.permAnswered(msg)
+		return m, nil
+
 	case permMsg:
 		if m.perm != nil {
 			m.permWait = append(m.permWait, msg) // asked when the one shown is answered
@@ -1006,7 +1010,7 @@ func (m *model) tryQuit() (tea.Model, tea.Cmd) {
 // sub-agents at work, and the forks not joined or ended.
 func (m *model) quitStops() []string {
 	var out []string
-	if m.busy {
+	if m.busy && !m.wokenBusy { // a turn only heard of is another client's: quitting leaves it
 		out = append(out, "main's turn, at work now")
 	}
 	for _, s := range m.subs {
@@ -1379,6 +1383,33 @@ func (m *model) permShow(q permMsg) {
 	if m.subByID(q.req.SessionId) == nil && m.parkedByID(q.req.SessionId) == nil {
 		m.switchTo(nil) // the question is for main: show it
 	}
+}
+
+// permAnswered takes back the question another client answered first: it is
+// not shown (any more), and a note says so.
+func (m *model) permAnswered(a permAnsweredMsg) {
+	is := func(q permMsg) bool {
+		return q.req.SessionId == a.sid && q.req.ToolCall.ToolCallId == a.call
+	}
+	cancelled := acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}
+	if m.perm != nil && is(*m.perm) {
+		m.perm.reply <- cancelled // the agent has the other client's answer
+		m.perm = nil
+	}
+	keep := m.permWait[:0]
+	for _, q := range m.permWait {
+		if is(q) {
+			q.reply <- cancelled
+			continue
+		}
+		keep = append(keep, q)
+	}
+	m.permWait = keep
+	// Also when the question is gone from the screen: this app's own answer
+	// was then dropped, and its person should know another client's was used.
+	m.tr.add(entry{kind: kindNote, text: "answered in another client", ofCall: true})
+	m.permNext()
+	m.layout()
 }
 
 // permNext shows the oldest waiting question when none is shown.
@@ -1887,13 +1918,14 @@ func (m *model) hangUp(in io.Closer) {
 	in.Close()
 }
 
-// cancelRunning sends session/cancel for the main session and for every fork
-// with a turn running. It is for quitting without keeping the agent: the
+// cancelRunning sends session/cancel for the main session (unless its turn is
+// another client's) and for every fork with a turn running. It is for quitting without keeping the agent: the
 // agent waits for a running turn before it ends, so the turn is stopped first.
 // The notifications are written before it returns.
 func (m *model) cancelRunning() {
 	ids := []acp.SessionId{}
-	if m.sid != "" {
+	// A turn heard of (woken: another client's prompt) is not this app's to stop.
+	if m.sid != "" && !m.wokenBusy {
 		ids = append(ids, m.sid)
 	}
 	for _, s := range m.subs {

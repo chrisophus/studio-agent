@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -44,11 +45,20 @@ func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.W
 		return err
 	}
 	s.outlive.Do(OnDetach)
+	served := make(chan struct{})
 	go func() {
+		defer close(served)
 		s.serveShared(in, out)
 		_ = out.Close()
 	}()
-	return s.run(ctx)
+	err = s.run(ctx)
+	// A client that said bye is told what became of the agent before this
+	// returns; one still connected does not hold it up.
+	select {
+	case <-served:
+	case <-time.After(time.Second):
+	}
+	return err
 }
 
 // listenShared opens the socket sharing clients connect on.
@@ -156,7 +166,11 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 		if hello.Watch {
 			return h, true
 		}
-		return h, h.Join(hello.After)
+		ok := h.Join(hello.After)
+		if ok {
+			s.draining.Store(false)
+		}
+		return h, ok
 	}
 	if hello.Watch {
 		return h, h != nil
@@ -165,10 +179,45 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	// whole, so a client that joins late never needs a hub of its own, which
 	// would take the agent from the clients already there.
 	if h != nil && h.Join(-1) {
+		s.draining.Store(false)
 		return h, true
 	}
 	h = s.newHub()
+	s.draining.Store(false)
 	return h, h.Join(-1)
+}
+
+// byeHub is a sharing client that does not want the agent kept for it
+// leaving (the terminal app, quitting without asking to keep it). With
+// nobody else joined the agent ends at once, stopping its jobs and its own
+// turns, unless a prompt a client sent is still unanswered: it finishes that
+// and then ends (jobs do not hold it), unless a client joins first. With
+// others joined it goes on. The client is told which. A hub that is no longer
+// the agent's client (a plain attach took the agent) does not end it.
+func (s *server) byeHub(h *share.Hub) share.Left {
+	s.hmu.Lock()
+	defer s.hmu.Unlock()
+	left := share.Left{Viewers: h.Viewers()}
+	if left.Viewers != 0 || s.hub() != h {
+		return left
+	}
+	if h.OpenTurns() {
+		slog.Info("the last client left and asked for the agent to end; it ends when the clients' turns are answered")
+		left.Running = true
+		s.draining.Store(true)
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
+		return left
+	}
+	slog.Info("the last client left and asked for the agent to end; exiting")
+	left.Stopped = true
+	s.stopOnce.Do(func() {
+		s.lostOnce.Do(func() { close(s.lost) })
+		close(s.stop)
+	})
+	return left
 }
 
 // serveShared serves one sharing client until it leaves or its hub ends.
@@ -176,5 +225,5 @@ func (s *server) serveShared(in io.Reader, out io.Writer) {
 	s.cmu.Lock()
 	path := s.sharedPath
 	s.cmu.Unlock()
-	share.Serve(s.ctx, in, out, path, s.joinHub)
+	share.Serve(s.ctx, in, out, path, s.joinHub, s.byeHub)
 }

@@ -105,6 +105,40 @@ func TestAgentGoneDropsEveryQuestion(t *testing.T) {
 	}
 }
 
+// With a shared agent another client may answer a question first: this one's
+// question goes away, shown or waiting, and the next is asked.
+func TestAQuestionAnsweredElsewhereGoesAway(t *testing.T) {
+	m := askRig(t)
+	askCall := func(title, call string) chan acp.RequestPermissionResponse {
+		reply := make(chan acp.RequestPermissionResponse, 1)
+		m.Update(permMsg{req: acp.RequestPermissionRequest{
+			SessionId: "main",
+			ToolCall:  acp.ToolCallUpdate{Title: acp.PatchSet(title), ToolCallId: acp.ToolCallId(call)},
+			Options:   []acp.PermissionOption{{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce}},
+		}, reply: reply})
+		return reply
+	}
+	first, second := askCall("rm -r a", "c1"), askCall("rm -r b", "c2")
+	m.Update(permAnsweredMsg{sid: "main", call: "c1"})
+	if answered(first) != "cancelled" {
+		t.Fatal("the question answered elsewhere was left waiting")
+	}
+	if m.perm == nil || !strings.Contains(m.permView(), "rm -r b") || answered(second) != "" {
+		t.Fatalf("the next question is not shown: %+v", m.perm)
+	}
+	noted := false
+	for _, e := range m.tr.entries {
+		noted = noted || strings.Contains(e.text, "answered in another client")
+	}
+	if !noted {
+		t.Error("nothing says the question was answered elsewhere")
+	}
+	m.Update(permAnsweredMsg{sid: "main", call: "c2"})
+	if m.perm != nil || answered(second) != "cancelled" {
+		t.Fatal("the last question stayed")
+	}
+}
+
 // Enter allows once, but not in the moment the question comes up: that
 // enter was meant for the message being typed.
 func TestEnterAllowsOnceAfterAMoment(t *testing.T) {

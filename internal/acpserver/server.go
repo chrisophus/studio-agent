@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -51,7 +52,15 @@ type server struct {
 	listenOnce sync.Once
 	outlive    sync.Once
 	lost       chan struct{}
+	lostOnce   sync.Once
 	changed    chan struct{}
+	// stop is closed when a sharing client left asking for the agent to end
+	// with nobody else there (stopIfAlone).
+	stop     chan struct{}
+	stopOnce sync.Once
+	// draining is set when the last client said bye while something ran: the
+	// agent ends as soon as nothing runs, unless a client joins first.
+	draining atomic.Bool
 	// adopted holds the busy sessions a client loaded mid-turn: it hears
 	// of the turn as a woken turn, and of its end (see LoadSession).
 	adopted map[acp.SessionId]bool
@@ -98,7 +107,7 @@ type server struct {
 
 // newServer is a server with no client yet.
 func newServer(ctx context.Context, cfg *config.Config) *server {
-	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, subSeq: map[acp.SessionId]int{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, subSeq: map[acp.SessionId]int{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), stop: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
