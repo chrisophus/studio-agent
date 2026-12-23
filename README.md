@@ -965,7 +965,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
 | `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `windows`, `window_p`, `windows_skipped`, `input_bytes`, `input_tokens`, `flagged` (a note was sent), `error`/`errors` (when a question failed; `p` is the highest answer that came) |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
-| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session` or `reject`), for `model` `p` and `threshold`, and for `model_error` `error` |
+| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `asked` with `asked_p`, or `unattended`), for `model` `p` and `threshold`, and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
 | `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
@@ -1001,7 +1001,13 @@ time. `-json` prints `{"sessions": [...], "totals": {...}}` with the same
 numbers. After the table, a line "Tool use by name" counts commands by the
 known tool they ran (`gorefactor`, `tsrefactor`, `redline`, `gh`,
 `studio-agent edit`, `sub`, `ask`, `search`, `decide`); in JSON it is `tool_use` on each
-session and on the totals. It reads the first 200 bytes of each logged
+session and on the totals. When any session has `confirm` events, a "Confirm
+gate" section follows (JSON: `confirm` on each session and on the totals): the
+flagged commands by `by` and by answer with the reject rate, the built-in
+list's flags by reason (the noisiest rules first), and a histogram of the
+decision model's scores in bands of `p` minus the limit, with how many passed
+and how the flagged ones were answered. Use it to judge the limit and the list.
+Sessions from before these fields existed are read without them. It reads the first 200 bytes of each logged
 command. A session from before the event log shows what `meta.json` and
 `ledger.jsonl` give and leaves the rest empty (`null` in JSON). Below the
 table, a line gives the helper cost by tier (`ask` and `sub`; `-json` has it

@@ -50,7 +50,9 @@ built-in list, or one the decision model scores at or above
 that the person's latest message asked for it. It is a net, not a boundary: a
 rejection, no answer or a client that cannot answer all mean the command does
 not run, and a decision model that fails lets the command through (the built-in
-list still applies). `job start` is gated the same way, and refused when
+list still applies). Every command the decision model scores leaves a `confirm`
+event, flagged or not, with its `p`, so `studio-agent stats` can show across
+sessions how the limit and the list behave. `job start` is gated the same way, and refused when
 there is no one to ask. See "Using the agent outside a sandbox" in the README.
 
 The boundary moves to where it runs. Under OpenShell the agent's process tree

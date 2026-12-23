@@ -228,6 +228,13 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		}
 	}
 	if reason == "" {
+		if by == "model" {
+			// Keep the score of a command that passes: with the flagged ones
+			// it shows whether the limit is too low or too high. Every scored
+			// command is written, not only those above a floor: the event is
+			// one short line next to the command's own event.
+			s.confirmEvent(map[string]any{"command": clip(call.Command), "flagged": false, "by": by, "p": p, "threshold": s.confirmThreshold()})
+		}
 		return "", ""
 	}
 	// Only a person who could be asked can have asked: a turn with no one to

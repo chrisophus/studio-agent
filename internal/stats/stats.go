@@ -73,6 +73,8 @@ type Row struct {
 	ToolUse map[string]int `json:"tool_use,omitempty"`
 	// Edits are the adopted edits one by one.
 	Edits []Edit `json:"edits,omitempty"`
+	// Confirm sums up the confirm gate's events; nil when there are none.
+	Confirm *Confirm `json:"confirm,omitempty"`
 	// Ticket is the session's ticket label; Labels are all of them.
 	Ticket   string            `json:"ticket,omitempty"`
 	Labels   map[string]string `json:"labels,omitempty"`
@@ -166,8 +168,16 @@ func Read(dir string) (Row, error) {
 	var lastModel llm.Usage
 	var adopted []adoptedEdit
 	oldEdit := false
+	var conf *Confirm
 	for _, e := range events {
 		switch e.Type {
+		case "confirm":
+			if e.By != "" {
+				if conf == nil {
+					conf = newConfirm()
+				}
+				conf.add(e)
+			}
 		case "prompt":
 			if e.Phase == "start" {
 				prompts++
@@ -230,6 +240,10 @@ func Read(dir string) (Row, error) {
 		r.TokensRemoved, r.EditCost, r.EditSaved, r.EditNet, r.Rereads = &removed, &cost, &saved, &net, &rereads
 	}
 	r.ToolUse = toolUse
+	if conf != nil {
+		conf.finish()
+		r.Confirm = conf
+	}
 	r.Prompts, r.ModelCalls, r.Commands = &prompts, &calls, &commands
 	r.ModelSeconds, r.CommandSeconds = &modelS, &commandS
 	r.PeakContext, r.EditsAdopted, r.ChecksFlagged = &peak, &edits, &flagged
@@ -321,6 +335,12 @@ func total(rows []Row) Row {
 		addInt(&t.EditsAdopted, r.EditsAdopted)
 		addInt(&t.ChecksFlagged, r.ChecksFlagged)
 		addInt(&t.Rereads, r.Rereads)
+		if r.Confirm != nil {
+			if t.Confirm == nil {
+				t.Confirm = newConfirm()
+			}
+			t.Confirm.merge(r.Confirm)
+		}
 		for name, n := range r.ToolUse {
 			if t.ToolUse == nil {
 				t.ToolUse = map[string]int{}
@@ -411,6 +431,9 @@ func WriteText(w io.Writer, rep Report) error {
 		if _, err := fmt.Fprintln(w, "Helper cost by tier: "+strings.Join(parts, ", ")); err != nil {
 			return err
 		}
+	}
+	if err := writeConfirm(w, rep.Totals.Confirm); err != nil {
+		return err
 	}
 	_, err := fmt.Fprintln(w, "Edit saving counts only the model calls made so far: tokens removed times later calls, at the cache-read rate.")
 	return err
