@@ -43,6 +43,8 @@ type server struct {
 	shared net.Listener
 	// sharedPath is where shared was opened.
 	sharedPath string
+	// sharedInfo is the sharing socket's file, to tell it from a later one at the same path.
+	sharedInfo os.FileInfo
 	hmu        sync.Mutex
 	// listenOnce opens the sockets, at the agent's first session; outlive
 	// calls OnDetach, when the agent may first outlive its first client.
