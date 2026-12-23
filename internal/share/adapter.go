@@ -109,6 +109,7 @@ type rpc struct {
 	Method string          `json:"method"`
 	Params struct {
 		SessionID string            `json:"sessionId"`
+		RequestID json.RawMessage   `json:"requestId"`
 		Running   bool              `json:"running"`
 		Prompt    []json.RawMessage `json:"prompt"`
 		ToolCall  struct {
@@ -259,6 +260,9 @@ func (a *adapter) fromClient(in io.Reader) {
 			a.mine[string(m.ID)] = m.Result
 			a.mu.Unlock()
 			_ = a.hub.write(map[string]any{"send": json.RawMessage(line)})
+		case m.Method == "$/cancel_request" && len(m.ID) == 0 && len(m.Params.RequestID) > 0:
+			// It names a request of the client's, which went to the agent under a prefixed id.
+			a.cancel(line, m)
 		case m.Method == "" || len(m.ID) == 0:
 			_ = a.hub.write(map[string]any{"send": json.RawMessage(line)})
 		case m.Method == "_studio-agent/detach":
@@ -271,6 +275,21 @@ func (a *adapter) fromClient(in io.Reader) {
 			a.forward(line, m)
 		}
 	}
+}
+
+// cancel passes the client's $/cancel_request on with params.requestId under
+// the prefixed id the request went out with.
+func (a *adapter) cancel(line []byte, m rpc) {
+	var raw map[string]json.RawMessage
+	var params map[string]json.RawMessage
+	if json.Unmarshal(line, &raw) != nil || json.Unmarshal(raw["params"], &params) != nil {
+		_ = a.hub.write(map[string]any{"send": json.RawMessage(line)})
+		return
+	}
+	params["requestId"] = a.prefixed(m.Params.RequestID)
+	raw["params"], _ = json.Marshal(params)
+	out, _ := json.Marshal(raw)
+	_ = a.hub.write(map[string]any{"send": json.RawMessage(out)})
 }
 
 // forward sends one of the client's requests to the agent. The load or
