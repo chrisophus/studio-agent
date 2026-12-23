@@ -1364,7 +1364,7 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	opts := m.perm.req.Options
 	choose := func(i int) (tea.Model, tea.Cmd) {
 		m.perm.reply <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(opts[i].OptionId)}
-		m.tr.add(entry{kind: kindNote, text: "answered: " + opts[i].Name})
+		m.tr.add(entry{kind: kindNote, text: "answered: " + opts[i].Name, ofCall: true})
 		m.perm = nil
 		m.layout()
 		return m, nil
@@ -1441,7 +1441,25 @@ func (m *model) render() string {
 	if m.viewing != nil {
 		working = m.viewing.state == "running"
 	}
-	for _, e := range m.cur().entries {
+	entries := m.cur().entries
+	// Before the last prompt, the work of older turns (commands, reasoning)
+	// is folded into a line, so prompts and replies stand out; the latest
+	// turn shows in full. ctrl+o shows everything.
+	last := -1
+	if !m.expanded {
+		last = lastPrompt(entries)
+	}
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
+		if i < last && folds(e) {
+			j := i
+			for j < last && folds(entries[j]) {
+				j++
+			}
+			parts = append(parts, wrap.Render(dim.Render(foldLine(entries[i:j]))))
+			i = j - 1
+			continue
+		}
 		switch e.kind {
 		case kindUser:
 			parts = append(parts, renderUser(e.text, w))
@@ -1460,6 +1478,54 @@ func (m *model) render() string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// lastPrompt is the index of the last user entry that started a turn (not a
+// steer, which belongs to the turn it steered), or -1.
+func lastPrompt(entries []entry) int {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].kind == kindUser && !entries[i].steer {
+			return i
+		}
+	}
+	return -1
+}
+
+// folds says whether an entry of an older turn is folded: its commands, its
+// reasoning, and notes about its commands.
+func folds(e entry) bool {
+	return e.kind == kindTool || e.kind == kindThought || (e.kind == kindNote && e.ofCall)
+}
+
+// foldLine is the line that stands for folded entries.
+func foldLine(es []entry) string {
+	var tools, failed, thoughts int
+	for _, e := range es {
+		switch e.kind {
+		case kindTool:
+			tools++
+			if e.status == acp.ToolCallStatusFailed {
+				failed++
+			}
+		case kindThought:
+			thoughts++
+		}
+	}
+	var what []string
+	if tools > 0 {
+		s := fmt.Sprintf("%d %s", tools, plural(tools, "command", "commands"))
+		if failed > 0 {
+			s += fmt.Sprintf(" (%d failed)", failed)
+		}
+		what = append(what, s)
+	}
+	if thoughts > 0 {
+		what = append(what, fmt.Sprintf("%d %s", thoughts, plural(thoughts, "thought", "thoughts")))
+	}
+	if len(what) == 0 {
+		what = append(what, fmt.Sprintf("%d %s", len(es), plural(len(es), "note", "notes")))
+	}
+	return "▸ " + strings.Join(what, ", ") + " (ctrl+o shows them)"
 }
 
 // renderUser draws a user entry as a full-width block with a gray background
@@ -1483,7 +1549,7 @@ var helpKeys = [][2]string{
 	{"alt+enter", "new line"},
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
-	{"ctrl+o", "all / last lines of command output"},
+	{"ctrl+o", "show everything: older turns' commands and thoughts, all command output"},
 	{"tab or →", "take the suggested message shown in the empty input"},
 	{"pgup/pgdn", "scroll a page"},
 	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},

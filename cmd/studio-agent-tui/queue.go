@@ -274,7 +274,7 @@ func (m *model) steered(msg steeredMsg) {
 		}
 		m.dropSteer(i)
 		if tr := m.transcriptOf(p.sid); tr != nil {
-			tr.add(entry{kind: kindUser, text: p.text + "  (steer)"})
+			tr.add(entry{kind: kindUser, text: p.text + "  (steer)", steer: true})
 			here = here || tr == m.cur()
 		}
 	}
