@@ -622,6 +622,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// No turnDoneMsg follows a woken turn: end it as one.
 				m.wokenBusy = false
 				m.busy, m.cancelling, m.perm = false, false, nil
+				m.tidySubs()
 				if m.viewing != nil {
 					m.mainReady = true
 				}
@@ -737,6 +738,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
+		m.tidySubs()
 		if m.viewing != nil {
 			m.mainReady = true
 		}
@@ -1302,6 +1304,7 @@ func (m *model) send(text string) tea.Cmd {
 			m.note(fmt.Sprintf("agent %d has ended; /main goes back (-resume %s continues it)", sb.n, sb.id))
 			return nil
 		}
+		sb.talked, sb.hidden = true, false
 		steer := sb.state == "running"
 		steerID := m.queueSteer(sb.id, text, steer)
 		if steerID == "" {

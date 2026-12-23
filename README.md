@@ -1549,7 +1549,12 @@ Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 - `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
   above the input box: up and down choose, enter switches, esc closes.
   `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`
-  goes back. With no sub-agents it says so;
+  goes back. With no sub-agents it says so. A sub-agent that has finished
+  leaves the list when main's turn ends (main has its result by then), and so
+  does a finished one reported while main is idle (from an agent kept from an
+  earlier client); it keeps its number, `/agents <n>` still opens it, and it is
+  listed again if it runs again. Forks, sub-agents you have messaged and the
+  one on screen stay;
 - in a sub-agent's view the status line starts with `agent 2 ·`, the input
   placeholder names who the message goes to, and the context and cost are that
   session's. Enter steers the sub-agent while it runs and starts a new turn once
