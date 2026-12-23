@@ -164,3 +164,57 @@ func TestSideSummaryUsesTheCacheWhileWarm(t *testing.T) {
 		t.Errorf("cold request (tools %q): %s", f.Tools(3), ask)
 	}
 }
+
+// Which forks a restarted agent lists: a tracked fork is open until side_ended
+// says otherwise, an untracked one (made before side_ended existed) also
+// counts as joined when its ledger holds a join that was delivered usable.
+func TestOpenSideThreadsUsesTheLedgerOnlyForUntrackedForks(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "answer"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(tracked bool, ended string, ledger ...string) string {
+		fork, err := ForkSaved(s.cfg, s, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fork.Meta.SideTracked {
+			t.Fatal("a side thread is not marked side_tracked")
+		}
+		fork.Meta.SideTracked, fork.Meta.SideEnded = tracked, ended
+		if err := fork.save(); err != nil {
+			t.Fatal(err)
+		}
+		if len(ledger) > 0 {
+			body := strings.Join(ledger, "\n") + "\n"
+			if err := os.WriteFile(filepath.Join(fork.Dir, "ledger.jsonl"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return fork.Meta.ID
+	}
+	ok := `{"kind":"join","cached":true,"usable":true}`
+	failed := `{"kind":"join","error":"boom"}`
+	unusable := `{"kind":"join","usable":false}`
+	want := map[string]bool{
+		mk(false, "", ok):         false, // joined by an older build
+		mk(false, "", failed):     true,
+		mk(false, "", unusable):   true,
+		mk(false, ""):             true,
+		mk(true, "", ok):          true, // charged, not delivered
+		mk(true, SideJoined, ok):  false,
+		mk(true, SideClosed):      false,
+		mk(true, ""):              true,
+		mk(false, SideClosed, ok): false,
+	}
+	got := map[string]bool{}
+	for _, th := range OpenSideThreads(s.Meta.ID) {
+		got[th.Meta.ID] = true
+	}
+	for id, listed := range want {
+		if got[id] != listed {
+			t.Errorf("fork %s listed = %v, want %v", id, got[id], listed)
+		}
+	}
+}

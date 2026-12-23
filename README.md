@@ -509,7 +509,9 @@ prompt-cache miss; the model's reasoning blocks are left byte for byte, since th
 A fork's `meta.json` names the session it came from and where it started:
 `forked_from`, `forked_at` (how many messages it started with) and
 `forked_mark` (which identifies the last of them). Joining the side thread or
-closing its session adds `side_ended` (`joined` or `closed`).
+closing its session adds `side_ended` (`joined` or `closed`); `side_tracked` marks a
+side thread made by a build that does this. For one without it (made before),
+a successful `join` in its `ledger.jsonl` counts as joined.
 
 **Forking a session that is working.** `session/fork` of a session that is
 working on a prompt is not refused: the fork is made from what the session

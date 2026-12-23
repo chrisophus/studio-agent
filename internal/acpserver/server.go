@@ -362,13 +362,14 @@ func sessionDir(id acp.SessionId) (string, error) {
 func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	s.mu.Lock()
 	sess, open := s.sessions[id]
+	subSessions := s.subSessions
 	s.mu.Unlock()
 	if open {
 		return sess, nil
 	}
 	// The disk scan for forks runs before the server-wide lock is taken.
 	var forks []agent.SideThread
-	if s.subSessions {
+	if subSessions {
 		forks = agent.OpenSideThreads(string(id))
 	}
 	s.mu.Lock()

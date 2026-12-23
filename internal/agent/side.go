@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -285,8 +286,9 @@ type SideThread struct {
 
 // OpenSideThreads lists the side threads on disk forked from the session
 // parent that were neither joined nor closed, oldest first. A fork joined
-// before meta.json recorded the ending is listed once more: a join charge in
-// the ledger does not show the note was delivered.
+// before meta.json recorded the ending (no SideTracked) counts as joined when
+// its ledger has a join that did not fail and is usable; for the others the
+// ledger is not used, as a join charge does not show the note was delivered.
 func OpenSideThreads(parent string) []SideThread {
 	root := filepath.Join(Home(), "sessions")
 	entries, _ := os.ReadDir(root)
@@ -298,8 +300,34 @@ func OpenSideThreads(parent string) []SideThread {
 		if err != nil || m.ForkedFrom != parent || m.ID != e.Name() || !strings.HasPrefix(m.Title, ForkTitle) || m.SideEnded != "" {
 			continue
 		}
+		if !m.SideTracked && ledgerJoined(dir) {
+			continue
+		}
 		out = append(out, SideThread{Meta: m, Dir: dir})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Meta.Created.Before(out[j].Meta.Created) })
 	return out
+}
+
+// ledgerJoined reports whether the ledger in dir has a join that did not fail
+// and was not marked unusable.
+func ledgerJoined(dir string) bool {
+	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var e struct {
+			Kind   string `json:"kind"`
+			Error  string `json:"error"`
+			Usable *bool  `json:"usable"`
+		}
+		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Kind == "join" && e.Error == "" && (e.Usable == nil || *e.Usable) {
+			return true
+		}
+	}
+	return false
 }
