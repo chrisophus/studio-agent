@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Before a push: the checks the pushed commits can affect. A push that changes no Go code takes a
-# second. One that does runs gofmt, go vet, go build and the whole test suite with -race, about
-# half a minute on an idle machine (the race detector adds a few seconds). CI runs the same steps
-# (.github/workflows/ci.yml) on every pull request; this hook catches them before the push.
+# Before a push: the checks that are cheap for what the pushed commits change, so that a push stays
+# fast and nobody is tempted to skip it. CI (.github/workflows/ci.yml) runs the whole suite with
+# -race on every pull request and catches the rest; this hook does not try to. A push that changes
+# no Go code takes a second. One that does runs gofmt, go vet and go build over the module, and
+# plain `go test` of the packages with a changed file (a file under a package's testdata counts for
+# it; a file under bench/ for every bench package). Packages that only depend on a changed one are
+# left to CI. PRE_PUSH_FULL=1 runs `go test -race ./...` instead, as CI does.
+#
 # Sandbox Studio runs this hook as a check (.sandbox/sandbox.yaml, checks: hooks).
 #
 # git passes the remote's name and URL as arguments and, on stdin, one line per ref it pushes:
@@ -54,7 +58,8 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "pre-push: the working tree has uncommitted changes, and they are checked too" >&2
 fi
 
-go=0 scripts=()
+go=0 scripts=() full=0
+[ "${PRE_PUSH_FULL:-}" = 1 ] && full=1
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case "$f" in
@@ -89,6 +94,39 @@ step() {
   fi
 }
 
+# changed_packages prints the packages with a changed file, or every package when the changed
+# files are not known.
+changed_packages() {
+  local mod f d
+  if [ "$everything" = 1 ]; then
+    go list ./...
+    return
+  fi
+  mod="$(go list -m)" || return 1
+  while IFS= read -r f; do
+    case "$f" in
+      */testdata/*) d="${f%%/testdata/*}" ;;
+      bench/*) go list ./bench/...; continue ;;
+      *.go) d="$(dirname "$f")" ;;
+      *) continue ;;
+    esac
+    # A deleted package has nothing left to test.
+    [ -d "$d" ] || continue
+    if [ "$d" = . ]; then echo "$mod"; else echo "$mod/$d"; fi
+  done <<<"$files" | sort -u
+}
+
+test_changed() {
+  local pkgs
+  pkgs="$(changed_packages)" || return 1
+  if [ -z "$pkgs" ]; then
+    echo "pre-push: no package with tests changed" >&2
+    return 0
+  fi
+  # shellcheck disable=SC2086 # import paths, one a line, have no spaces
+  go test $pkgs
+}
+
 gofmt_all() {
   local bad
   bad="$(gofmt -l .)"
@@ -108,7 +146,11 @@ if [ "$go" = 1 ]; then
   step gofmt gofmt_all
   step "go vet" go vet ./...
   step "go build" go build ./...
-  step "go test -race" go test -race ./...
+  if [ "$full" = 1 ]; then
+    step "go test -race" go test -race ./...
+  else
+    step "go test (changed packages)" test_changed
+  fi
 fi
 
 if [ "$go" = 0 ] && [ "${#scripts[@]}" = 0 ]; then

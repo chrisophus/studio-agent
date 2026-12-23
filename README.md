@@ -1881,10 +1881,12 @@ pseudo-version, and `modified` while the tree has uncommitted changes).
 
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a
-second or two; `pre-push` runs gofmt, `go vet`, `go build` and
-`go test -race ./...` when the pushed commits change Go code or `bench/`
-(about half a minute). Turn them on with `git config core.hooksPath .githooks`.
-Sandbox Studio runs the same two hooks as its checks (`.sandbox/sandbox.yaml`).
+second or two; `pre-push` runs gofmt, `go vet` and `go build` when the pushed
+commits change Go code or `bench/`, and plain `go test` of the packages with a
+changed file. The hooks catch what is cheap to catch, so a push stays fast; CI
+runs the whole suite with `-race` on every pull request and catches the rest
+(`PRE_PUSH_FULL=1` makes `pre-push` run it too). Turn them on with
+`git config core.hooksPath .githooks`. Sandbox Studio runs the same two hooks as its checks (`.sandbox/sandbox.yaml`).
 
 For each adopted edit, `stats` works out whether it paid off, and sums the
 edits per session (`tokens_removed`, `edit_cost`, `edit_saved`, `edit_net`,
