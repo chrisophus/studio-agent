@@ -66,7 +66,7 @@ func (s *server) listenShared() error {
 		return err
 	}
 	s.cmu.Lock()
-	s.shared = ln
+	s.shared, s.sharedPath = ln, path
 	s.cmu.Unlock()
 	go func() {
 		for {
@@ -88,11 +88,12 @@ func (s *server) listenShared() error {
 
 func (s *server) unlistenShared() {
 	s.cmu.Lock()
-	ln := s.shared
+	ln, path := s.shared, s.sharedPath
 	s.cmu.Unlock()
 	if ln != nil {
 		_ = ln.Close()
-		_ = os.Remove(agent.SharedSocket(os.Getpid()))
+		// The path it was opened at, not what the home folder is now.
+		_ = os.Remove(path)
 	}
 }
 
@@ -155,5 +156,8 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 
 // serveShared serves one sharing client until it leaves or its hub ends.
 func (s *server) serveShared(in io.Reader, out io.Writer) {
-	share.Serve(s.ctx, in, out, agent.SharedSocket(os.Getpid()), s.joinHub)
+	s.cmu.Lock()
+	path := s.sharedPath
+	s.cmu.Unlock()
+	share.Serve(s.ctx, in, out, path, s.joinHub)
 }
