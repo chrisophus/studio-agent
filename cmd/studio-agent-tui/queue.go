@@ -34,6 +34,12 @@ type pendingSteer struct {
 }
 
 type (
+	// statusMsg is the agent saying what it does between model calls
+	// ("compacting context"), or "" when that ends.
+	statusMsg struct {
+		sid    acp.SessionId
+		status string
+	}
 	// steeredMsg is the agent saying its model has these steers.
 	steeredMsg struct {
 		sid acp.SessionId
@@ -268,7 +274,7 @@ func (m *model) steered(msg steeredMsg) {
 		}
 		m.dropSteer(i)
 		if tr := m.transcriptOf(p.sid); tr != nil {
-			tr.add(entry{kind: kindUser, text: p.text + "  (steer)"})
+			tr.add(entry{kind: kindUser, text: p.text + "  (steer)", steer: true})
 			here = here || tr == m.cur()
 		}
 	}

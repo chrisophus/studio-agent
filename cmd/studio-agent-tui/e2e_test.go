@@ -57,6 +57,11 @@ type rig struct {
 	// hangUp closes the program's pipes to the agent, as the TUI does when
 	// it exits.
 	hangUp func()
+	// served is closed when the in-process agent has ended.
+	served chan struct{}
+	// closeInput closes only the agent's input, as the program does: the
+	// agent's replies still reach the program's end of the pipe.
+	closeInput func()
 }
 
 func newRig(t *testing.T, script ...fakellm.Step) *rig {
@@ -101,6 +106,8 @@ func newRigTuned(t *testing.T, home string, o options, tune func(*config.Config)
 	hangUp := func() { toAgentW.Close(); fromAgentR.Close() }
 	r := startRig(t, toAgentW, fromAgentR, o, hangUp)
 	r.llm = f
+	r.served = served
+	r.closeInput = func() { toAgentW.Close() }
 	return r
 }
 

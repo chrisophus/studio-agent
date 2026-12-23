@@ -98,6 +98,7 @@ func (s *server) attach(sess *agent.Session) {
 	s.mu.Lock()
 	on := s.subSessions
 	s.mu.Unlock()
+	sess.SetPeers(peerHost{s})
 	if on {
 		sess.SetSubHost(subHost{s})
 	}
@@ -161,7 +162,7 @@ type subHost struct{ s *server }
 
 // SubStart registers a sub-agent before its first turn and returns what that
 // turn runs with.
-func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task, tier string) (context.Context, agent.Events, func(string, error) bool) {
+func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task, tier string) (context.Context, agent.Events, func(string, string, error) bool) {
 	s := h.s
 	id := acp.SessionId(sub.Meta.ID)
 	if len(task) > 200 {
@@ -175,7 +176,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 		// dropSubs may have run already, so register nothing and stop the turn.
 		s.mu.Unlock()
 		cancel()
-		return pctx, agent.Events{}, func(string, error) bool { return false }
+		return pctx, agent.Events{}, func(string, string, error) bool { return false }
 	}
 	s.sessions[id] = sub
 	s.held(id)
@@ -187,10 +188,12 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	s.mu.Unlock()
 	ev := s.eventsFor(pctx, id, sub, time.Time{}, false)
 	ev.Usage = info.watch(ev.Usage)
-	return pctx, ev, func(stop string, err error) bool {
+	return pctx, ev, func(text, stop string, err error) bool {
 		info.finish(stop, err)
 		s.open.clear(id)
 		s.mu.Lock()
+		// Recorded before busy clears, so a `send` waiting on this turn reads it.
+		s.replies[id] = reply{text, stop, err}
 		delete(s.busy, id)
 		delete(s.cancels, id)
 		adopted := s.adopted[id]

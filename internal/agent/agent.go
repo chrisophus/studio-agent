@@ -30,8 +30,12 @@ type Events struct {
 	// Steered names the steers (by SteerID's id) just added to the
 	// conversation: past taking back.
 	Steered func(ids []string)
-	Text    func(delta string)
-	Thought func(delta string)
+	// Restored is called for each steer that was loaded from the saved session
+	// when the loop adds it to the conversation: the client never sent it to
+	// this process, so it shows it as a user message.
+	Restored func(text string, images []llm.Image)
+	Text     func(delta string)
+	Thought  func(delta string)
 	// Discard is called when a failed model call had already shown chars
 	// characters of text and reasoning: the reply so far was discarded and is
 	// being sent again.
@@ -51,6 +55,12 @@ type Events struct {
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
+	// Status is called when the agent does something between model calls
+	// that the person would otherwise see as a stall: "checking context"
+	// while the decision model is asked whether to compact at the start of a
+	// prompt, "compacting context" while a summary is written, and "" when
+	// that ends.
+	Status func(status string)
 	// Tier is called when a session started with tier "auto" picks its tier,
 	// and when it moves to the strong tier.
 	Tier func(choice TierChoice)
@@ -156,6 +166,16 @@ type Meta struct {
 	// SideEnded is how a side thread ended (SideJoined, SideClosed), "" while
 	// it is open: a restarted agent lists only the open ones.
 	SideEnded string `json:"side_ended,omitempty"`
+	// Queued are the steers no model call has read yet. They are saved with the
+	// session so a stopped process does not lose them; Load queues them again.
+	Queued []QueuedSteer `json:"queued,omitempty"`
+}
+
+// QueuedSteer is a steer in meta.json.
+type QueuedSteer struct {
+	ID     string      `json:"id,omitempty"`
+	Text   string      `json:"text"`
+	Images []llm.Image `json:"images,omitempty"`
 }
 
 // Session is one conversation with its files on disk.
@@ -176,6 +196,14 @@ type Session struct {
 	// its own.
 	savedMu sync.Mutex
 	saved   savedState
+	// writeMu serialises the writes of transcript.json and meta.json, so an
+	// idle Unsteer cannot interleave with a save on the prompt goroutine.
+	writeMu sync.Mutex
+	// unsaved is the prompt of the turn at work until the turn adds it to the
+	// conversation and saves it: a client loading the session meanwhile
+	// (while MCP servers start or the conversation is compacted) is shown it
+	// after what was saved (SavedHistory). Held by savedMu.
+	unsaved *llm.Part
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
 	// EndsWithTurn says the driver ends this process, and so its background
@@ -243,12 +271,9 @@ type Session struct {
 	// status line carries.
 	warned  bool
 	warning string
-	// trimAsked is the turn of the last trim question; trimNoted is whether a
-	// trim note was sent and not answered by an edit, trimNotedAt the lowest
-	// context since then (see trimNote).
-	trimAsked   int
-	trimNoted   bool
-	trimNotedAt int64
+	// trimPending is the trim note waiting for the next tool results (see
+	// checkTrim).
+	trimPending string
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
 	// lastPromptOK is whether the last prompt ended with the model's reply,
@@ -277,6 +302,8 @@ type Session struct {
 	handover bool
 	// subHost, when set, is told of the sub-agents this session starts.
 	subHost SubHost
+	// peers, when set, reaches the sessions this one can send to.
+	peers Peers
 }
 
 // Result is how a prompt ended.
@@ -631,6 +658,11 @@ func open(cfg *config.Config, dir string, data []byte, transcript func() ([]byte
 	}
 	s.written = raw
 	s.saved = savedState{transcript: raw, meta: data}
+	for _, q := range s.Meta.Queued {
+		// The saved id is dropped: another client may number its steers the
+		// same, and this one cannot take it back or be told it was read.
+		s.steers = append(s.steers, steerMsg{text: q.Text, images: q.Images, loaded: true})
+	}
 	// A sub-agent has no one to ask, in later turns as in its first.
 	s.refuseUnasked = s.Meta.Parent != ""
 	s.publishContext()
@@ -767,6 +799,14 @@ func (s *Session) save() error {
 		buf.Write(m)
 	}
 	buf.WriteString("\n]\n")
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.steerMu.Lock()
+	s.Meta.Queued = nil
+	for _, m := range s.steers {
+		s.Meta.Queued = append(s.Meta.Queued, QueuedSteer{m.id, m.text, m.images})
+	}
+	s.steerMu.Unlock()
 	meta, err := json.MarshalIndent(s.Meta, "", "  ")
 	if err != nil {
 		return err
@@ -777,6 +817,37 @@ func (s *Session) save() error {
 	s.written = buf.Bytes()
 	s.savedMu.Lock()
 	s.saved = savedState{transcript: buf.Bytes(), meta: meta}
+	s.savedMu.Unlock()
+	return writeFile(filepath.Join(s.Dir, "meta.json"), meta)
+}
+
+// saveQueued rewrites only the queued steers in meta.json. It touches no
+// session state a running prompt owns, so it is safe beside a prompt's save.
+func (s *Session) saveQueued() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.savedMu.Lock()
+	raw := s.saved.meta
+	s.savedMu.Unlock()
+	if raw == nil {
+		return nil
+	}
+	var m Meta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	m.Queued = nil
+	s.steerMu.Lock()
+	for _, q := range s.steers {
+		m.Queued = append(m.Queued, QueuedSteer{q.id, q.text, q.images})
+	}
+	s.steerMu.Unlock()
+	meta, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	s.savedMu.Lock()
+	s.saved.meta = meta
 	s.savedMu.Unlock()
 	return writeFile(filepath.Join(s.Dir, "meta.json"), meta)
 }
@@ -1141,6 +1212,7 @@ type steerMsg struct {
 	id     string // the client's name for it, for Unsteer; may be empty
 	text   string
 	images []llm.Image
+	loaded bool // read from the saved session: no client has seen it yet
 }
 
 // Steer queues a user message for the prompt that is running. The loop adds
@@ -1159,7 +1231,7 @@ func (s *Session) SteerID(id, text string, images []llm.Image) bool {
 	if !s.steering {
 		return false
 	}
-	s.steers = append(s.steers, steerMsg{id, text, images})
+	s.steers = append(s.steers, steerMsg{id: id, text: text, images: images})
 	return true
 }
 
@@ -1171,14 +1243,20 @@ func (s *Session) Unsteer(id string) bool {
 		return false
 	}
 	s.steerMu.Lock()
-	defer s.steerMu.Unlock()
 	for i, m := range s.steers {
 		if m.id == id {
 			s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
+			idle := !s.steering
+			s.steerMu.Unlock()
 			s.event("unsteer", map[string]any{"length": len(m.text)})
+			if idle {
+				// No prompt will save it: the saved copy must not come back.
+				_ = s.saveQueued()
+			}
 			return true
 		}
 	}
+	s.steerMu.Unlock()
 	return false
 }
 
@@ -1194,6 +1272,16 @@ func (s *Session) closeSteering(onlyIfEmpty bool) bool {
 	return true
 }
 
+// HasQueued says whether steers wait that no prompt is running to read: the
+// last prompt ended before a model call took them, or the session was loaded
+// with them saved. A driver that finds the session idle starts a turn, which
+// takes them first.
+func (s *Session) HasQueued() bool {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	return !s.steering && len(s.steers) > 0
+}
+
 func (s *Session) steerPending() int {
 	s.steerMu.Lock()
 	defer s.steerMu.Unlock()
@@ -1203,14 +1291,18 @@ func (s *Session) steerPending() int {
 // drainSteers adds the queued messages to the conversation, in order, and
 // returns them with the ids of those that had one. iteration is the model call
 // they join.
-func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string) {
+func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string, []steerMsg) {
 	s.steerMu.Lock()
 	q := s.steers
 	s.steers = nil
 	s.steerMu.Unlock()
 	var added []json.RawMessage
 	var ids []string
+	var restored []steerMsg
 	for _, m := range q {
+		if m.loaded {
+			restored = append(restored, m)
+		}
 		if m.id != "" {
 			ids = append(ids, m.id)
 		}
@@ -1219,7 +1311,7 @@ func (s *Session) drainSteers(iteration int) ([]json.RawMessage, []string) {
 		s.messages = append(s.messages, msg)
 		s.event("steer", map[string]any{"length": len(m.text), "iteration": iteration})
 	}
-	return added, ids
+	return added, ids, restored
 }
 
 // Prompt gives the session a user message and runs the loop until the model
@@ -1237,6 +1329,13 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.promptMu.Lock()
 	s.promptEv = &ev
 	s.promptMu.Unlock()
+	unsaved := llm.Part{Kind: llm.PartUser, Text: text, Images: images}
+	if strings.HasPrefix(text, "[harness]") && len(images) == 0 {
+		// Shown as the framework's note, as History shows it once saved.
+		unsaved.Kind = llm.PartNote
+	}
+	s.setUnsaved(&unsaved)
+	defer s.setUnsaved(nil)
 	defer func() {
 		s.promptMu.Lock()
 		s.promptEv = nil
@@ -1260,7 +1359,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		s.lastPromptOK = err == nil && res.Stop == llm.StopEnd
 		s.closeSteering(false)
 		if n := s.steerPending(); n > 0 {
-			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; kept for the next prompt"})
+			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; saved, and run as a turn by a driver that keeps going (HasQueued)"})
+			if err := s.save(); err != nil {
+				s.event("steer_kept_save_failed", map[string]any{"error": err.Error()})
+			}
 		}
 		s.event("prompt", end)
 	}()
@@ -1322,10 +1424,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 	}
 	s.compactIdle(ctx, request, ev)
+	s.checkTrim(ctx)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
 	}
+	s.setUnsaved(nil)
 	// cmds feeds the finish checks, which run at most once per prompt so
 	// that a second finish always ends it.
 	var cmds []Ran
@@ -1350,7 +1454,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	failures := map[string]int{}
 	promptTurns := 0
 	for {
-		if added, ids := s.drainSteers(promptTurns + 1); len(added) > 0 {
+		if added, ids, restored := s.drainSteers(promptTurns + 1); len(added) > 0 {
 			if fallback != nil {
 				// A refused edit returns to the fallback; it must keep the steer.
 				fallback = append(fallback, added...)
@@ -1360,6 +1464,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 			if len(ids) > 0 && ev.Steered != nil {
 				ev.Steered(ids)
+			}
+			if ev.Restored != nil {
+				for _, m := range restored {
+					ev.Restored(m.text, m.images)
+				}
 			}
 		}
 		if reason := s.escalation(failures, promptTurns); reason != "" {
@@ -1549,7 +1658,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.editEvent("unusable", stat, nil)
 		}
 		if edited != nil {
-			s.trimNoted = false
+			s.trimPending = ""
 			edit = stat
 			edit.contextBefore = s.Meta.Context
 			editCommands = editCommands[:0:0]
@@ -1576,7 +1685,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		note += s.takeWarning()
 		if edited == nil {
 			// After an edit the context figure is stale until the next call.
-			note += s.trimNote(ctx)
+			note += s.takeTrimNote()
 		}
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""

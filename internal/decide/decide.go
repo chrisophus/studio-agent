@@ -29,7 +29,11 @@ type Question struct {
 
 // Ask puts qs to the decision model about text. It returns each answered
 // question's probability of yes and the input tokens charged.
+// A text over the endpoint's input cap (see MaxInputTokens) is cut in the
+// middle first, so a call is never refused for its size; callers that know
+// which part matters size their text with Fit.
 func Ask(ctx context.Context, d config.Decision, text string, qs []Question) (map[string]float64, int64, error) {
+	text = capText(text, qs)
 	api, url, err := d.Endpoint()
 	if err != nil {
 		return nil, 0, err

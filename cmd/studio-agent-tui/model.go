@@ -154,10 +154,14 @@ type model struct {
 	// so it is shown once whichever of the start error and the death is first.
 	stderrAsked bool
 	busy        bool
+	// agentStatus is what the agent says it is doing between model calls
+	// (_studio-agent/status: "compacting context"), shown while busy.
+	agentStatus string
 	// unprompted is work the agent began on its own (a background job woke
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
 	unprompted bool
+	wokenBusy  bool // busy was set by a woken turn, which ends without a turnDoneMsg
 	turnFailed bool
 	reporter   *statusReporter
 	cancelling bool
@@ -271,7 +275,7 @@ func workTick(gen int) tea.Cmd {
 // startWork begins the readout of a turn that has just started and returns
 // the command that keeps it ticking.
 func (m *model) startWork() tea.Cmd {
-	m.busySince, m.streamed = time.Now(), 0
+	m.busySince, m.streamed, m.agentStatus = time.Now(), 0, ""
 	return m.workTicker()
 }
 
@@ -582,6 +586,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.steered(msg)
 		return m, nil
 
+	case statusMsg:
+		if msg.sid == m.sid {
+			m.agentStatus = msg.status
+		}
+		return m, nil
+
 	case takeBackMsg:
 		m.takeBackDone(msg)
 		return m, nil
@@ -599,9 +609,37 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.running {
 				m.turnFailed = false
 				m.dropSuggestion(false)
+				if !m.busy {
+					// Shown as a turn of its own: working in the status line,
+					// and what is typed meanwhile is a steer, queued until read.
+					m.busy, m.wokenBusy = true, true
+					return m, m.startWork()
+				}
+			} else {
+				if !m.wokenBusy {
+					return m, nil
+				}
+				// No turnDoneMsg follows a woken turn: end it as one.
+				m.wokenBusy = false
+				m.busy, m.cancelling, m.perm = false, false, nil
+				if m.viewing != nil {
+					m.mainReady = true
+				}
+				m.layout()
+				if m.quitting {
+					return m, tea.Quit
+				}
+				if q := m.queuedFork; q != nil {
+					m.queuedFork = nil
+					return m, m.fork(q.prompt, q.asSub)
+				}
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running
+			if !msg.running && p.wokenBusy {
+				// No turnDoneMsg follows a woken turn.
+				p.busy, p.cancelling, p.wokenBusy = false, false, false
+			}
 		}
 		return m, nil
 
@@ -696,7 +734,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy && !m.busySince.IsZero() {
 			m.lastTook, m.lastDone = time.Since(m.busySince), time.Now()
 		}
-		m.busy, m.cancelling, m.perm = false, false, nil
+		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
 		if m.viewing != nil {
@@ -727,7 +765,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detachedMsg:
 		m.elsewhere = true
 		m.tr.add(entry{kind: kindError, text: "another client attached to this agent, which no longer talks to this one; the agent goes on there"})
-		m.busy, m.perm, m.unprompted = false, nil, false
+		m.busy, m.perm, m.unprompted, m.wokenBusy = false, nil, false, false
 		m.tr.settle()
 		m.layout()
 		return m, nil
@@ -738,7 +776,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
-		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
+		m.busy, m.perm, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, false, true, false
 		m.tr.settle()
 		m.layout()
 		return m, m.agentDetail()
@@ -1326,7 +1364,7 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	opts := m.perm.req.Options
 	choose := func(i int) (tea.Model, tea.Cmd) {
 		m.perm.reply <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(opts[i].OptionId)}
-		m.tr.add(entry{kind: kindNote, text: "answered: " + opts[i].Name})
+		m.tr.add(entry{kind: kindNote, text: "answered: " + opts[i].Name, ofCall: true})
 		m.perm = nil
 		m.layout()
 		return m, nil
@@ -1403,7 +1441,25 @@ func (m *model) render() string {
 	if m.viewing != nil {
 		working = m.viewing.state == "running"
 	}
-	for _, e := range m.cur().entries {
+	entries := m.cur().entries
+	// Before the last prompt, the work of older turns (commands, reasoning)
+	// is folded into a line, so prompts and replies stand out; the latest
+	// turn shows in full. ctrl+o shows everything.
+	last := -1
+	if !m.expanded {
+		last = lastPrompt(entries)
+	}
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
+		if i < last && folds(e) {
+			j := i
+			for j < last && folds(entries[j]) {
+				j++
+			}
+			parts = append(parts, wrap.Render(dim.Render(foldLine(entries[i:j]))))
+			i = j - 1
+			continue
+		}
 		switch e.kind {
 		case kindUser:
 			parts = append(parts, renderUser(e.text, w))
@@ -1422,6 +1478,54 @@ func (m *model) render() string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// lastPrompt is the index of the last user entry that started a turn (not a
+// steer, which belongs to the turn it steered), or -1.
+func lastPrompt(entries []entry) int {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].kind == kindUser && !entries[i].steer {
+			return i
+		}
+	}
+	return -1
+}
+
+// folds says whether an entry of an older turn is folded: its commands, its
+// reasoning, and notes about its commands.
+func folds(e entry) bool {
+	return e.kind == kindTool || e.kind == kindThought || (e.kind == kindNote && e.ofCall)
+}
+
+// foldLine is the line that stands for folded entries.
+func foldLine(es []entry) string {
+	var tools, failed, thoughts int
+	for _, e := range es {
+		switch e.kind {
+		case kindTool:
+			tools++
+			if e.status == acp.ToolCallStatusFailed {
+				failed++
+			}
+		case kindThought:
+			thoughts++
+		}
+	}
+	var what []string
+	if tools > 0 {
+		s := fmt.Sprintf("%d %s", tools, plural(tools, "command", "commands"))
+		if failed > 0 {
+			s += fmt.Sprintf(" (%d failed)", failed)
+		}
+		what = append(what, s)
+	}
+	if thoughts > 0 {
+		what = append(what, fmt.Sprintf("%d %s", thoughts, plural(thoughts, "thought", "thoughts")))
+	}
+	if len(what) == 0 {
+		what = append(what, fmt.Sprintf("%d %s", len(es), plural(len(es), "note", "notes")))
+	}
+	return "▸ " + strings.Join(what, ", ") + " (ctrl+o shows them)"
 }
 
 // renderUser draws a user entry as a full-width block with a gray background
@@ -1445,7 +1549,7 @@ var helpKeys = [][2]string{
 	{"alt+enter", "new line"},
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
-	{"ctrl+o", "all / last lines of command output"},
+	{"ctrl+o", "show everything: older turns' commands and thoughts, all command output"},
 	{"tab or →", "take the suggested message shown in the empty input"},
 	{"pgup/pgdn", "scroll a page"},
 	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
@@ -1544,6 +1648,8 @@ func (m *model) statusLine() string {
 			parts = append(parts, "stopping…")
 		case m.perm != nil:
 			parts = append(parts, "waiting for you")
+		case m.busy && m.agentStatus != "":
+			parts = append(parts, m.agentStatus)
 		case m.busy:
 			parts = append(parts, "working")
 		default:
@@ -1636,7 +1742,11 @@ func (m *model) activityText() string {
 	case m.sess.working != "":
 		return workSty.Render(frame(m.busySince) + " " + m.sess.working)
 	case m.busy:
-		return workSty.Render(frame(m.busySince) + " Working… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
+		verb := "Working"
+		if m.agentStatus != "" {
+			verb = strings.ToUpper(m.agentStatus[:1]) + m.agentStatus[1:]
+		}
+		return workSty.Render(frame(m.busySince) + " " + verb + "… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
 	case !m.lastDone.IsZero():
 		verb := "Worked"
 		if m.turnFailed {
@@ -1651,4 +1761,34 @@ func (m *model) activityText() string {
 func (m *model) agentDied() bool {
 	n := len(m.tr.entries)
 	return n > 0 && m.tr.entries[n-1].kind == kindError
+}
+
+// hangUp ends the connection to the agent by closing its input. Quitting
+// without keeping the agent cancels what runs first: the agent holds the end
+// of its input back until a running turn is answered, and a cancelled turn
+// saves the messages queued behind it.
+func (m *model) hangUp(in io.Closer) {
+	if m.kept == 0 {
+		m.cancelRunning()
+	}
+	in.Close()
+}
+
+// cancelRunning sends session/cancel for the main session and for every fork
+// with a turn running. It is for quitting without keeping the agent: the
+// agent waits for a running turn before it ends, so the turn is stopped first.
+// The notifications are written before it returns.
+func (m *model) cancelRunning() {
+	ids := []acp.SessionId{}
+	if m.sid != "" {
+		ids = append(ids, m.sid)
+	}
+	for _, s := range m.subs {
+		if s.fork && s.state == "running" {
+			ids = append(ids, s.id)
+		}
+	}
+	for _, id := range ids {
+		_ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id})
+	}
 }

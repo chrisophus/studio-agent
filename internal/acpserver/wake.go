@@ -42,7 +42,7 @@ func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
 	fails := 0
 	for {
 		changed := sess.JobsChanged()
-		if sess.HasJobNotices() {
+		if sess.HasJobNotices() || sess.HasQueued() {
 			s.mu.Lock()
 			open := s.sessions[id] == sess
 			busy := s.busy[id]
@@ -52,11 +52,16 @@ func (s *server) wakeOnJobs(id acp.SessionId, sess *agent.Session) {
 			}
 			if !busy && s.wakeAllowed(id) {
 				// The notice rides in with the prompt (see Session.Prompt).
+				line := "[harness] A background job has news."
+				if sess.HasQueued() {
+					// The turn itself reads the queued messages (Session.Prompt).
+					line = "[harness] Messages the user queued during the last turn were not read; they follow."
+				}
 				_, err := s.Prompt(context.WithValue(s.ctx, wakeKey{}, sess), acp.PromptRequest{SessionId: id,
-					Prompt: []acp.ContentBlock{acp.TextBlock("[harness] A background job has news.")}})
+					Prompt: []acp.ContentBlock{acp.TextBlock(line)}})
 				switch {
 				case errors.Is(err, errWakeBusy):
-				case err != nil || sess.HasJobNotices():
+				case err != nil || sess.HasJobNotices() || sess.HasQueued():
 					// The turn did not take the news (it failed or was
 					// cancelled): wait longer each time instead of asking the
 					// model again every second.

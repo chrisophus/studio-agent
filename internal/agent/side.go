@@ -231,18 +231,31 @@ func (s *Session) Deliver(text string) error {
 // SavedHistory is History for a session that may be working on a prompt:
 // the conversation as it was last saved (see ForkSaved for when that is),
 // read without touching the live session, whose turn may be adding to it.
+// A turn that has not added its prompt yet (it is starting MCP servers or
+// compacting) has it shown last, so a client attaching then sees what it is
+// working on.
 func (s *Session) SavedHistory() []llm.Part {
 	s.savedMu.Lock()
-	st := s.saved
+	st, unsaved := s.saved, s.unsaved
 	s.savedMu.Unlock()
-	if st.meta == nil {
-		return nil
+	var parts []llm.Part
+	if st.meta != nil {
+		if src, err := open(s.cfg, s.Dir, st.meta, func() ([]byte, error) { return st.transcript, nil }); err == nil {
+			parts = src.History()
+		}
 	}
-	src, err := open(s.cfg, s.Dir, st.meta, func() ([]byte, error) { return st.transcript, nil })
-	if err != nil {
-		return nil
+	if unsaved != nil {
+		parts = append(parts, *unsaved)
 	}
-	return src.History()
+	return parts
+}
+
+// setUnsaved records the prompt of the turn at work that is not saved yet,
+// or nil once it is.
+func (s *Session) setUnsaved(p *llm.Part) {
+	s.savedMu.Lock()
+	s.unsaved = p
+	s.savedMu.Unlock()
 }
 
 // Side thread endings, recorded in the fork's meta.json (Meta.SideEnded).

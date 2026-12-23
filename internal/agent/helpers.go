@@ -41,7 +41,8 @@ const PreviousEnv = "STUDIO_AGENT_PREVIOUS"
 
 // HelperRequest is one helper command, as a helper sends it to the agent.
 type HelperRequest struct {
-	// Kind is "ask", "sub", "decide" or "search".
+	// Kind is "ask", "sub", "decide", "search", or one of a session's own
+	// ("send", "sessions", "about", the "job_" and "mcp_" ones).
 	Kind string `json:"kind"`
 	Tier string `json:"tier,omitempty"`
 	// Why is the reason for running a sub-agent on the strong tier, which
@@ -69,6 +70,10 @@ type HelperRequest struct {
 	Watch    string `json:"watch,omitempty"`
 	ID       int    `json:"id,omitempty"`
 	TimeoutS int    `json:"timeout_s,omitempty"`
+	// To and NoWait are `send`'s (Kind "send", Text the message): the session
+	// it goes to, and whether the command returns once the message is delivered.
+	To     string `json:"to,omitempty"`
+	NoWait bool   `json:"nowait,omitempty"`
 }
 
 // HelperResult is what the helper prints and whether it failed.
@@ -94,8 +99,8 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		res, err = helperDecide(ctx, cfg, dir, req)
 	case "mcp_list", "mcp_call", "job_start", "job_list", "job_stop", "job_wait":
 		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", strings.SplitN(req.Kind, "_", 2)[0])
-	case "about":
-		err = fmt.Errorf("about describes a session: run this from a command the agent started")
+	case "about", "send", "sessions":
+		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", req.Kind)
 	default:
 		err = fmt.Errorf("unknown helper %q", req.Kind)
 	}
@@ -208,7 +213,7 @@ type SubHost interface {
 	// SubStart is called with the sub-agent before its first turn. It returns
 	// the context the turn runs in (ending when the sub-agent is cancelled),
 	// the turn's events, and a function called with how the turn ended.
-	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(stop string, err error) (byDriver bool))
+	SubStart(ctx context.Context, parent, sub *Session, task, tier string) (context.Context, Events, func(text, stop string, err error) (byDriver bool))
 }
 
 // SetSubHost makes the session tell h of the sub-agents it starts.
@@ -261,7 +266,7 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		defer s.Close()
 	}
 	ev := Events{}
-	var done func(string, error) bool
+	var done func(string, string, error) bool
 	byDriver := false
 	if parent != nil {
 		task := req.Text
@@ -282,7 +287,7 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 			stop = "error"
 		}
 		if done != nil {
-			byDriver = done(res.Stop, err)
+			byDriver = done(res.Text, res.Stop, err)
 		}
 		end := map[string]any{"session": s.Meta.ID, "stop": stop, "turns": s.Meta.Turn, "cost": s.Cost()}
 		if byDriver {
@@ -477,6 +482,8 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 			res = s.runBrowser(ctx)
 		} else if strings.HasPrefix(req.Kind, "job_") {
 			res = s.runJob(ctx, req)
+		} else if req.Kind == "send" || req.Kind == "sessions" {
+			res = s.runPeers(ctx, req)
 		} else if req.Kind == "about" {
 			res = HelperResult{Stdout: s.about()}
 		} else {

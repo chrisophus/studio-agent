@@ -27,6 +27,12 @@ type entry struct {
 	id     string
 	title  string
 	status acp.ToolCallStatus
+	// ofCall marks a note about a call (a permission answer), folded with
+	// the calls of an older turn.
+	ofCall bool
+	// User entries only: a message that steered the turn at work, which
+	// stays part of that turn.
+	steer bool
 }
 
 // usage is what the status line shows of the session.
