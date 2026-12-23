@@ -389,6 +389,21 @@ func TestJoinAForkFromTheAgentsList(t *testing.T) {
 	}
 }
 
+// A sub-agent first seen from its updates gets the agent's number once the
+// list arrives.
+func TestStreamedSubTakesTheAgentsNumber(t *testing.T) {
+	m, _ := forkModel(t)
+	m.subsOn = true
+	s := m.subFor("streamed")
+	if s == nil || s.n != 1 {
+		t.Fatalf("first seen: %+v", s)
+	}
+	m.applySubs([]subJSON{{SessionId: "streamed", Task: "x", State: "running", Number: 3}})
+	if s.n != 3 || m.subByNumber(3) != s {
+		t.Errorf("after the list: n = %d", s.n)
+	}
+}
+
 // A number is never reused: the fork after a restart (the list is empty then)
 // is the number the agent gave it, an ended agent keeps its place, and /agents
 // finds an agent by its number, not by its place in the list.

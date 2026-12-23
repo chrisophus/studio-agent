@@ -32,7 +32,8 @@ func agentListsSubs(r acp.InitializeResponse) bool {
 
 // sub is one sub-agent of the session, with a transcript of its own.
 type sub struct {
-	n     int // the order they started in; never changes
+	n     int  // the agent's number for it; only a locally guessed one is corrected, once
+	local bool // n was guessed here, not given by the agent
 	id    acp.SessionId
 	task  string
 	state string // running, done, failed, cancelled
@@ -151,7 +152,7 @@ func (m *model) subFor(id acp.SessionId) *sub {
 	if s := m.subByID(id); s != nil {
 		return s
 	}
-	s := &sub{n: nextNumber(m.subs, 0), id: id, state: "running"}
+	s := &sub{n: nextNumber(m.subs, 0), local: true, id: id, state: "running"}
 	m.subs = append(m.subs, s)
 	return s
 }
@@ -203,6 +204,12 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 			s = &sub{n: nextNumber(m.subs, j.Number), id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
 			m.subs = append(m.subs, s)
 			tick = m.workTicker()
+		}
+		if s.local && j.Number > 0 {
+			if o := m.subByNumber(j.Number); o == nil || o == s {
+				s.n = j.Number
+			}
+			s.local = false
 		}
 		if j.Task != "" {
 			s.task = j.Task
