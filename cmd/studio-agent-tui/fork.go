@@ -64,8 +64,10 @@ type (
 		asSub  bool
 		// askedSub says the fork was asked for as a sub-agent.
 		askedSub bool
-		opts     []acp.SessionConfigOption
-		err      error
+		// number is the agent number the agent gave the fork, 0 when it gave none.
+		number int
+		opts   []acp.SessionConfigOption
+		err    error
 	}
 	joinMsg struct {
 		fork acp.SessionId
@@ -113,7 +115,7 @@ func (m *model) fork(prompt string, asSub bool) tea.Cmd {
 			req.Meta["asSub"], req.Meta["task"] = json.RawMessage("true"), task
 		}
 		resp, err := m.conn.UnstableForkSession(ctx, req)
-		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, asSub: asSub && metaTrue(resp.Meta, "asSub"), askedSub: asSub, opts: resp.ConfigOptions, err: err}
+		return forkMsg{from: from, sid: resp.SessionId, busy: metaTrue(resp.Meta, "forkedWhileBusy"), prompt: prompt, asSub: asSub && metaTrue(resp.Meta, "asSub"), askedSub: asSub, number: metaInt(resp.Meta, "agentNumber"), opts: resp.ConfigOptions, err: err}
 	}
 }
 
@@ -294,7 +296,7 @@ func (m *model) parkedUpdate(msg updateMsg) bool {
 	}
 	for i := len(m.parents) - 1; i >= 0; i-- {
 		if p := m.parents[i]; p.busy {
-			s := &sub{n: len(p.subs.subs) + 1, id: msg.sid, state: "running", since: time.Now()}
+			s := &sub{n: nextNumber(p.subs.subs, 0), id: msg.sid, state: "running", since: time.Now()}
 			p.subs.subs = append(p.subs.subs, s)
 			s.tr.apply(msg.u)
 			return true
@@ -341,7 +343,7 @@ func (t *transcript) turnEnd(msg turnDoneMsg) {
 // forkAsSub adds the fork to the sub-agents and starts it on the message,
 // leaving the session on screen as it is.
 func (m *model) forkAsSub(msg forkMsg) tea.Cmd {
-	s := &sub{n: len(m.subs) + 1, id: msg.sid, task: "fork: " + msg.prompt, state: "done", announced: true, fork: true}
+	s := &sub{n: nextNumber(m.subs, msg.number), id: msg.sid, task: "fork: " + msg.prompt, state: "done", announced: true, fork: true}
 	s.tr = transcript{entries: slices.Clone(m.tr.entries), usage: m.tr.usage}
 	s.tr.settle()
 	m.subs = append(m.subs, s)

@@ -573,8 +573,13 @@ and sub-agents started outside a session are unchanged.
 - **Streamed.** Its text, thinking, tool calls and their output go out as
   ordinary `session/update` notifications under its own session id.
 - **Listed.** `_studio-agent/subs` with `{"sessionId": <parent>}` answers
-  `{"subs": [{"sessionId", "task", "tier", "state", "turns", "costUSD", "startedAt"}]}`,
-  oldest first, for the sub-agents the session started in this process. `state`
+  `{"subs": [{"sessionId", "task", "tier", "state", "turns", "costUSD", "startedAt", "number"}]}`,
+  oldest first, for the sub-agents the session started in this process.
+  `number` is the agent's number among the session's agents (the terminal
+  client's "agent 2"). It is taken once: each number is recorded in the
+  parent's event log (`sub_number`), so a restarted agent goes on from the
+  highest one and a fork's number is never reused. A fork made `asSub` says its
+  number in the reply's `_meta.agentNumber`. `state`
   is `running`, `done`, `failed` or `cancelled`; `task` is the first 200 characters.
 - **Steered.** `session/prompt` with `_meta.steer` on a running sub-agent steers
   it, as for a main session. `session/cancel` on its id stops it; the command

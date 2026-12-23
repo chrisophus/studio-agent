@@ -70,6 +70,9 @@ type server struct {
 	// finds one by its own id.
 	subs  map[acp.SessionId][]*subInfo
 	subOf map[acp.SessionId]*subInfo
+	// subSeq is the last number given to an agent of each session; see
+	// nextSubNumber.
+	subSeq map[acp.SessionId]int
 	// asides stop the running suggestion or recap of a session; a prompt
 	// that starts on it does (see aside).
 	asides map[asideKey]*context.CancelFunc
@@ -83,7 +86,7 @@ type server struct {
 
 // newServer is a server with no client yet.
 func newServer(ctx context.Context, cfg *config.Config) *server {
-	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, subSeq: map[acp.SessionId]int{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -582,8 +585,8 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 		// with it, driven and charged like any other.
 		var task string
 		_ = json.Unmarshal(p.Meta["task"], &task)
-		if s.registerFork(p.SessionId, dir, fork, task) {
-			resp["asSub"] = true
+		if n, ok := s.registerFork(p.SessionId, dir, fork, task); ok {
+			resp["asSub"], resp["agentNumber"] = true, n
 		}
 	}
 	if busy {

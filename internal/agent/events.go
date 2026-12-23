@@ -363,3 +363,34 @@ func (s *Session) saveConversation(messages []json.RawMessage, suffix string) st
 	}
 	return rel
 }
+
+// RecordSubNumber appends a "sub_number" event to the log of the session in
+// dir: the sub-agent or fork session id got the number n among that session's
+// agents. The numbers outlive the process, so a restart never reuses one.
+func RecordSubNumber(dir, id string, n int) error {
+	line, err := json.Marshal(map[string]any{"time": time.Now().UTC().Format(time.RFC3339Nano), "type": "sub_number", "session": id, "n": n})
+	if err != nil {
+		return err
+	}
+	return appendLine(filepath.Join(dir, EventsFile), string(line)+"\n")
+}
+
+// LastSubNumber is the highest number RecordSubNumber gave in the session in
+// dir, 0 when none was given.
+func LastSubNumber(dir string) int {
+	data, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	if err != nil {
+		return 0
+	}
+	last := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		var e struct {
+			Type string `json:"type"`
+			N    int    `json:"n"`
+		}
+		if json.Unmarshal([]byte(line), &e) == nil && e.Type == "sub_number" && e.N > last {
+			last = e.N
+		}
+	}
+	return last
+}
