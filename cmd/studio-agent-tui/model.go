@@ -1452,6 +1452,9 @@ func (m *model) render() string {
 	if !m.expanded {
 		last = lastPrompt(entries)
 	}
+	// dir is where the last call shown ran, "" for the session's directory:
+	// a call that starts with cd shows the directory only when it changes.
+	dir := ""
 	for i := 0; i < len(entries); i++ {
 		e := entries[i]
 		if i < last && folds(e) {
@@ -1460,6 +1463,11 @@ func (m *model) render() string {
 				j++
 			}
 			parts = append(parts, wrap.Render(dim.Render(foldLine(entries[i:j]))))
+			for _, f := range entries[i:j] {
+				if f.kind == kindTool {
+					dir, _ = splitCd(f.title)
+				}
+			}
 			i = j - 1
 			continue
 		}
@@ -1477,7 +1485,7 @@ func (m *model) render() string {
 		case kindError:
 			parts = append(parts, wrap.Render(failSty.Render("error: "+e.text)))
 		case kindTool:
-			parts = append(parts, m.renderTool(e, wrap, working))
+			parts = append(parts, m.renderTool(e, wrap, working, &dir))
 		}
 	}
 	return strings.Join(parts, "\n\n")
@@ -1589,7 +1597,25 @@ func (m *model) helpView(w int) string {
 	return boxSty.Width(max(w-4, 20)).Render(b.String())
 }
 
-func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
+// splitCd splits a command title that starts with "cd <dir> && " (or ";")
+// into the directory and the rest; dir is "" when it does not.
+func splitCd(title string) (dir, rest string) {
+	t, ok := strings.CutPrefix(title, "cd ")
+	if !ok {
+		return "", title
+	}
+	for _, sep := range []string{" && ", "; "} {
+		if d, r, ok := strings.Cut(t, sep); ok && d != "" && !strings.ContainsAny(d, "&;|") && strings.TrimSpace(r) != "" {
+			return strings.Trim(d, `"'`), r
+		}
+	}
+	return "", title
+}
+
+// renderTool draws a call. Its "cd <dir> && " is left out unless ctrl+o
+// shows everything, and the directory is named, dim, only when it is not
+// where the call before it ran (*dir, updated).
+func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool, dir *string) string {
 	mark, sty := "●", toolSty
 	switch e.status {
 	case acp.ToolCallStatusCompleted:
@@ -1597,7 +1623,15 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool) string {
 	case acp.ToolCallStatusFailed:
 		sty = failSty
 	}
-	s := sty.Render(mark) + " " + toolSty.Render("$ "+e.title)
+	d, cmd := splitCd(e.title)
+	where := ""
+	if m.expanded {
+		cmd = e.title
+	} else if d != *dir && d != "" {
+		where = dim.Render("  in " + d)
+	}
+	*dir = d
+	s := sty.Render(mark) + " " + toolSty.Render("$ "+cmd) + where
 	running := working && e.status == acp.ToolCallStatusInProgress
 	// ctrl+b is offered where it applies: under the command it moves.
 	const bg = "  ctrl+b backgrounds it"
