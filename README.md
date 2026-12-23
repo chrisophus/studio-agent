@@ -1469,7 +1469,10 @@ output as it comes (the last 8 lines; `ctrl+o` for all), and a status line with
 the context size and the cost. Once you send a new prompt, the turns before it
 fold their commands and reasoning into one dim line each run, such as
 `▸ 6 commands (1 failed), 9 thoughts (ctrl+o shows them)`, so your prompts and
-the replies stand out; the latest turn shows in full. It starts sessions with `confirm: destructive`
+the replies stand out; the latest turn shows in full. A command that starts with
+`cd <dir> && ` shows without it, and the directory is named after the
+command, dim (`in <dir>`), only when it is not where the command before ran;
+`ctrl+o` shows commands as they were run. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
 box: `y` allows it once, `a` allows that command for the session, `n` or `esc`
 rejects it (or press the option's number).
