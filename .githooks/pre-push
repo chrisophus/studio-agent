@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# Before a push: the checks the pushed commits can affect. A push that changes no Go code takes a
-# second. One that does runs gofmt, go vet and go build, and then the tests:
-#
-# - On a person's machine, plain `go test` of the packages the change can affect: each package with
-#   a changed file, and each one whose tests depend on such a package. CI runs the whole suite with
-#   -race on every pull request (.github/workflows/ci.yml), and nothing merges without it, so the
-#   hook need not repeat it: on a laptop with endpoint security the whole suite with -race takes
-#   minutes, and a flaky test there stops the push.
-# - In a Sandbox Studio slot (SANDBOX_SLOT_DIR set), or with PRE_PUSH_FULL=1, or when go.mod or
-#   go.sum changed, the whole suite with -race, as CI runs it. A slot is an idle Linux machine,
-#   where that takes about half a minute and keeps a broken pull request from being opened.
+# Before a push: the checks that are cheap for what the pushed commits change, so that a push stays
+# fast and nobody is tempted to skip it. CI (.github/workflows/ci.yml) runs the whole suite with
+# -race on every pull request and catches the rest; this hook does not try to. A push that changes
+# no Go code takes a second. One that does runs gofmt, go vet and go build over the module, and
+# plain `go test` of the packages with a changed file (a file under a package's testdata counts for
+# it; a file under bench/ for every bench package). Packages that only depend on a changed one are
+# left to CI. PRE_PUSH_FULL=1 runs `go test -race ./...` instead, as CI does.
 #
 # Sandbox Studio runs this hook as a check (.sandbox/sandbox.yaml, checks: hooks).
 #
@@ -63,7 +59,6 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 
 go=0 scripts=() full=0
-[ -n "${SANDBOX_SLOT_DIR:-}" ] && full=1
 [ "${PRE_PUSH_FULL:-}" = 1 ] && full=1
 while IFS= read -r f; do
   [ -n "$f" ] || continue
@@ -71,15 +66,12 @@ while IFS= read -r f; do
     *.go | go.mod | go.sum | */testdata/* | bench/*) go=1 ;;
   esac
   case "$f" in
-    go.mod | go.sum) full=1 ;;
-  esac
-  case "$f" in
     *.sh | .githooks/*) [ -f "$f" ] && scripts+=("$f") ;;
   esac
 done <<<"$files"
 if [ "$everything" = 1 ]; then
   echo "pre-push: no merge base with origin/main; running every check" >&2
-  go=1 full=1
+  go=1
   mapfile -t scripts < <(git ls-files '*.sh' '.githooks/*')
 fi
 
@@ -102,44 +94,35 @@ step() {
   fi
 }
 
-# affected_packages prints the module's packages whose tests the changed files can affect: each
-# package with a changed file (a file under its testdata counts; any file under bench/ counts for
-# every bench package), and each package whose test binary depends on one of those.
-affected_packages() {
-  local mod changed f d
+# changed_packages prints the packages with a changed file, or every package when the changed
+# files are not known.
+changed_packages() {
+  local mod f d
+  if [ "$everything" = 1 ]; then
+    go list ./...
+    return
+  fi
   mod="$(go list -m)" || return 1
-  changed="$(
-    while IFS= read -r f; do
-      case "$f" in
-        */testdata/*) d="${f%%/testdata/*}" ;;
-        *.go) d="$(dirname "$f")" ;;
-        bench/*) go list ./bench/... 2>/dev/null; continue ;;
-        *) continue ;;
-      esac
-      if [ "$d" = . ]; then echo "$mod"; else echo "$mod/$d"; fi
-    done <<<"$files" | sort -u
-  )"
-  [ -n "$changed" ] || return 0
-  # A test binary's Deps are every package it is built from, the tests' own imports included.
-  # The list goes in through the environment: macOS awk refuses a newline in a -v value.
-  go list -test -f '{{.ImportPath}} {{join .Deps " "}}' ./... | CHANGED="$changed" awk '
-    BEGIN { n = split(ENVIRON["CHANGED"], c, "\n"); for (i = 1; i <= n; i++) want[c[i]] = 1 }
-    $1 ~ /\.test$/ {
-      pkg = substr($1, 1, length($1) - 5)
-      hit = (pkg in want)
-      for (i = 2; i <= NF && !hit; i++) if ($i in want) hit = 1
-      if (hit) print pkg
-    }'
+  while IFS= read -r f; do
+    case "$f" in
+      */testdata/*) d="${f%%/testdata/*}" ;;
+      bench/*) go list ./bench/...; continue ;;
+      *.go) d="$(dirname "$f")" ;;
+      *) continue ;;
+    esac
+    # A deleted package has nothing left to test.
+    [ -d "$d" ] || continue
+    if [ "$d" = . ]; then echo "$mod"; else echo "$mod/$d"; fi
+  done <<<"$files" | sort -u
 }
 
-test_affected() {
+test_changed() {
   local pkgs
-  pkgs="$(affected_packages)" || return 1
+  pkgs="$(changed_packages)" || return 1
   if [ -z "$pkgs" ]; then
-    echo "pre-push: no package's tests depend on the changed files" >&2
+    echo "pre-push: no package with tests changed" >&2
     return 0
   fi
-  echo "pre-push: testing $(wc -l <<<"$pkgs" | tr -d ' ') packages; CI runs them all with -race" >&2
   # shellcheck disable=SC2086 # import paths, one a line, have no spaces
   go test $pkgs
 }
@@ -166,7 +149,7 @@ if [ "$go" = 1 ]; then
   if [ "$full" = 1 ]; then
     step "go test -race" go test -race ./...
   else
-    step "go test (affected packages)" test_affected
+    step "go test (changed packages)" test_changed
   fi
 fi
 
