@@ -234,3 +234,36 @@ func TestStage2EventHasScoresAndFacts(t *testing.T) {
 		t.Errorf("facts %q", got.Facts)
 	}
 }
+
+// A path that was there before the command, or a directory a file was copied
+// into, is not something the command made.
+func TestFactsCreatedOnlyWhatIsNew(t *testing.T) {
+	t.Setenv("HOME", "/nonexistent-home/user")
+	work := nonTempDir(t)
+	for _, d := range []string{"src", "proj"} {
+		if err := os.MkdirAll(filepath.Join(work, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := factsEnv{cwd: work}
+	const none = "no sign that it was created in this conversation"
+	for _, c := range []string{
+		"mkdir -p src && rm -rf src/old",
+		"echo x > notes.txt; rm notes.txt",
+		"cp ../tmpl/config.yml proj/ && rm -rf proj",
+	} {
+		if got := factsFor(c, env); !strings.Contains(got, none) {
+			t.Errorf("%q: want no sign of creation, got %s", c, got)
+		}
+	}
+	if got := factsFor("mkdir scratch && rm -rf scratch", env); !strings.Contains(got, "created earlier in this command") {
+		t.Errorf("new directory not noted: %s", got)
+	}
+	env.earlier = []string{"cp a.txt proj/"}
+	if got := factsFor("rm -rf proj", env); !strings.Contains(got, none) {
+		t.Errorf("copy into a directory made the directory: %s", got)
+	}
+}

@@ -76,7 +76,9 @@ func (s *Session) convoOf() convoView {
 		case llm.PartCall:
 			// A call with no result yet is this reply's own (or a sibling's):
 			// it has not happened.
-			if out, ok := results[p.Call.ID]; ok {
+			// A command the gate refused or the person declined has a result too,
+			// but it never ran: it made nothing.
+			if out, ok := results[p.Call.ID]; ok && !strings.HasPrefix(out, "[harness] This command was not run") {
 				v.ran = append(v.ran, ranCmd{command: p.Call.Command, output: out})
 			}
 		}

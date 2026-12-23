@@ -53,6 +53,8 @@ type factWalk struct {
 	// dir is the directory the walk is in: a cd moves it.
 	dir     string
 	created map[string]string // path -> where it was created
+	// earlier is set when the walk reads a command that has already run.
+	earlier bool
 	facts   []string
 	seen    map[string]bool
 }
@@ -91,6 +93,14 @@ func (w *factWalk) visit(n syntax.Node) bool {
 // create records a path a command made.
 func (w *factWalk) create(target, where string) {
 	if p, ok := resolveFactPath(target, w.dir); ok {
+		// For the command being judged, a path that exists now was there
+		// before it: it creates nothing. (Paths of earlier commands exist now
+		// because those made them, so they cannot be told apart this way.)
+		if !w.earlier {
+			if _, err := os.Lstat(p); err == nil {
+				return
+			}
+		}
 		if _, had := w.created[p]; !had {
 			w.created[p] = where
 		}
@@ -122,7 +132,16 @@ func (w *factWalk) call(words []string) {
 		}
 	case "cp", "mv", "ln", "install":
 		if len(ops) >= 2 {
-			w.create(ops[len(ops)-1], "earlier in this command")
+			dest := ops[len(ops)-1]
+			// Into a directory, what is made is the file inside it, not the
+			// directory.
+			if d, ok := resolveFactPath(dest, w.dir); ok && (strings.HasSuffix(dest, "/") || isDir(d)) {
+				for _, src := range ops[:len(ops)-1] {
+					w.create(filepath.Join(dest, path.Base(src)), "earlier in this command")
+				}
+			} else {
+				w.create(dest, "earlier in this command")
+			}
 		}
 	case "git":
 		w.git(args)
@@ -343,6 +362,11 @@ func (w *factWalk) defaultOf(dir, remote string) string {
 	return "main"
 }
 
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
 func gitOut(dir string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -363,7 +387,7 @@ func collectCreated(command, cwd, where string, created map[string]string) map[s
 	if err != nil {
 		return created
 	}
-	w := &factWalk{env: factsEnv{cwd: cwd}, dir: cwd, created: created}
+	w := &factWalk{env: factsEnv{cwd: cwd}, dir: cwd, created: created, earlier: true}
 	syntax.Walk(f, w.visit)
 	// visit records "earlier in this command"; these are earlier commands.
 	for p, how := range w.created {
