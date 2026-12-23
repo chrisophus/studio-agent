@@ -1719,8 +1719,10 @@ agent wrote, `sent` for one a page sent. `closed` (`{"error": <the end of its
 stderr>}`) says the agent ended, `ping` that the stream is alive.
 `conn=<id>&after=<n>` reads on from entry n; 410 means that agent or that
 part of the log is gone and the page should open the session again. `POST
-/api/send?token=<t>&conn=<id>` takes one JSON-RPC message for the agent and
-logs it. `POST /api/call?...` takes `{"method", "params"}`, makes the request
+/api/send?token=<t>&conn=<id>[&key=<k>]` takes one JSON-RPC message for the
+agent and logs it; a message whose key the hub has seen is not sent again, so
+the page keeps what it could not deliver and posts it again when the
+connection is back. `POST /api/call?...` takes `{"method", "params"}`, makes the request
 itself and gives the answer, outside the log (the lists the page polls).
 `POST /api/push/subscribe`, `unsubscribe` and `test` take a browser's push
 subscription. Everything under `/api/` but `/api/info` answers 403 without
@@ -1738,7 +1740,8 @@ address is not known: if "Send a test" reports a refusal, give
 release has it in its own archive,
 `studio-agent-web_<version>_<os>_<arch>.tar.gz`, or build it from a clone, or
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-web@latest`.
-Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent.
+Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent,
+and the page's outbox under `node` when there is one.
 
 ## Building
 

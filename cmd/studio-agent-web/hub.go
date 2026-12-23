@@ -52,6 +52,13 @@ type hub struct {
 	// their answers go back to it and stay out of the log.
 	calls   map[string]chan []byte
 	callSeq int
+	// keys are the keys of the messages pages sent (see send), oldest
+	// first, so that one posted twice goes to the agent once.
+	keys    map[string]bool
+	keyList []string
+	// opening are the ids of the session/new and session/load requests not
+	// yet answered: the hub's session is being made or opened.
+	opening map[string]string
 }
 
 type entry struct {
@@ -73,7 +80,7 @@ var maxLog = 32 << 20
 
 func newHub(id, session string, p *agentProc, notify func(notice)) *hub {
 	h := &hub{id: id, p: p, session: session, changed: make(chan struct{}), prompts: map[string]bool{},
-		progress: map[string]int64{}, calls: map[string]chan []byte{}, notify: notify, alone: time.Now()}
+		progress: map[string]int64{}, calls: map[string]chan []byte{}, keys: map[string]bool{}, opening: map[string]string{}, notify: notify, alone: time.Now()}
 	go h.read()
 	return h
 }
@@ -93,9 +100,7 @@ func (h *hub) read() {
 	// Its input is closed so that wait returns, but a kept agent may close
 	// its output (another client took it over) and go on running: wait only
 	// briefly then.
-	h.inMu.Lock()
 	_ = h.p.in.Close()
-	h.inMu.Unlock()
 	done := make(chan string, 1)
 	go func() { done <- h.p.wait() }()
 	var stderr string
@@ -217,6 +222,14 @@ func (h *hub) fromAgent(line []byte) {
 			delete(h.prompts, string(m.ID))
 			tell = h.turnEnded(len(m.Error) > 0)
 		}
+		if method, ok := h.opening[string(m.ID)]; ok {
+			delete(h.opening, string(m.ID))
+			if method == "session/load" && len(m.Error) > 0 {
+				// The session did not open: a page that asks for it next
+				// gets an agent of its own, not this log and its error.
+				h.session = ""
+			}
+		}
 		if h.session == "" && len(m.Result) > 0 {
 			var r struct {
 				SessionID string `json:"sessionId"`
@@ -259,11 +272,32 @@ func (h *hub) notice(what, body, kind string) *notice {
 
 // send passes a page's message to the agent and logs it. It reports false
 // when the agent has gone.
-func (h *hub) send(line []byte) bool {
+//
+// A page that cannot tell whether its message arrived posts it again with
+// the same key, and pages that may both make the same request (the first
+// one to an agent, the follow-up to a fork) give it the same key: a message
+// whose key was seen is not sent again.
+func (h *hub) send(line []byte, key string) bool {
 	var m message
 	_ = json.Unmarshal(line, &m)
 	h.inMu.Lock()
 	defer h.inMu.Unlock()
+	if key != "" {
+		h.mu.Lock()
+		seen := h.keys[key]
+		if !seen {
+			h.keys[key] = true
+			h.keyList = append(h.keyList, key)
+			if len(h.keyList) > maxKeys {
+				delete(h.keys, h.keyList[0])
+				h.keyList = h.keyList[1:]
+			}
+		}
+		h.mu.Unlock()
+		if seen {
+			return true
+		}
+	}
 	// Logged before it is written: the agent's answer must come after it
 	// in the log, and inMu keeps the log's order the order of the writes.
 	h.mu.Lock()
@@ -276,6 +310,12 @@ func (h *hub) send(line []byte) bool {
 // sent logs a page's message and notes what the hub needs of it. The caller
 // holds h.mu.
 func (h *hub) sent(m message, line []byte) {
+	if (m.Method == "session/new" || m.Method == "session/load") && len(m.ID) > 0 {
+		h.opening[string(m.ID)] = m.Method
+		if m.Method == "session/load" && m.Params.SessionID != "" {
+			h.session = m.Params.SessionID
+		}
+	}
 	if m.Method == "session/prompt" && m.Params.SessionID == h.session && !m.Params.Meta.Steer && len(m.ID) > 0 {
 		h.prompts[string(m.ID)] = true
 		h.reply = h.reply[:0]
@@ -333,6 +373,12 @@ func (h *hub) call(ctx context.Context, method string, params json.RawMessage) (
 			}
 		}
 		if err == nil {
+			// The answer may have come just before the agent's end.
+			select {
+			case answer := <-c:
+				return answer, nil
+			default:
+			}
 			err = errors.New("the agent has gone")
 		}
 	}
@@ -350,7 +396,13 @@ func (h *hub) busy() bool { return len(h.prompts) > 0 || h.woken }
 var (
 	idleAlone = 10 * time.Minute
 	maxAlone  = 24 * time.Hour
+	// openingAlone is how long a hub whose session is still being made or
+	// opened is kept for the page that asked to come back.
+	openingAlone = time.Minute
 )
+
+// maxKeys is how many message keys a hub remembers.
+const maxKeys = 4096
 
 // done says whether the hub should be let go. The lock is held.
 func (h *hub) done(now time.Time) bool {
@@ -359,8 +411,11 @@ func (h *hub) done(now time.Time) bool {
 	}
 	alone := now.Sub(h.alone)
 	switch {
-	case h.ended, h.session == "":
+	case h.ended:
 		return true
+	case h.session == "":
+		// No session: nothing to come back to, unless one is on its way.
+		return len(h.opening) == 0 || alone >= openingAlone
 	case alone >= maxAlone:
 		return true
 	case !h.busy() && alone >= idleAlone:
@@ -379,8 +434,8 @@ func (h *hub) close() {
 	if was {
 		return
 	}
-	h.inMu.Lock()
+	// Not under inMu: a write to an agent that stopped reading holds it,
+	// and closing the pipe is what ends that write.
 	_ = h.p.in.Close()
-	h.inMu.Unlock()
 	go h.p.wait()
 }

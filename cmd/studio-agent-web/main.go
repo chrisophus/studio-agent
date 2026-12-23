@@ -605,7 +605,7 @@ func (s *server) send(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the message is not JSON", http.StatusBadRequest)
 		return
 	}
-	if !h.send(line.Bytes()) {
+	if !h.send(line.Bytes(), r.URL.Query().Get("key")) {
 		http.Error(w, "the agent has gone", http.StatusGone)
 		return
 	}
@@ -689,7 +689,11 @@ func (s *server) pushTest(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, _ := json.Marshal(notice{Title: "studio-agent", Body: "Notifications work.", URL: "/", Tag: "test"})
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(s.push.send(payload, sub.Endpoint))
+	answers := s.push.send(payload, sub.Endpoint)
+	if answers == nil {
+		answers = []sent{} // a browser the server does not know: an empty list, not null
+	}
+	_ = json.NewEncoder(w).Encode(answers)
 }
 
 func newID() string {

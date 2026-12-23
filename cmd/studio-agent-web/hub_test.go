@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -281,5 +282,124 @@ func TestNoticesGoOutOnlyWhenNobodyLooks(t *testing.T) {
 	f.say(done)
 	if n := <-got; n.Title != "The turn ended: fix the bug" || n.Body != "All fixed." {
 		t.Errorf("the turn's notice = %+v", n)
+	}
+}
+
+// The page's outbox keeps messages across a lost connection and posts them
+// in order. Its tests are JavaScript, run here when node is installed.
+func TestOutbox(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	out, err := exec.Command(node, "--test", "testdata/outbox.test.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// A message posted twice with one key reaches the agent once: the page posts
+// again when it cannot tell whether the first post arrived.
+func TestMessagePostedTwiceIsSentOnce(t *testing.T) {
+	s, srv, started := rigWith(t, silent)
+	_, _, conn := open(t, srv, "?session="+sess)
+	<-started
+	send := func(body, key string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+"/api/send?token="+token(t, srv)+"&conn="+conn+"&key="+key, strings.NewReader(body))
+		req.Header.Set("Origin", srv.URL)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("send: status %d", resp.StatusCode)
+		}
+	}
+	send(`{"n":1}`, "a-1")
+	send(`{"n":1}`, "a-1")
+	send(`{"n":2}`, "a-2")
+	send(`{"n":3}`, "")
+	send(`{"n":3}`, "")
+	h := theHub(t, s, conn)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var got []string
+	for _, e := range h.log {
+		got = append(got, string(e.line))
+	}
+	if want := []string{`{"n":1}`, `{"n":2}`, `{"n":3}`, `{"n":3}`}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("the log holds %q, want %q", got, want)
+	}
+}
+
+// A hub whose session did not load is not given to the next page that asks
+// for that session: it gets an agent of its own.
+func TestFailedLoadIsNotJoined(t *testing.T) {
+	_, srv, started := rigWith(t, func(line string) []string {
+		if strings.Contains(line, `"session/load"`) {
+			return []string{`{"jsonrpc":"2.0","id":"a-1","error":{"code":-32602,"message":"no such session"}}`}
+		}
+		return nil
+	})
+	ev, _, conn := open(t, srv, "?session="+sess)
+	<-started
+	post(t, srv, conn, `{"jsonrpc":"2.0","id":"a-1","method":"session/load","params":{"sessionId":"`+sess+`"}}`)
+	ev.next(t) // the load, as sent
+	if name, data := ev.next(t); name != "" || !strings.Contains(data, "no such session") {
+		t.Fatalf("got %q %q, want the load's error", name, data)
+	}
+	if _, _, other := open(t, srv, "?session="+sess); other == conn {
+		t.Error("the next page was given the hub whose load failed")
+	}
+}
+
+// A hub whose session is still being made is kept for a while when its page
+// drops, so the page can come back for the answer.
+func TestHubWaitsForTheSessionBeingMade(t *testing.T) {
+	s, srv, started := rigWith(t, silent)
+	_, hangUp, conn := open(t, srv, "")
+	f := <-started
+	post(t, srv, conn, `{"jsonrpc":"2.0","id":"a-1","method":"session/new","params":{"cwd":"/work"}}`)
+	hangUp()
+	h := theHub(t, s, conn)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		h.mu.Lock()
+		gone := h.viewers == 0
+		h.mu.Unlock()
+		if gone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the page never left")
+		}
+	}
+	s.reap(time.Now())
+	theHub(t, s, conn) // still there
+	f.say(`{"jsonrpc":"2.0","id":"a-1","result":{"sessionId":"` + sess + `"}}`)
+	waitLog(t, s, conn, 2)
+	ev, _, again := open(t, srv, "?conn="+conn+"&after=0")
+	if again != conn {
+		t.Fatalf("came back to %q, want %q", again, conn)
+	}
+	if _, data := ev.next(t); !strings.Contains(data, sess) {
+		t.Errorf("got %q, want the new session's answer", data)
+	}
+
+	// With nothing on its way, a hub without a session goes with its page.
+	_, hangUp2, conn2 := open(t, srv, "")
+	<-started
+	hangUp2()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s.mu.Lock()
+		_, there := s.hubs[conn2]
+		s.mu.Unlock()
+		if !there {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a hub with no session and no page was kept")
+		}
 	}
 }

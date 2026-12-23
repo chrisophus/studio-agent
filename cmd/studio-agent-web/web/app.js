@@ -33,7 +33,6 @@ let lastSeq = -1;       // the last log entry read
 let upto = -1;          // the last entry the log held when the stream opened
 let live = false;       // the log has been read up to there
 let resuming = false;   // the stream continues an earlier one
-let sendChain = Promise.resolve(); // messages are posted one at a time, in order
 let retry = 0;          // reconnect attempts since the last good stream
 let retryTimer = 0;
 let wantOpen = true;    // false once the agent ended or another client took it
@@ -66,6 +65,7 @@ function resetState() {
   views.clear();
   steers.clear();
   perms.clear();
+  due.clear();
   Object.assign(st, { connected: false, inited: false, caps: {}, canFork: false, sid: '', opened: false, subs: [], jobs: [], commands: [] });
   shown = '';
   seenSubs = null;
@@ -102,7 +102,6 @@ function openStream(again) {
   const my = gen;
   resuming = again;
   live = false;
-  sendChain = Promise.resolve();
   setStatus();
   // The server's token (new at every server start) goes on every request;
   // only this origin can read it, so no other site's page can use it.
@@ -128,6 +127,8 @@ function stream(url, my, again) {
     if (my !== gen) return;
     const d = JSON.parse(e.data);
     connId = d.conn;
+    outbox.keep(connId); // what was for another agent is not for this one
+    outbox.poke();
     upto = d.upto;
     st.connected = true;
     retry = 0;
@@ -171,6 +172,7 @@ function stream(url, my, again) {
 function checkLive() {
   if (live || lastSeq < upto) return;
   live = true;
+  for (const [key, f] of due) request(f.method, f.params, key);
   refresh();
   scrollDown(true);
   ensure();
@@ -227,21 +229,41 @@ function api(path, body) {
   return fetch(path + '?token=' + encodeURIComponent(token) + '&conn=' + connId, { method: 'POST', body: JSON.stringify(body) });
 }
 
-// send adds a message to the log, and so to the agent.
-function send(msg) {
-  const my = gen;
-  sendChain = sendChain.then(async () => {
-    if (my !== gen) return;
-    const r = await api('/api/send', msg);
-    if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status);
-  }).catch(() => {
-    if (my === gen) dropped();
-  });
+// The outbox (outbox.js) posts the page's messages in order and keeps the
+// ones that did not arrive: the stream may close and open again meanwhile
+// (a phone that locks), and the agent behind it is still the same one. The
+// key lets the server tell a message posted twice from two messages.
+const outbox = makeOutbox(async (m) => {
+  let r;
+  try {
+    r = await fetch('/api/send?token=' + encodeURIComponent(token) + '&conn=' + m.conn + '&key=' + encodeURIComponent(m.key), { method: 'POST', body: m.body });
+  } catch { return false; }
+  // 403 is a server that restarted with a new token: the stream finds that
+  // out and moves the page to a new agent, which empties the outbox.
+  if (r.status === 403) return false;
+  // 410 is an agent that has gone, which the stream reports.
+  if (!r.ok && r.status !== 410) banner('A message was not sent: ' + ((await r.text()).trim() || 'HTTP ' + r.status));
+  return true;
+}, (fn) => setTimeout(fn, 2000));
+let sendSeq = 0;
+
+// send adds a message to the log, and so to the agent. Pages that may each
+// send the same message give it the same key, and the server takes one.
+function send(msg, key) {
+  outbox.send(connId, JSON.stringify(msg), key || me + '-m' + (++sendSeq));
 }
 
-function request(method, params) {
+// due are the follow-ups to an answer in the log that no page has sent yet:
+// whichever page sees one sends it, under a key all of them use.
+const due = new Map();
+function follow(key, method, params) {
+  due.set(key, { method, params });
+  if (live) request(method, params, key);
+}
+
+function request(method, params, key) {
   const id = newId();
-  send({ jsonrpc: '2.0', id, method, params });
+  send({ jsonrpc: '2.0', id, method, params }, key);
   return id;
 }
 
@@ -279,7 +301,7 @@ function ensure() {
         protocolVersion: 1,
         clientInfo: { name: 'studio-agent-web', version: 'dev' },
         clientCapabilities: { _meta: { subSessions: true } },
-      });
+      }, 'initialize'); // two pages that open at once greet it once
     }
     return;
   }
@@ -307,7 +329,7 @@ async function openSession(sid) {
         if (s.sessionId === sid) { cwd = s.cwd || cwd; view(sid).title = s.title || ''; }
       }
     } catch { /* the load says what is wrong */ }
-    request('session/load', { sessionId: sid, cwd, mcpServers: [] });
+    request('session/load', { sessionId: sid, cwd, mcpServers: [] }, 'load:' + sid);
   } finally {
     opening = false;
   }
@@ -369,7 +391,11 @@ function sent(msg) {
       break;
     }
     case 'session/prompt':
+      due.delete('task:' + p.sessionId);
       prompted(msg);
+      break;
+    case 'session/close':
+      due.delete('close:' + p.sessionId);
       break;
     case '_studio-agent/compact':
       view(p.sessionId).phase = 'compacting context';
@@ -858,10 +884,10 @@ function forked(req, r, err) {
   note(main, text);
   note(v, 'forked here; /join brings a note back to main, /quit drops this fork');
   if (!st.subs.some((s) => s.sessionId === r.sessionId)) st.subs.push(v.info);
-  if (mine(req.id)) {
-    if (task) request('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: task }] });
-    show(r.sessionId);
-  }
+  // The fork's first prompt and, after a join, its close are sent by
+  // whichever page reads the answer, so a reload in between loses neither.
+  if (task) follow('task:' + r.sessionId, 'session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: task }] });
+  if (mine(req.id)) show(r.sessionId);
   drawChips();
 }
 
@@ -885,7 +911,7 @@ function joined(req, r, err) {
   if (err) { note(v, 'could not join: ' + errText(err), true); refresh(); return; }
   if (r.skipped) note(main, agentName(v) + ' added nothing; it has ended');
   else note(main, agentName(v) + ' joined (' + money(r.costUSD || 0) + '):\n' + (r.summary || ''));
-  if (mine(req.id)) request('session/close', { sessionId: p.sessionId });
+  follow('close:' + p.sessionId, 'session/close', { sessionId: p.sessionId });
   if (shown === p.sessionId) show(st.sid);
 }
 
@@ -963,6 +989,7 @@ function esc(s) {
 
 function inline(s) {
   const codes = [];
+  s = s.replace(/\u0000/g, ''); // NUL marks the code spans below
   s = s.replace(/`([^`\n]+)`/g, (m, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
   s = esc(s);
   s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
@@ -1508,13 +1535,29 @@ async function drawPush() {
   }
   const reg = swReg || await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
+  // A server with a new key cannot use a subscription made for the old one.
+  const sameKey = (x) => {
+    const k = x.options && x.options.applicationServerKey;
+    if (!k) return true;
+    const a = new Uint8Array(k), b = keyBytes(st.pushKey);
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  };
+  const subscribe = async () => {
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(st.pushKey) });
+    const r = await pushApi('subscribe', sub.toJSON());
+    if (!r.ok) throw new Error((await r.text()).trim());
+  };
+  if (sub && Notification.permission === 'granted' && !sameKey(sub)) {
+    try { await sub.unsubscribe(); await subscribe(); } catch (err) { sub = null; say('The server has a new key and subscribing again failed: ' + errText(err)); }
+  }
   if (sub && Notification.permission === 'granted') {
     // The server may have a new key, or have lost this browser: tell it again.
     await pushApi('subscribe', sub.toJSON());
     say('Notifications are on: this device hears when a turn ends or a command waits for you while the page is closed.');
     button('Send a test', async () => {
       const r = await (await pushApi('test', sub.toJSON())).json();
-      const a = r[0] || {};
+      const a = (r || [])[0];
+      if (!a) { banner('The server does not know this browser. Turn notifications off and on again.'); return; }
       banner(a.status >= 200 && a.status < 300 ? 'Sent; it should show in a moment.' : 'The push service (' + (a.host || '?') + ') answered ' + (a.status || 'nothing') + ': ' + (a.detail || ''));
     });
     button('Turn off', async () => { await pushApi('unsubscribe', sub.toJSON()); await sub.unsubscribe(); });
@@ -1524,9 +1567,7 @@ async function drawPush() {
   button('Notify this device', async () => {
     if (await Notification.requestPermission() !== 'granted') return;
     if (sub) await sub.unsubscribe();
-    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(st.pushKey) });
-    const r = await pushApi('subscribe', sub.toJSON());
-    if (!r.ok) throw new Error((await r.text()).trim());
+    await subscribe();
   });
 }
 
