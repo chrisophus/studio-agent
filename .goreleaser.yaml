@@ -21,6 +21,14 @@ builds:
     goos: [linux, darwin]
     goarch: [amd64, arm64]
 
+  - id: studio-agent-web
+    main: ./cmd/studio-agent-web
+    binary: studio-agent-web
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+
 archives:
   - id: studio-agent
     ids: [studio-agent]
@@ -34,6 +42,14 @@ archives:
     ids: [studio-agent-tui]
     formats: [tar.gz]
     name_template: "studio-agent-tui_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+  # The web client has its own archive too; install.sh does not fetch it.
+  - id: studio-agent-web
+    ids: [studio-agent-web]
+    formats: [tar.gz]
+    name_template: "studio-agent-web_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md
 

@@ -2,8 +2,8 @@
 
 A coding agent built to be driven by another program (Sandbox Studio), not by a
 person at a terminal. The agent itself has no TUI; `studio-agent-tui` (see
-"A terminal client") is a separate program that drives it like any other
-driver.
+"A terminal client") and `studio-agent-web` (see "A web client", a page for a
+phone's browser) are separate programs that drive it like any other driver.
 
 The design follows "Freehand: The Bitter Lesson Comes to Agent Harnesses"
 ([arXiv 2612.02442](https://arxiv.org/abs/2612.02442)): give a frontier model a
@@ -1602,6 +1602,90 @@ reads it, once, before the answer.
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its
 tests (`cmd/studio-agent-tui`) run the real agent in process behind the real
 program, against the scripted model.
+
+## A web client
+
+`studio-agent-web` is a browser client for people, built for a phone screen. It
+is a separate program (`cmd/studio-agent-web`): a small HTTP server that serves
+one page and passes ACP messages between that page and a `studio-agent` it
+starts for it. The page is the ACP client; the server reads none of the
+messages, and the agent knows nothing of either. It finds `studio-agent` beside
+itself, else on `PATH` (`-agent` names one).
+
+```sh
+go build -o bin/studio-agent-web ./cmd/studio-agent-web
+studio-agent-web [-listen addr] [-C dir] [-agent path] [-allow-host name] [-- acp flags]
+studio-agent-web -listen tailscale:8377 -C ~/src/myrepo   # then open http://<machine>:8377 on the phone
+```
+
+`-listen` is `127.0.0.1:8377` by default. `tailscale:<port>` serves on this
+machine's Tailscale address (the first address in 100.64.0.0/10 of an
+interface named `tailscale*`, `utun*` or `ts*`; that range is also given out
+by some ISPs, mobile links and other VPNs, so an address on any other
+interface is not taken, and the error names those interfaces and says that
+`-listen <address>:<port>` names one by hand), so only machines on the tailnet reach it; `tailscale serve
+8377` in front of the default address does the same with HTTPS and a
+`*.ts.net` name. `-C` is the directory the new-session form starts with.
+Flags after `--` go to `studio-agent acp`.
+
+**There is no password.** Whoever can open the page can run commands as you,
+so serve it only where the network is the gate (loopback, a tailnet whose ACLs
+you trust), and never on a public address. The server does refuse what a web
+page on another site could make your browser send: a request whose `Origin` or
+`Sec-Fetch-Site` is another site's, a POST that names no origin, a
+stream or send without the page token, and any
+request whose `Host` is not an IP address, `localhost`, this machine's name, a
+`*.ts.net` name or one given with `-allow-host` (a name an attacker points at
+the address would otherwise be same-origin with it). The token is the one
+check that tells the page's own stream from another site's `<img>` or no-cors
+fetch: over plain HTTP a browser sends neither `Origin` nor `Sec-Fetch-Site`
+on those, or on the page's own. The server makes it when it starts and gives
+it in `/api/info` (no CORS headers, `Cache-Control: no-store`), which only the
+page's own origin can read.
+
+The page shows what the TUI shows, laid out for touch: the reply as it streams
+(markdown), reasoning as one dim line that opens on a tap, each command as a
+card with the last three lines of its output (a tap shows all of it, and the
+files it changed as diffs), and a status line under the title with the model,
+the context size and the cost. A flagged command (sessions start with
+`confirm: destructive` and `mode: interactive`) is put to you as a card with a
+button for each answer. A message sent while the agent works steers it and is
+marked queued until the model reads it; the red button stops the turn. The
+picture button attaches images (a photo is scaled down to 1568 pixels a side
+before it is sent). The menu lists the sessions (any driver's, newest first,
+`running` for one an agent holds), starts a new one in a directory you name,
+and sets the model and the effort. On a phone the return key makes a new line
+and the button sends; with a keyboard, enter sends and shift+enter makes a
+new line.
+
+The page asks the agent to keep running (`_studio-agent/detach`, see "Keeping
+the agent running") as soon as it has a session, so a turn goes on when the
+phone sleeps or the tab closes. Each page that connects gets `studio-agent
+attach <session>`, so coming back attaches to that agent: the conversation is
+shown again, then the rest of the turn as it runs. The page reconnects by
+itself when its connection drops and when it becomes visible again. The
+session's id is in the address (`#<id>`), so a bookmark or a reload returns to
+it. One client talks to an agent at a time: a session opened in a second tab,
+or in the TUI with `-resume`, takes it over, and the first page says so and
+offers to reconnect. A permission question that comes while no page is
+connected is refused, as for any kept agent.
+
+The wire: `GET /api/info` gives `{"cwd", "token"}`; `GET /api/stream?token=<t>[&session=<id>]` starts the agent and is a
+server-sent event stream, first `hello` (`{"conn": id}`), then one event for
+each JSON-RPC message the agent writes, and `closed` (`{"error": <the end of
+its stderr>}`) if the agent ends; `POST /api/send?token=<t>&conn=<id>` takes one
+JSON-RPC message for it; both answer 403 without the token. The page reads
+`/api/info` at every connection, so a restarted server's new token is picked up.
+When the stream ends the agent's input is closed.
+
+Not in the page yet: sub-agents and forks, the jobs list, `/context`,
+`/compact`, `/recap`, the list of skills while typing (a message that starts
+with `/<skill>` still loads it) and taking back a queued message. It was
+tested in Chromium with an iPhone's screen size and touch input, not on an
+iPhone. `install.sh` does not install it; each release has it in its own
+archive, `studio-agent-web_<version>_<os>_<arch>.tar.gz`, or build it from a
+clone, or `go install github.com/chrisophus/studio-agent/cmd/studio-agent-web@latest`.
+Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent.
 
 ## Building
 
