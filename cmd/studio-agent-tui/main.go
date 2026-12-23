@@ -308,27 +308,10 @@ func run() error {
 	var still leftNote     // the agent still runs, for other clients
 	settled := m.kept != 0 // known: the child ended, or was told to keep running
 	if m.kept == 0 {
-		select {
-		case <-cl.left:
-			if !cl.note.stopped {
-				still = cl.note
-			}
-		case <-connection.Done():
-			// The connection ended; a note sent just before it still counts.
-			select {
-			case <-cl.left:
-				if !cl.note.stopped {
-					still = cl.note
-				}
-			default:
-			}
-		case <-time.After(5 * time.Second):
-		}
+		still, settled = awaitLeft(cl.left, func() leftNote { return cl.note }, connection.Done(), leftGrace, leftWait)
 	}
-	if (m.kept != 0 || still.pid != 0) && max(m.kept, still.pid) == cmd.Process.Pid {
-		_ = cmd.Process.Release()
-	} else if !settled {
-		// No word on whether the agent is still shared: never kill it.
+	if fateOfChild(m.kept, still, settled, cmd.Process.Pid) == childRelease {
+		// An agent for other clients, or no word on whether it is shared: never kill it.
 		_ = cmd.Process.Release()
 	} else {
 		done := make(chan error, 1)
@@ -339,7 +322,7 @@ func run() error {
 		}()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(killAfter):
 			_ = cmd.Process.Kill()
 			<-done
 		}
