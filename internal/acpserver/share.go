@@ -65,8 +65,12 @@ func (s *server) listenShared() error {
 		_ = os.Remove(path)
 		return err
 	}
+	// Closing the listener must not unlink the path: unlistenShared does, and
+	// only while the path is still this socket.
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	s.cmu.Lock()
 	s.shared = ln
+	s.sharedInfo, _ = os.Stat(path)
 	s.cmu.Unlock()
 	go func() {
 		for {
@@ -88,11 +92,16 @@ func (s *server) listenShared() error {
 
 func (s *server) unlistenShared() {
 	s.cmu.Lock()
-	ln := s.shared
+	ln, info := s.shared, s.sharedInfo
 	s.cmu.Unlock()
 	if ln != nil {
 		_ = ln.Close()
-		_ = os.Remove(agent.SharedSocket(os.Getpid()))
+		// Another agent in this process (a test's) may have replaced the
+		// socket at the same path; it is not ours to remove then.
+		path := agent.SharedSocket(os.Getpid())
+		if now, err := os.Stat(path); err == nil && info != nil && os.SameFile(info, now) {
+			_ = os.Remove(path)
+		}
 	}
 }
 
