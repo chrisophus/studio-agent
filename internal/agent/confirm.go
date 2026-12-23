@@ -400,7 +400,7 @@ func overwritesOutside(target, cwd string) bool {
 	if rel, err := filepath.Rel(filepath.Clean(cwd), p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
-	if inTemp(p) {
+	if inTemp(p) && !gitCheckoutAbove(p) {
 		return false
 	}
 	fi, err := os.Stat(p)
@@ -777,14 +777,18 @@ func tempTarget(t string) bool {
 	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
-	// A .git in the target or in any folder above it, up to the temp root,
-	// means the target is, or sits inside, a checkout.
+	return !gitCheckoutAbove(p)
+}
+
+// gitCheckoutAbove says p, or a folder above it up to the temp root, holds a
+// .git: p is, or sits inside, a checkout.
+func gitCheckoutAbove(p string) bool {
 	for d := p; inTemp(d); d = filepath.Dir(d) {
 		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func flagRm(args []string) string {

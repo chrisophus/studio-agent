@@ -678,7 +678,7 @@ With the gate on, each command is checked before it runs:
    `git stash drop|clear`, `git clean` (except `-n`), `dd of=`, `mkfs`,
    `shred`, `truncate`, `rsync --delete*`, `docker system prune` and
    `docker volume rm|prune`, `> file` over an existing file outside the
-   working directory (the system temp folder excepted), `DROP TABLE|DATABASE|...` given to a database client
+   working directory (the system temp folder excepted, unless the file is in a git checkout there), `DROP TABLE|DATABASE|...` given to a database client
    (`psql`, `mysql`, `mariadb`, `sqlite3`, `duckdb`, `clickhouse-client`,
    as an argument, here-document or pipe), `kubectl delete` and
    `terraform destroy`. The command is parsed as shell (`mvdan.cc/sh`) and

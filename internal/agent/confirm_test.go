@@ -17,7 +17,7 @@ import (
 
 func TestFlagBuiltin(t *testing.T) {
 	cwd := t.TempDir() // not a git repository
-	t.Setenv("HOME", nonTempDir(t))
+	t.Setenv("HOME", "/nonexistent-home/user") // outside every temp root; need not exist
 	for _, tc := range []struct {
 		command string
 		flagged bool
@@ -190,7 +190,7 @@ func TestFlagBuiltin(t *testing.T) {
 }
 
 func TestFlagBuiltinTempFolder(t *testing.T) {
-	cwd := "/"
+	cwd := t.TempDir() // a sibling of tmp, so targets in tmp lie outside it
 	tmp := t.TempDir()
 	plain := filepath.Join(tmp, "plain")
 	wt := filepath.Join(tmp, "wt")
@@ -208,6 +208,11 @@ func TestFlagBuiltinTempFolder(t *testing.T) {
 	if err := os.WriteFile(log, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	for _, f := range []string{filepath.Join(repo, "main.go"), filepath.Join(repo, ".git", "HEAD")} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	link := filepath.Join(tmp, "link")
 	if err := os.Symlink(plain, link); err != nil {
 		t.Fatal(err)
@@ -223,6 +228,8 @@ func TestFlagBuiltinTempFolder(t *testing.T) {
 		{"rm -rf " + filepath.Join(repo, "src"), true},
 		{"rm -rf " + filepath.Join(wt, "src"), true},
 		{"echo hi > " + log, false},
+		{"echo hi > " + filepath.Join(repo, "main.go"), true},
+		{"echo hi > " + filepath.Join(repo, ".git", "HEAD"), true},
 		{"bash -c 'echo hi > " + log + "'", false},
 	} {
 		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {

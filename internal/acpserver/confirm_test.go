@@ -445,7 +445,10 @@ func nonTempDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
-	if strings.HasPrefix(d, "/tmp/") || strings.HasPrefix(d, os.TempDir()+"/") {
+	for _, r := range []string{"/tmp", "/private/tmp", "/var/tmp", os.TempDir(), os.Getenv("TMPDIR")} {
+		if r == "" || !strings.HasPrefix(d, strings.TrimSuffix(r, "/")+"/") {
+			continue
+		}
 		t.Skip("the package directory is in the system temp folder")
 	}
 	return d
