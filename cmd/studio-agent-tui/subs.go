@@ -198,18 +198,20 @@ func plural(n int, one, many string) string {
 // running.
 func (m *model) applySubs(list []subJSON) tea.Cmd {
 	var tick tea.Cmd
+	// First correct every guessed number, so a collision is judged against
+	// the agent's numbers and not against other guesses.
+	for _, j := range list {
+		if s := m.subByID(acp.SessionId(j.SessionId)); s != nil && s.local && j.Number > 0 {
+			s.n = j.Number
+			s.local = false
+		}
+	}
 	for _, j := range list {
 		s := m.subByID(acp.SessionId(j.SessionId))
 		if s == nil {
 			s = &sub{n: nextNumber(m.subs, j.Number), id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
 			m.subs = append(m.subs, s)
 			tick = m.workTicker()
-		}
-		if s.local && j.Number > 0 {
-			if o := m.subByNumber(j.Number); o == nil || o == s {
-				s.n = j.Number
-			}
-			s.local = false
 		}
 		if j.Task != "" {
 			s.task = j.Task

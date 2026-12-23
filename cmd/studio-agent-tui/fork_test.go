@@ -404,6 +404,21 @@ func TestStreamedSubTakesTheAgentsNumber(t *testing.T) {
 	}
 }
 
+// Two guessed numbers are both corrected, even when the agent's numbers
+// overlap the guesses.
+func TestStreamedSubsOverlappingGuessesAreCorrected(t *testing.T) {
+	m, _ := forkModel(t)
+	m.subsOn = true
+	a, b := m.subFor("a"), m.subFor("b")
+	m.applySubs([]subJSON{
+		{SessionId: "a", Task: "a", State: "running", Number: 2},
+		{SessionId: "b", Task: "b", State: "running", Number: 3},
+	})
+	if a.n != 2 || b.n != 3 || m.subByNumber(2) != a {
+		t.Errorf("a = %d, b = %d", a.n, b.n)
+	}
+}
+
 // A number is never reused: the fork after a restart (the list is empty then)
 // is the number the agent gave it, an ended agent keeps its place, and /agents
 // finds an agent by its number, not by its place in the list.
