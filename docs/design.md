@@ -356,8 +356,11 @@ it through a Unix socket that it opens at the detach.
   client is unchanged. It answers a `session/load` of a session the log shows
   open from the log, not by the agent, which would replay the history to
   every client. It sends `bye` when the TUI quits without `k`: the agent
-  then ends if no other client is joined (what runs is stopped, as the quit
-  box says), and goes on otherwise. `attach` is as before and still takes the
+  then ends at once if no other client is joined and nothing runs; if
+  something runs it finishes that and then ends, unless a client joins first
+  (`left` says `running`). The app cancels only the turns it started: a turn
+  it only heard of is another client's. A bye on a hub that is no longer the
+  agent's client does nothing. `attach` is as before and still takes the
   agent over.
 - Keeping applies to one connection, not to the process. A client that
   attached and quits normally ends the agent, as quitting always has. Keeping

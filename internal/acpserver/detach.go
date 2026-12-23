@@ -305,6 +305,7 @@ func (s *server) takeOver(l *link) {
 	old := s.cur
 	s.cur = l
 	s.cmu.Unlock()
+	s.draining.Store(false) // a new client: the last one's bye is moot
 	slog.Info("a client attached")
 	if old != nil {
 		// The agent may now outlive the client that started it.
@@ -433,6 +434,9 @@ func (s *server) keepRunning(ctx context.Context) bool {
 		now := time.Now()
 		if s.running() {
 			idle = now
+		} else if s.draining.Load() {
+			slog.Info("what ran has finished and the last client had said bye; exiting")
+			return false
 		}
 		limit := detachIdle
 		if s.empty() && detachEmpty < limit {

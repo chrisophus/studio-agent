@@ -157,7 +157,9 @@ func cmdShareACP(ctx context.Context, args []string) error {
 		return err
 	}
 	// The agent is this process, and its first sharing client the adapter, on
-	// a pipe pair.
+	// a pipe pair. Its log, begun at start for stderr, is not left behind when
+	// nothing was written to it.
+	defer removeEmptyLog(detachLog(os.Getpid()))
 	toAgentR, toAgentW := io.Pipe()
 	fromAgentR, fromAgentW := io.Pipe()
 	served := make(chan error, 1)
@@ -175,6 +177,13 @@ func cmdShareACP(ctx context.Context, args []string) error {
 		return serr
 	}
 	return err
+}
+
+// removeEmptyLog removes the log file at path if it holds nothing.
+func removeEmptyLog(path string) {
+	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+		_ = os.Remove(path)
+	}
 }
 
 // halfCloser closes only the writing half of its connection: the agent

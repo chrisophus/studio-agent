@@ -1188,8 +1188,10 @@ Then each of its lines is a message for the agent, or a request of its own:
 ```
 
 A `bye` is a client leaving without asking for the agent to be kept: the
-agent ends, what runs stopped, if no other client is joined, and goes on
-otherwise. Its last line to that client says which (`left`, below). A client
+agent ends at once if no other client is joined and nothing runs. If something
+runs it goes on, and ends as soon as nothing runs any more (a client that joins
+before then keeps it). With other clients joined it goes on. A bye on a hub the
+agent no longer has as its client (a plain `attach` took it) does nothing. Its last line to that client says which (`left`, below). A client
 that just leaves, as a page does, leaves the agent running.
 
 A message sent again under a `key` the hub has seen is not passed on twice,
@@ -1216,8 +1218,9 @@ The agent's lines:
 {"answer": "<id>", "msg": <JSON-RPC answer>}   or {"answer": "<id>", "error": "..."}
 {"refused": <id>, "error": "..."}          the request with this id was not passed on
 {"notice": {"kind": "ask" | "turn", "title": ..., "body": ..., "session": ...}}
-{"left": {"stopped": false, "viewers": 1}} after a bye: the agent ended, or goes on
-                                           for that many other clients
+{"left": {"stopped": false, "viewers": 1, "running": false}} after a bye: the agent ended,
+                                           goes on for that many other clients, or
+                                           (running) finishes what runs and then ends
 {"gone": true}                             last: start over with {"hub": ""}
 {"closed": true}                           last: the hub's agent connection ended
 ```
@@ -1255,7 +1258,11 @@ speaks the protocol on the agent's sharing socket for it:
 - `_studio-agent/detach` is answered at once (a shared agent is kept
   anyway). When the client's input ends without it, it sends a `bye` and
   tells the client what became of the agent with `_studio-agent/left`
-  (`stopped`, `viewers`, `pid`).
+  (`stopped`, `viewers`, `running`, `pid`). It answers a question of a turn
+  that has ended (cancelled) by forgetting it, gives a joining client the
+  latest `configOptions` in the `session/load` answer, and sends
+  `_studio-agent/answered` also when the answer its client sent was not the
+  one the agent used.
 
 ### What the agent knows about itself
 
@@ -1686,7 +1693,7 @@ Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
 - keeps a transcript for each sub-agent, routing updates by session id, and
   marks each start and end in the main transcript (`agent 1 started: <task>`,
   `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`);
-- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. When the agent process ends, the error on screen includes the last lines of its stderr (and the log path if they are cut). Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
+- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. When the agent process ends, the error on screen includes the last lines of its stderr (and the log path if they are cut). A kept or shared agent's stderr moves to `<home>/agents/<pid>.log` at its start; the error names that file when it holds something, and an agent that ends removes it when it is empty. Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
 - `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
   above the input box: up and down choose, enter switches, esc closes.
   `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`

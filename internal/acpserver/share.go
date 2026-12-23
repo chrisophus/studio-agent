@@ -149,7 +149,11 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 		if hello.Watch {
 			return h, true
 		}
-		return h, h.Join(hello.After)
+		ok := h.Join(hello.After)
+		if ok {
+			s.draining.Store(false)
+		}
+		return h, ok
 	}
 	if hello.Watch {
 		return h, h != nil
@@ -158,30 +162,43 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	// whole, so a client that joins late never needs a hub of its own, which
 	// would take the agent from the clients already there.
 	if h != nil && h.Join(-1) {
+		s.draining.Store(false)
 		return h, true
 	}
 	h = s.newHub()
+	s.draining.Store(false)
 	return h, h.Join(-1)
 }
 
 // byeHub is a sharing client that does not want the agent kept for it
-// leaving (the terminal app, quitting without asking to keep it): the agent
-// ends, with what runs stopped, if nobody else is joined, and goes on
-// otherwise. The client is told which. The client has asked its user before
-// (the terminal app's quit box lists what runs), so what runs does not keep
-// the agent as it keeps one nobody asked to stop.
+// leaving (the terminal app, quitting without asking to keep it). With
+// nobody else joined the agent ends at once if nothing runs; if something
+// runs it finishes that and then ends, unless a client joins first. With
+// others joined it goes on. The client is told which. A hub that is no longer
+// the agent's client (a plain attach took the agent) does not end it.
 func (s *server) byeHub(h *share.Hub) share.Left {
 	s.hmu.Lock()
 	defer s.hmu.Unlock()
 	left := share.Left{Viewers: h.Viewers()}
-	if left.Viewers == 0 {
-		slog.Info("the last client left and asked for the agent to end; exiting")
-		left.Stopped = true
-		s.stopOnce.Do(func() {
-			s.lostOnce.Do(func() { close(s.lost) })
-			close(s.stop)
-		})
+	if left.Viewers != 0 || s.hub() != h {
+		return left
 	}
+	if s.running() {
+		slog.Info("the last client left and asked for the agent to end; it ends when what runs is done")
+		left.Running = true
+		s.draining.Store(true)
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
+		return left
+	}
+	slog.Info("the last client left and asked for the agent to end; exiting")
+	left.Stopped = true
+	s.stopOnce.Do(func() {
+		s.lostOnce.Do(func() { close(s.lost) })
+		close(s.stop)
+	})
 	return left
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 )
@@ -53,7 +54,8 @@ func Adapt(ctx context.Context, clientIn io.Reader, clientOut io.Writer, hubIn i
 		hub:    &lineWriter{w: hubIn}, hubIn: hubIn,
 		opened: map[string]json.RawMessage{}, opening: map[string]string{},
 		asks: map[string]*ask{}, prompts: map[string]string{}, woken: map[string]bool{},
-		mine: map[string]bool{},
+		mine: map[string]json.RawMessage{}, turns: map[string]string{}, cfgReqs: map[string]string{},
+		cfg: map[string]json.RawMessage{},
 	}
 	return a.run(ctx, clientIn, hubOut)
 }
@@ -90,9 +92,15 @@ type adapter struct {
 	asks    map[string]*ask   // the agent's open requests, by id
 	prompts map[string]string // other clients' prompts not answered: id -> session
 	woken   map[string]bool   // sessions a turn of the agent's own runs in
-	// mine are the ids (as in the log) of the answers this client sent to
-	// the agent's requests.
-	mine map[string]bool
+	// mine are the answers (their results) this client sent to the agent's
+	// requests, by id as in the log.
+	mine map[string]json.RawMessage
+	// turns are the ids (as in the log) of this client's own prompts, with
+	// their session; cfgReqs those of its set_config_option calls.
+	turns   map[string]string
+	cfgReqs map[string]string
+	// cfg is the latest configOptions seen for each session.
+	cfg  map[string]json.RawMessage
 	left *Left
 }
 
@@ -109,6 +117,10 @@ type rpc struct {
 		Meta struct {
 			Steer bool `json:"steer"`
 		} `json:"_meta"`
+		Update struct {
+			Kind          string          `json:"sessionUpdate"`
+			ConfigOptions json.RawMessage `json:"configOptions"`
+		} `json:"update"`
 	} `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  json.RawMessage `json:"error"`
@@ -244,7 +256,7 @@ func (a *adapter) fromClient(in io.Reader) {
 		case m.Method == "" && len(m.ID) > 0:
 			// The client's answer to a question of the agent's.
 			a.mu.Lock()
-			a.mine[string(m.ID)] = true
+			a.mine[string(m.ID)] = m.Result
 			a.mu.Unlock()
 			_ = a.hub.write(map[string]any{"send": json.RawMessage(line)})
 		case m.Method == "" || len(m.ID) == 0:
@@ -274,6 +286,18 @@ func (a *adapter) forward(line []byte, m rpc) {
 		return
 	}
 	raw["id"] = a.prefixed(m.ID)
+	switch m.Method {
+	case "session/prompt":
+		if !m.Params.Meta.Steer {
+			a.mu.Lock()
+			a.turns[string(raw["id"])] = m.Params.SessionID
+			a.mu.Unlock()
+		}
+	case "session/set_config_option":
+		a.mu.Lock()
+		a.cfgReqs[string(raw["id"])] = m.Params.SessionID
+		a.mu.Unlock()
+	}
 	out, _ := json.Marshal(raw)
 	_ = a.hub.write(map[string]any{"send": json.RawMessage(out)})
 }
@@ -312,8 +336,37 @@ func (a *adapter) join(m rpc) bool {
 	for _, q := range a.askList() {
 		a.showAsk(q)
 	}
-	_ = a.client.write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
+	_ = a.client.write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": a.withConfig(m.Params.SessionID, result)})
 	return true
+}
+
+// withConfig puts the latest configOptions seen for the session into the
+// result of its opening. The lock is held.
+func (a *adapter) withConfig(sid string, result json.RawMessage) json.RawMessage {
+	cfg, ok := a.cfg[sid]
+	if !ok {
+		return result
+	}
+	var r map[string]json.RawMessage
+	if json.Unmarshal(result, &r) != nil || r == nil {
+		return result
+	}
+	r["configOptions"] = cfg
+	out, err := json.Marshal(r)
+	if err != nil {
+		return result
+	}
+	return out
+}
+
+// forgetAsks drops the open questions of a session whose turn has ended: one
+// open when its turn was cancelled is never answered. The lock is held.
+func (a *adapter) forgetAsks(sid string) {
+	for id, q := range a.asks {
+		if q.sessionID == sid {
+			delete(a.asks, id)
+		}
+	}
 }
 
 // promptSessions are the sessions other clients' unanswered prompts are
@@ -360,7 +413,7 @@ func (a *adapter) tellLeft() {
 		return
 	}
 	_ = a.client.write(map[string]any{"jsonrpc": "2.0", "method": "_studio-agent/left",
-		"params": map[string]any{"stopped": l.Stopped, "viewers": l.Viewers, "pid": a.pid}})
+		"params": map[string]any{"stopped": l.Stopped, "viewers": l.Viewers, "running": l.Running, "pid": a.pid}})
 }
 
 // writeRaw writes one line that is already JSON.
@@ -395,12 +448,18 @@ func (a *adapter) entry(line []byte, sent bool) {
 	case m.Method != "":
 		switch m.Method {
 		case "session/update":
+			if m.Params.Update.Kind == "config_option_update" && len(m.Params.Update.ConfigOptions) > 0 {
+				a.cfg[m.Params.SessionID] = append(json.RawMessage(nil), m.Params.Update.ConfigOptions...)
+			}
 			if !a.live {
 				a.hist = append(a.hist, append([]byte(nil), line...))
 				return
 			}
 		case "_studio-agent/woken_turn":
 			a.woken[m.Params.SessionID] = m.Params.Running
+			if !m.Params.Running {
+				a.forgetAsks(m.Params.SessionID)
+			}
 			if !a.live {
 				return
 			}
@@ -425,6 +484,7 @@ func (a *adapter) answered(line []byte, m rpc) {
 		// To the client's request. A session it made or loaded is noted: the
 		// log holds that too.
 		a.noteOpen(string(m.ID), m)
+		a.ownAnswer(string(m.ID), m)
 		var raw map[string]json.RawMessage
 		if json.Unmarshal(line, &raw) != nil {
 			return
@@ -438,8 +498,29 @@ func (a *adapter) answered(line []byte, m rpc) {
 	if sid, ok := a.prompts[string(m.ID)]; ok {
 		// The end of another client's turn.
 		delete(a.prompts, string(m.ID))
+		a.forgetAsks(sid)
 		if a.live && !a.woken[sid] {
 			a.wokenTurn(sid, false)
+		}
+	}
+}
+
+// ownAnswer notes what an answer to one of the client's own requests ends or
+// tells: its turn, or the options after a set_config_option.
+func (a *adapter) ownAnswer(id string, m rpc) {
+	if sid, ok := a.turns[id]; ok {
+		delete(a.turns, id)
+		a.forgetAsks(sid)
+	}
+	if sid, ok := a.cfgReqs[id]; ok {
+		delete(a.cfgReqs, id)
+		var r struct {
+			ConfigOptions json.RawMessage `json:"configOptions"`
+		}
+		if json.Unmarshal(m.Result, &r) == nil && len(r.ConfigOptions) > 0 {
+			if sid != "" {
+				a.cfg[sid] = append(json.RawMessage(nil), r.ConfigOptions...)
+			}
 		}
 	}
 }
@@ -474,8 +555,15 @@ func (a *adapter) sentEntry(line []byte, m rpc) {
 		// An answer to a question of the agent's. The agent used the first.
 		q, open := a.asks[string(m.ID)]
 		delete(a.asks, string(m.ID))
-		if a.mine[string(m.ID)] {
+		if sent, ok := a.mine[string(m.ID)]; ok {
 			delete(a.mine, string(m.ID))
+			if sameJSON(sent, m.Result) || !open {
+				return
+			}
+			// Another client's answer was logged first and used: the one
+			// this client sent was dropped.
+			_ = a.client.write(map[string]any{"jsonrpc": "2.0", "method": "_studio-agent/answered",
+				"params": map[string]any{"sessionId": q.sessionID, "toolCallId": q.toolCall}})
 			return
 		}
 		if open && q.shown {
@@ -515,4 +603,13 @@ func (a *adapter) prompted(m rpc) {
 	if a.live && !a.woken[sid] {
 		a.wokenTurn(sid, true)
 	}
+}
+
+// sameJSON says whether two JSON values are equal.
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	return reflect.DeepEqual(x, y)
 }

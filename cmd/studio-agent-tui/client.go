@@ -42,6 +42,8 @@ type leftNote struct {
 	stopped bool
 	viewers int
 	pid     int
+	running bool // nobody else is joined, but what runs is finished first
+
 }
 
 // client is what the agent may ask of this side: show updates, ask the user
@@ -129,12 +131,13 @@ func (c *client) HandleExtensionMethod(_ context.Context, method string, params 
 			Stopped bool `json:"stopped"`
 			Viewers int  `json:"viewers"`
 			PID     int  `json:"pid"`
+			Running bool `json:"running"`
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
 		c.leftOnce.Do(func() {
-			c.note = leftNote{p.Stopped, p.Viewers, p.PID}
+			c.note = leftNote{p.Stopped, p.Viewers, p.PID, p.Running}
 			if c.left != nil {
 				close(c.left)
 			}

@@ -152,6 +152,13 @@ func (c *plainClient) reply(text string) {
 
 // sharedFirst runs ServeShared with the plain client as its first client.
 func sharedFirst(t *testing.T, cfg *config.Config) *plainClient {
+	c, _ := sharedFirstDone(t, cfg)
+	return c
+}
+
+// sharedFirstDone is sharedFirst, and the channel closed when ServeShared
+// has returned.
+func sharedFirstDone(t *testing.T, cfg *config.Config) (*plainClient, <-chan struct{}) {
 	t.Helper()
 	toAgentR, toAgentW := io.Pipe()
 	toClientR, toClientW := io.Pipe()
@@ -164,7 +171,7 @@ func sharedFirst(t *testing.T, cfg *config.Config) *plainClient {
 		toClientW.Close()
 		close(done)
 	}()
-	return startPlain(t, toAgentW, toClientR)
+	return startPlain(t, toAgentW, toClientR), done
 }
 
 func (c *plainClient) open(work, meta string) string {

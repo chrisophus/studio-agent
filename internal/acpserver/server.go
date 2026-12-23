@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -55,6 +56,9 @@ type server struct {
 	// with nobody else there (stopIfAlone).
 	stop     chan struct{}
 	stopOnce sync.Once
+	// draining is set when the last client said bye while something ran: the
+	// agent ends as soon as nothing runs, unless a client joins first.
+	draining atomic.Bool
 	// adopted holds the busy sessions a client loaded mid-turn: it hears
 	// of the turn as a woken turn, and of its end (see LoadSession).
 	adopted map[acp.SessionId]bool

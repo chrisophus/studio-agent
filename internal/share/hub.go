@@ -56,8 +56,13 @@ type Hub struct {
 	reply    []byte           // the start of the reply being written
 	// asks are the ids of the agent's requests no client has answered yet,
 	// and reqs those of the clients' requests the agent has not answered.
-	asks map[string]bool
+	// asks maps each to the session it is about; a session's go when a turn
+	// of it ends, answered or not (a cancelled turn leaves its question).
+	asks map[string]string
 	reqs map[string]bool
+	// turns are the ids of the clients' prompts, of any session, not yet
+	// answered, with their session.
+	turns map[string]string
 	// calls are the requests a client made for itself alone (see Call):
 	// their answers go back to it and stay out of the log.
 	calls   map[string]chan []byte
@@ -129,7 +134,7 @@ func New(dir string, in io.WriteCloser, out io.Reader, onViewers func(int)) *Hub
 	h := &Hub{id: hex.EncodeToString(b), in: in, changed: make(chan struct{}), prompts: map[string]bool{},
 		progress: map[string]int64{}, calls: map[string]chan []byte{}, keys: map[string]bool{},
 		opening: map[string]string{}, watchers: map[chan Notice]bool{}, onViewers: onViewers,
-		asks: map[string]bool{}, reqs: map[string]bool{}}
+		asks: map[string]string{}, turns: map[string]string{}, reqs: map[string]bool{}}
 	if dir != "" {
 		// The file is closed when the hub is no longer used (os.File does
 		// it), since a client may still be reading the log of a hub that
@@ -266,7 +271,7 @@ func (h *Hub) fromAgent(line []byte) {
 	seq := h.add(line, false)
 	if len(m.ID) > 0 {
 		if m.Method != "" {
-			h.asks[string(m.ID)] = true
+			h.asks[string(m.ID)] = m.Params.SessionID
 		} else {
 			delete(h.reqs, string(m.ID))
 		}
@@ -292,6 +297,9 @@ func (h *Hub) fromAgent(line []byte) {
 	case m.Method == "session/request_permission":
 		tell = h.notice("ask", "Needs your answer", strings.TrimPrefix(m.Params.ToolCall.Title, "Allow: "))
 	case m.Method == "_studio-agent/woken_turn":
+		if !m.Params.Running {
+			h.forgetAsks(m.Params.SessionID)
+		}
 		if m.Params.SessionID == h.session {
 			h.woken = m.Params.Running
 			if !h.woken {
@@ -299,6 +307,10 @@ func (h *Hub) fromAgent(line []byte) {
 			}
 		}
 	case m.Method == "" && len(m.ID) > 0:
+		if sid, ok := h.turns[string(m.ID)]; ok {
+			delete(h.turns, string(m.ID))
+			h.forgetAsks(sid)
+		}
 		if h.prompts[string(m.ID)] {
 			delete(h.prompts, string(m.ID))
 			tell = h.turnEnded(len(m.Error) > 0)
@@ -381,7 +393,7 @@ func (h *Hub) Send(line []byte, key string) error {
 	}
 	if id := string(m.ID); len(m.ID) > 0 {
 		switch {
-		case m.Method == "" && !h.asks[id]:
+		case m.Method == "" && !h.hasAsk(id):
 			// An answer to nothing the agent asks: another client answered.
 			h.mu.Unlock()
 			return nil
@@ -412,6 +424,21 @@ func (h *Hub) Send(line []byte, key string) error {
 	return nil
 }
 
+func (h *Hub) hasAsk(id string) bool {
+	_, ok := h.asks[id]
+	return ok
+}
+
+// forgetAsks drops the open questions of a session whose turn has ended. The
+// caller holds h.mu.
+func (h *Hub) forgetAsks(sid string) {
+	for id, s := range h.asks {
+		if s == sid {
+			delete(h.asks, id)
+		}
+	}
+}
+
 // sent logs a client's message and notes what the hub needs of it. The
 // caller holds h.mu.
 func (h *Hub) sent(m message, line []byte) {
@@ -420,6 +447,9 @@ func (h *Hub) sent(m message, line []byte) {
 		if m.Method == "session/load" && m.Params.SessionID != "" {
 			h.session = m.Params.SessionID
 		}
+	}
+	if m.Method == "session/prompt" && !m.Params.Meta.Steer && len(m.ID) > 0 {
+		h.turns[string(m.ID)] = m.Params.SessionID
 	}
 	if m.Method == "session/prompt" && m.Params.SessionID == h.session && !m.Params.Meta.Steer && len(m.ID) > 0 {
 		h.prompts[string(m.ID)] = true

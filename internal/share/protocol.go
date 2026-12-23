@@ -101,6 +101,9 @@ const maxLine = 96 << 20
 type Left struct {
 	Stopped bool `json:"stopped"`
 	Viewers int  `json:"viewers"`
+	// Running: nobody else is joined, but a turn or job runs; the agent
+	// finishes it and then ends (Stopped is false).
+	Running bool `json:"running,omitempty"`
 }
 
 // Serve serves one sharing client on in and out until it leaves, its hub

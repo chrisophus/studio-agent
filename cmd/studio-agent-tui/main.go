@@ -19,6 +19,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
 )
 
 // agentBinary finds studio-agent: the one beside this program, else on PATH.
@@ -69,6 +71,10 @@ type agentStderr struct {
 	buf     *tailBuf
 	done    chan struct{}
 	logPath string
+	// ownLog is the file the agent keeps its stderr in once it is kept (see
+	// acpserver.OnDetach), "" when not known. A failure after the start is
+	// written there, not here.
+	ownLog string
 }
 
 // tailBuf keeps the end of what is written to it, up to 8192 bytes.
@@ -129,6 +135,18 @@ func (a *agentStderr) detail(gone <-chan struct{}) string {
 	out := stderrTail(text, a.logPath, 8)
 	if dropped && out != "" && !strings.Contains(out, "(cut;") && a.logPath != "" {
 		out += "\n(cut; the whole of it is in " + a.logPath + ")"
+	}
+	select {
+	case <-gone:
+		// The agent's stderr moves to its own log early; what it wrote there
+		// is not in the text above.
+		if fi, err := os.Stat(a.ownLog); a.ownLog != "" && err == nil && fi.Size() > 0 {
+			if out != "" {
+				out += "\n"
+			}
+			out += "(the agent's own log: " + a.ownLog + ")"
+		}
+	default:
 	}
 	return out
 }
@@ -224,6 +242,10 @@ func run() error {
 	}
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	if !*list {
+		// The agent that is this child keeps its stderr in <home>/agents/<pid>.log.
+		agentErr.ownLog = filepath.Join(agent.Home(), "agents", fmt.Sprintf("%d.log", cmd.Process.Pid))
 	}
 	go func() {
 		_, _ = io.Copy(errSink, errPipe)
@@ -325,6 +347,8 @@ func run() error {
 	switch {
 	case m.sid != "" && m.kept != 0:
 		fmt.Fprintf(os.Stderr, "session: %s, still running (pid %d): -resume %s joins it, `studio-agent stop %s` ends it\n", m.sid, m.kept, m.sid, m.sid)
+	case m.sid != "" && still.pid != 0 && still.running:
+		fmt.Fprintf(os.Stderr, "session: %s, the agent (pid %d) finishes what still runs and then ends: -resume %s joins it until then, `studio-agent stop %s` ends it now\n", m.sid, still.pid, m.sid, m.sid)
 	case m.sid != "" && still.pid != 0:
 		fmt.Fprintf(os.Stderr, "session: %s, still running for %d other client(s) (pid %d), which keeps it: -resume %s joins it, `studio-agent stop %s` ends it\n", m.sid, still.viewers, still.pid, m.sid, m.sid)
 	case m.sid != "":
