@@ -21,7 +21,9 @@ type Confirm struct {
 	// "model_error".
 	By map[string]int `json:"by"`
 	// Answers counts them by answer: "allow_once", "allow_session", "reject",
-	// "asked" (the person's own message asked for it), "unattended",
+	// "not_asked" (the decision model judged from the conversation that the
+	// person need not be asked; "asked" in older sessions: their own message
+	// asked for it), "unattended",
 	// "no_prompt" (refused, no one to ask), "no_answer" (the client could not
 	// be asked) and "cancelled" (the prompt ended mid-question). An event without an answer counts
 	// as "none".
@@ -152,7 +154,7 @@ func (c *Confirm) merge(o *Confirm) {
 // maxRules is how many list rules the text report shows.
 const maxRules = 15
 
-var answerOrder = []string{"allow_once", "allow_session", "reject", "asked", "unattended", "no_prompt", "no_answer", "cancelled", "none"}
+var answerOrder = []string{"allow_once", "allow_session", "reject", "not_asked", "asked", "unattended", "no_prompt", "no_answer", "cancelled", "none"}
 
 // countsText prints m in the given key order, then any other keys sorted.
 func countsText(m map[string]int, order []string) string {

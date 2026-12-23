@@ -128,14 +128,22 @@ type Event struct {
 	// A confirm event's: Flagged says the command was put to the gate's
 	// answer (false: the decision model scored it below the limit, and there
 	// is no Answer); By is "list", "model" or "model_error"; Answer is
-	// "allow_once", "allow_session", "reject", "asked", "unattended" or "no_prompt" (refused, no one to ask); AskedP
-	// is the decision model's probability that the person asked for it. P,
+	// "allow_once", "allow_session", "reject", "not_asked", "unattended" or "no_prompt" (refused, no one to ask); "asked" and AskedP
+	// are older sessions': the person's own message asked for it. P,
 	// Threshold and Reason are shared with the tier event. Sessions from before
 	// these were written have some of them missing.
 	Flagged bool    `json:"flagged,omitempty"`
 	By      string  `json:"by,omitempty"`
 	Answer  string  `json:"answer,omitempty"`
 	AskedP  float64 `json:"asked_p,omitempty"`
+	// A confirm event's second stage: AskP is the decision model's probability
+	// that the person should be asked, AskThreshold the limit it was held to
+	// (so a missing AskP next to it is 0), and Facts what the program worked
+	// out about the command. Answer "not_asked" is a flagged command that ran
+	// because AskP was under the limit. P is the first stage's score.
+	AskP         float64  `json:"ask_p,omitempty"`
+	AskThreshold float64  `json:"ask_threshold,omitempty"`
+	Facts        []string `json:"facts,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }

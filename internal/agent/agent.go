@@ -249,6 +249,11 @@ type Session struct {
 	// ask is the person's latest message, for the gate to tell a command
 	// they asked for from one they did not (see noteAsk). Under confirmMu.
 	ask personAsk
+	// people are the person's messages before the latest, newest first, and
+	// gateMsgs the conversation as of the model's latest reply: the second
+	// stage of the gate reads both (see shouldAsk). Under confirmMu.
+	people   []string
+	gateMsgs []json.RawMessage
 	// confirmNoted is set once the user has been told what the gate relies on.
 	confirmNoted bool
 	// refuseUnasked makes a flagged command count as declined when the driver
@@ -1611,6 +1616,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		before := s.messages
 		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		s.noteConvo()
 		s.publishContext()
 
 		if len(reply.Calls) == 0 {

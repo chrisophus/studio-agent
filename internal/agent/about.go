@@ -118,7 +118,7 @@ func (s *Session) about() string {
 		}
 		fmt.Fprintf(&b, "- A command that looks destructive (judged by %s) is put to the person before it runs", how)
 		if model {
-			b.WriteString(", unless the decision model judges that their latest message asked for it")
+			b.WriteString(", unless the decision model judges, from the conversation, that they need not be asked")
 		}
 		b.WriteString(".\n")
 	}
