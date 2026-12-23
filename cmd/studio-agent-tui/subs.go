@@ -67,6 +67,21 @@ type sub struct {
 // after that.
 func (s *sub) over() bool { return s.state == "joined" || s.state == "ended" }
 
+// listLine is the sub-agent's line in the agents list. A fork between turns
+// is idle, waiting for a message or a /join, not done; and its turn count
+// would be its parent's as well, so it has none.
+func (s *sub) listLine() string {
+	if s.fork {
+		state := s.state
+		if state == "done" {
+			state = "idle, /join brings it back, /quit drops it"
+		}
+		return fmt.Sprintf("agent %d · %s · %s · %s", s.n, state, costText(s.cost), oneLine(s.task))
+	}
+	return fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
+		s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task))
+}
+
 // subState is the model's part that concerns sub-agents.
 type subState struct {
 	subsOn     bool
@@ -217,7 +232,10 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 			s.task = j.Task
 		}
 		// A fork made before this program started is known only from here.
-		s.fork = s.fork || j.Fork
+		// An agent older than the fork field names it by its task alone,
+		// and agents outlive the TUI that started them; a session that is not
+		// a fork is refused by the join itself.
+		s.fork = s.fork || j.Fork || strings.HasPrefix(j.Task, "fork: ")
 		if !s.announced {
 			s.announced = true
 			m.tr.add(entry{kind: kindNote, text: fmt.Sprintf("agent %d started: %s", s.n, oneLine(s.task))})
@@ -351,23 +369,47 @@ func (m *model) agentsListHeight() int {
 		return 0
 	}
 	if m.jobs != nil {
-		return len(m.subs) + 1 + len(m.jobs)
+		return len(m.listed()) + 1 + len(m.jobs)
 	}
-	return len(m.subs) + 1 + len(m.running)
+	return len(m.listed()) + 1 + len(m.running)
+}
+
+// listed is the sub-agents the agents list shows: a fork that /join or /quit
+// ended leaves it at once (main's transcript keeps the note, and -resume its
+// session). Each keeps its number, so agent 2 is still agent 2 when agent 1
+// leaves.
+func (m *model) listed() []*sub {
+	var out []*sub
+	for _, s := range m.subs {
+		if !s.over() {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// pickOf is the line of the agents list a sub-agent is on, main being 0; 0
+// for one not listed.
+func (m *model) pickOf(sb *sub) int {
+	for i, s := range m.listed() {
+		if s == sb {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // agentsPicks is how many lines of the list can be chosen: main, the
 // sub-agents and the jobs the agent described.
-func (m *model) agentsPicks() int { return 1 + len(m.subs) + len(m.jobs) }
+func (m *model) agentsPicks() int { return 1 + len(m.listed()) + len(m.jobs) }
 
 func (m *model) agentsListView() string {
 	if !m.agentsOpen {
 		return ""
 	}
 	lines := []string{"main"}
-	for _, s := range m.subs {
-		lines = append(lines, fmt.Sprintf("agent %d · %s · %d %s · %s · %s",
-			s.n, s.state, s.turns, plural(s.turns, "turn", "turns"), costText(s.cost), oneLine(s.task)))
+	for _, s := range m.listed() {
+		lines = append(lines, s.listLine())
 	}
 	for _, j := range m.jobs {
 		lines = append(lines, j.listLine())
@@ -402,20 +444,10 @@ func (m *model) switchTo(s *sub) {
 	m.vp.GotoBottom()
 }
 
-// pickOf is the place of a sub-agent in the list: main is 0.
-func (m *model) pickOf(s *sub) int {
-	for i, x := range m.subs {
-		if x == s {
-			return i + 1
-		}
-	}
-	return 0
-}
-
 // openAgents opens the list of agents and jobs, if there is anything but main
 // to show. It says whether it did.
 func (m *model) openAgents() bool {
-	if (!m.subsOn || len(m.subs) == 0) && len(m.running) == 0 && len(m.jobs) == 0 {
+	if (!m.subsOn || len(m.listed()) == 0) && len(m.running) == 0 && len(m.jobs) == 0 {
 		return false
 	}
 	m.agentsOpen, m.agentsPick = true, 0
@@ -428,7 +460,15 @@ func (m *model) openAgents() bool {
 
 // agentsCommand handles /agents, /agents <n>, /agents main and /main.
 func (m *model) agentsCommand(arg string, isMain bool) {
-	if !m.subsOn || len(m.subs) == 0 {
+	var n int
+	_, nerr := fmt.Sscanf(arg, "%d", &n)
+	for _, s := range m.subs {
+		if nerr == nil && s.n == n && s.over() {
+			m.note(fmt.Sprintf("agent %d has ended (-resume %s continues it)", s.n, s.id))
+			return
+		}
+	}
+	if !m.subsOn || len(m.listed()) == 0 {
 		m.note("no sub-agents in this session")
 		return
 	}
@@ -442,18 +482,13 @@ func (m *model) agentsCommand(arg string, isMain bool) {
 		}
 		m.layout()
 	default:
-		var n int
-		var sb *sub
-		if _, err := fmt.Sscanf(arg, "%d", &n); err != nil || n < 1 {
-			sb = nil
-		} else {
-			sb = m.subByNumber(n)
+		for _, s := range m.listed() {
+			if nerr == nil && s.n == n {
+				m.switchTo(s)
+				return
+			}
 		}
-		if sb == nil {
-			m.note("no agent " + arg + " (/agents lists them)")
-			return
-		}
-		m.switchTo(sb)
+		m.note("no agent " + arg + " (/agents lists them)")
 	}
 }
 
@@ -470,13 +505,14 @@ func (m *model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down":
 		m.agentsPick = min(m.agentsPick+1, m.agentsPicks()-1)
 	case "enter", "right":
+		listed := m.listed()
 		switch p := m.agentsPick; {
 		case p == 0:
 			m.switchTo(nil)
-		case p <= len(m.subs):
-			m.switchTo(m.subs[p-1])
-		case p-1-len(m.subs) < len(m.jobs):
-			return m, m.openJob(m.jobs[p-1-len(m.subs)].ID)
+		case p <= len(listed):
+			m.switchTo(listed[p-1])
+		case p-1-len(listed) < len(m.jobs):
+			return m, m.openJob(m.jobs[p-1-len(listed)].ID)
 		}
 		return m, nil
 	case "esc":

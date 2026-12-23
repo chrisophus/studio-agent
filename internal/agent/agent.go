@@ -51,6 +51,12 @@ type Events struct {
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
+	// Status is called when the agent does something between model calls
+	// that the person would otherwise see as a stall: "checking context"
+	// while the decision model is asked whether to compact at the start of a
+	// prompt, "compacting context" while a summary is written, and "" when
+	// that ends.
+	Status func(status string)
 	// Tier is called when a session started with tier "auto" picks its tier,
 	// and when it moves to the strong tier.
 	Tier func(choice TierChoice)
@@ -173,6 +179,11 @@ type Session struct {
 	// its own.
 	savedMu sync.Mutex
 	saved   savedState
+	// unsaved is the prompt of the turn at work until the turn adds it to the
+	// conversation and saves it: a client loading the session meanwhile
+	// (while MCP servers start or the conversation is compacted) is shown it
+	// after what was saved (SavedHistory). Held by savedMu.
+	unsaved *llm.Part
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
 	// EndsWithTurn says the driver ends this process, and so its background
@@ -240,12 +251,9 @@ type Session struct {
 	// status line carries.
 	warned  bool
 	warning string
-	// trimAsked is the turn of the last trim question; trimNoted is whether a
-	// trim note was sent and not answered by an edit, trimNotedAt the lowest
-	// context since then (see trimNote).
-	trimAsked   int
-	trimNoted   bool
-	trimNotedAt int64
+	// trimPending is the trim note waiting for the next tool results (see
+	// checkTrim).
+	trimPending string
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
 	// lastPromptOK is whether the last prompt ended with the model's reply,
@@ -1235,6 +1243,13 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.promptMu.Lock()
 	s.promptEv = &ev
 	s.promptMu.Unlock()
+	unsaved := llm.Part{Kind: llm.PartUser, Text: text, Images: images}
+	if strings.HasPrefix(text, "[harness]") && len(images) == 0 {
+		// Shown as the framework's note, as History shows it once saved.
+		unsaved.Kind = llm.PartNote
+	}
+	s.setUnsaved(&unsaved)
+	defer s.setUnsaved(nil)
 	defer func() {
 		s.promptMu.Lock()
 		s.promptEv = nil
@@ -1320,10 +1335,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 	}
 	s.compactIdle(ctx, request, ev)
+	s.checkTrim(ctx)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
 	}
+	s.setUnsaved(nil)
 	// cmds feeds the finish checks, which run at most once per prompt so
 	// that a second finish always ends it.
 	var cmds []Ran
@@ -1547,7 +1564,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.editEvent("unusable", stat, nil)
 		}
 		if edited != nil {
-			s.trimNoted = false
+			s.trimPending = ""
 			edit = stat
 			edit.contextBefore = s.Meta.Context
 			editCommands = editCommands[:0:0]
@@ -1574,7 +1591,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		note += s.takeWarning()
 		if edited == nil {
 			// After an edit the context figure is stale until the next call.
-			note += s.trimNote(ctx)
+			note += s.takeTrimNote()
 		}
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""

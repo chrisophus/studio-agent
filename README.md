@@ -294,20 +294,28 @@ is recorded in `ledger.jsonl` and the prompt ends.
 A check without a threshold uses 0.7.
 
 **Trim check.** The model may edit `transcript.json` to trim its context, but
-nothing else tells it when. With a `decision` block, once the context is past
-30k tokens and every 4 model calls, if tool results older than the last 4 turns
-hold at least 5k tokens (an estimate), the decision model reads the
-conversation (each command result cut to 500 bytes, the whole text to its last
-100 KB) and is asked whether a
-large part of it is command output or exploration whose result is already
-recorded later (a commit, the plan file, a PR, a reply) and no longer needed.
-At 0.7 or more the next tool results carry a `[harness]` note with about how
-many tokens could go and that `$STUDIO_AGENT_SESSION/out` keeps every command's
-full output. After a note it is not asked again until the context has grown by
-15k tokens from the lowest it has been since the note (a compaction resets
-the mark) or the model has edited the transcript. It is asked between tool
-calls only, not as a prompt ends. Errors are ledgered (`trim`) and ignored; it
-is not affected by `checks`.
+nothing else tells it when. With a `decision` block, at most once per prompt,
+before its first model call and only when the prompt cache has gone cold
+(trimming mid-turn breaks a warm cache and takes many calls to pay back): if
+the context is past 30k tokens and tool results older than the last 4 turns
+hold at least 5k tokens (an estimate), the decision model reads the old part
+and is asked whether a large part of it is command output or exploration
+whose result is already recorded later (a commit, the plan file, a PR, a
+reply) and no longer needed. The old part is split into windows of about 24k
+tokens (each command result cut to 500 bytes), each sent with the latest turns
+and asked in parallel; at most the 8 newest windows are asked. At 0.7 or more
+in any window the first tool results carry a `[harness]` note with how many
+tokens, and what share of the context, are old command results, and that
+`$STUDIO_AGENT_SESSION/out` keeps every command's full output. Every check is
+logged as a `trim_check` event, a failed one with its error; errors are also
+ledgered (`trim`) and ignored. It is not affected by `checks`.
+
+**Decision input size.** The decision endpoint refuses more than 32,768 input
+tokens a request, questions included. Inputs are sized to about 90% of that
+at 3 bytes per token (`decide.Fit`, `decide.InputBytes`), and `decide.Ask`
+cuts the middle out of any text still over it. The topic question sees the new
+request and the recent conversation (user prompts, agent replies, commands
+with results cut to 300 bytes), the newest 24k tokens' worth.
 
 ```json
 "decision": {"url": "...", "model": "decision-3.0", "per_m": 0.10,
@@ -580,8 +588,12 @@ and sub-agents started outside a session are unchanged.
   starts a new turn in it, streamed to the driver. The parent is not told and
   does not get the reply; the turn's cost is charged to the parent's ledger as
   `sub`.
-- **Confirm gate.** A sub-agent still treats a flagged command as declined, in
-  its first turn and in continued ones.
+- **Confirm gate.** A sub-agent's first turn (and a fork's turns run by the
+  agent itself) cannot ask anyone, so a flagged command is not run and the
+  model is told that this session cannot ask the user, not that the user
+  declined. A turn a person prompts on the fork or sub-agent (`session/prompt`, not one a finished job woke)
+  puts a flagged command to the client with `session/request_permission` under
+  that session's id, as the main session does.
 
 ### Sending to forks and sub-agents
 
@@ -887,6 +899,15 @@ summary as what to keep, the compact event has `reason` `topic` or `idle`,
 and the conversation is saved first like any compaction. Set
 `"no_idle_compact": true` to turn it off.
 
+**Saying what it does between model calls.** Neither the decision model's
+question nor the summary streams anything, so a prompt that starts with an
+idle compaction, or a turn that compacts near the limit, could look stalled
+for tens of seconds. The agent sends the client `_studio-agent/status`
+(`{"sessionId", "status"}`, a notification): `checking context` while the
+question is asked, `compacting context` while a summary is written, and `""`
+when that ends. The terminal client shows it in place of `Working…` and
+`working`.
+
 `compact_warn` must be above 0 and below `compact_at`, which is at most 1.
 Each warning and compaction is an event in the event log (below), and the cost
 of the summary is in the ledger like any helper's.
@@ -911,7 +932,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
-| `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `flagged` (a note was sent) |
+| `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `windows`, `window_p`, `windows_skipped`, `input_bytes`, `input_tokens`, `flagged` (a note was sent), `error`/`errors` (when a question failed; `p` is the highest answer that came) |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session` or `reject`), for `model` `p` and `threshold`, and for `model_error` `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
@@ -1092,7 +1113,8 @@ session mid-turn replays the conversation as last saved, then sends a
 `tool_call` for each command of the turn still running, with its output so
 far, so that their later updates have a call to apply to. The running turn is
 reported as a woken one (`_studio-agent/woken_turn` with `running: true`,
-then `false` at its end), and a prompt steers it. `session/list` marks a
+then `false` at its end), and a prompt steers it. The TUI shows such a turn
+as working, and what is typed meanwhile as queued steers. `session/list` marks a
 held session with `_meta.agent: {"pid": n}`. Another agent refuses to load a
 session that a live one holds, and names the `attach` command.
 
@@ -1470,9 +1492,10 @@ rejects it (or press the option's number).
 | `/effort [value]` | the same for the `effort` option |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
+| (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
 | `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
-| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>`, the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it is listed as `joined` and takes no more messages) and returns to main. `/join` while the fork works waits for its turn to end (`up` takes it back; esc stopping the fork puts it back in the input instead of running it). `/quit` in a fork ends the fork without a note and returns to main (in another sub-agent it only says `/main` goes back); `/quit` in main quits |
+| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>` (between turns `idle, /join brings it back, /quit drops it`, with no turn count, since its turns would include its parent's), the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it leaves the agents list at once, keeping the other agents' numbers, and `/agents <n>` then only says it has ended and how to `-resume` it) and returns to main. `/join` while the fork works waits for its turn to end (`up` takes it back; esc stopping the fork puts it back in the input instead of running it). `/quit` in a fork ends the fork without a note, takes it off the list the same way and returns to main (in another sub-agent it only says `/main` goes back); `/quit` in main quits |
 | `/join [what to bring]` | only in a side thread made with `/fork` (or in a session with one open fork among its agents), when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread's session then ends (`session/close`); its files stay on disk, so `-resume <id>` continues it. Anywhere else `/join` says there is no fork to join; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
 
 The status line shows the model (without `claude-`) and the effort (not when

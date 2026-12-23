@@ -28,6 +28,7 @@ type parked struct {
 	sid                                      acp.SessionId
 	tr                                       transcript
 	busy, cancelling, unprompted, turnFailed bool
+	wokenBusy                                bool
 	busySince                                time.Time
 	streamed                                 int
 	subs                                     subState
@@ -137,14 +138,14 @@ func (m *model) forkDone(msg forkMsg) tea.Cmd {
 	if msg.asSub {
 		return m.forkAsSub(msg)
 	}
-	p := &parked{sid: m.sid, tr: m.tr, busy: m.busy, cancelling: m.cancelling, unprompted: m.unprompted, turnFailed: m.turnFailed,
+	p := &parked{sid: m.sid, tr: m.tr, busy: m.busy, cancelling: m.cancelling, unprompted: m.unprompted, turnFailed: m.turnFailed, wokenBusy: m.wokenBusy,
 		busySince: m.busySince, streamed: m.streamed, subs: m.subState, running: m.running, sess: m.sess}
 	m.parents = append(m.parents, p)
 	m.sid = msg.sid
 	// The side thread shows the conversation it starts with.
 	m.tr = transcript{entries: slices.Clone(p.tr.entries), usage: p.tr.usage}
 	m.tr.settle()
-	m.busy, m.cancelling, m.unprompted, m.turnFailed = false, false, false, false
+	m.busy, m.cancelling, m.unprompted, m.turnFailed, m.wokenBusy = false, false, false, false, false
 	m.lastDone = time.Time{}
 	m.dropSuggestion(false)
 	m.subState = subState{subsOn: p.subs.subsOn}
@@ -235,7 +236,7 @@ func (m *model) joinDone(msg joinMsg) tea.Cmd {
 	p := m.parents[len(m.parents)-1]
 	m.parents = m.parents[:len(m.parents)-1]
 	m.sid, m.tr = p.sid, p.tr
-	m.busy, m.cancelling, m.unprompted, m.turnFailed = p.busy, p.cancelling, p.unprompted, p.turnFailed
+	m.busy, m.cancelling, m.unprompted, m.turnFailed, m.wokenBusy = p.busy, p.cancelling, p.unprompted, p.turnFailed, p.wokenBusy
 	m.dropSuggestion(false)
 	m.busySince, m.streamed = p.busySince, p.streamed
 	m.subState, m.running, m.sess = p.subs, p.running, p.sess

@@ -101,7 +101,7 @@ func TestForkWhileTheOriginalWorks(t *testing.T) {
 }
 
 // /join while the fork works waits for its turn to end, here typed in main;
-// the joined fork has ended and takes no more messages.
+// the joined fork has ended and is gone from the agents list.
 func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
 	r := newRig(t,
 		fakellm.Step{Text: "first answer"},
@@ -124,10 +124,8 @@ func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
 	}
 	r.waitFor("agent 1 joined; it has ended")
 	r.waitFor("NOTE: what the fork did")
-	r.type_("/agents 1\r")
-	r.waitFor("joined")
-	r.type_("more please\r")
-	r.waitFor("agent 1 has ended")
+	r.type_("/agents 1\r") // a joined fork leaves the list and cannot be opened
+	r.waitFor("agent 1 has ended (-resume")
 	if n := r.llm.Requests(); n != 4 {
 		t.Errorf("%d requests: a joined fork took a message", n)
 	}
@@ -455,5 +453,85 @@ func TestAgentNumbersComeFromTheAgentAndStayTaken(t *testing.T) {
 	m2.applySubs([]subJSON{{SessionId: "c", Task: "x", State: "running"}})
 	if got := m2.subs[2].n; got != 8 {
 		t.Errorf("unnumbered agent is %d, want 8", got)
+	}
+}
+
+// An agent older than the subs list's fork field (it outlives the TUI that
+// started it) names a fork only by its task: the fork can still be joined,
+// and the list shows it idle, without its parent's turns.
+func TestJoinAForkFromAnOlderAgentsList(t *testing.T) {
+	m, f := forkModel(t)
+	m.subsOn = true
+	m.applySubs([]subJSON{{SessionId: "fork1", Task: "fork: look elsewhere", State: "done", Turns: 1214}})
+	s := m.subByID("fork1")
+	if s == nil || !s.fork {
+		t.Fatalf("not a fork: %+v", s)
+	}
+	m.agentsOpen = true
+	if v := m.agentsListView(); !strings.Contains(v, "agent 1 · idle, /join brings it back, /quit drops it") || strings.Contains(v, "1214") {
+		t.Errorf("list: %s", v)
+	}
+	m.switchTo(s)
+	cmd := typeLine(m, "/join")
+	if cmd == nil {
+		t.Fatalf("/join sent nothing:\n%s", text(m, m.cur()))
+	}
+	cmd()
+	if len(f.calls) == 0 || f.calls[len(f.calls)-1] != joinMethod {
+		t.Errorf("calls %v:\n%s", f.calls, text(m, m.cur()))
+	}
+}
+
+// TestQuitAForkFromAnOlderAgentsList: /quit in a fork rebuilt from an
+// older agent's list (no fork field) ends it, as in a fork made here,
+// instead of saying /quit belongs to main.
+func TestQuitAForkFromAnOlderAgentsList(t *testing.T) {
+	m, _ := forkModel(t)
+	m.subsOn = true
+	m.applySubs([]subJSON{{SessionId: "fork1", Task: "fork: look elsewhere", State: "done", Turns: 1214}})
+	s := m.subByID("fork1")
+	m.switchTo(s)
+	cmd := typeLine(m, "/quit")
+	if cmd == nil {
+		t.Fatalf("/quit sent nothing:\n%s", text(m, m.cur()))
+	}
+	if _, ok := cmd().(forkEndedMsg); !ok || s.state != "ended" || m.viewing != nil {
+		t.Errorf("state %q, viewing %v:\n%s", s.state, m.viewing, text(m, m.cur()))
+	}
+}
+
+// TestAJoinedForkLeavesTheList: a fork ended by /join (or /quit) is gone
+// from the agents list at once; the others keep their numbers and lines.
+func TestAJoinedForkLeavesTheList(t *testing.T) {
+	m, _ := forkModel(t)
+	m.subsOn = true
+	m.applySubs([]subJSON{
+		{SessionId: "fork1", Task: "fork: look elsewhere", State: "done"},
+		{SessionId: "fork2", Task: "fork: and there", State: "done"},
+	})
+	m.joinDone(joinMsg{fork: "fork1"})
+	if s := m.subByID("fork1"); s == nil || s.state != "joined" {
+		t.Fatalf("fork1: %+v", s)
+	}
+	m.agentsOpen = true
+	v := m.agentsListView()
+	if strings.Contains(v, "agent 1") || !strings.Contains(v, "agent 2 · idle") {
+		t.Errorf("list: %s", v)
+	}
+	if h := m.agentsListHeight(); h != 2 {
+		t.Errorf("height %d, want main and agent 2", h)
+	}
+	m.agentsPick = 1
+	m.agentsKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.viewing == nil || m.viewing.id != "fork2" {
+		t.Errorf("enter on the second line opened %+v", m.viewing)
+	}
+	m.agentsCommand("1", false)
+	if m.viewing.id != "fork2" || !strings.Contains(text(m, m.cur()), "agent 1 has ended (-resume fork1") {
+		t.Errorf("/agents 1 on a joined fork:\n%s", text(m, m.cur()))
+	}
+	m.agentsCommand("2", false)
+	if m.viewing.id != "fork2" {
+		t.Errorf("/agents 2 opened %+v", m.viewing)
 	}
 }
