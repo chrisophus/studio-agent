@@ -41,6 +41,8 @@ type server struct {
 	// shared is the socket clients that share the agent connect on, open
 	// with listener; hmu makes one hub at a time (share.go).
 	shared net.Listener
+	// sharedPath is where shared was opened.
+	sharedPath string
 	// sharedInfo is the sharing socket's file, to tell it from a later one at the same path.
 	sharedInfo os.FileInfo
 	hmu        sync.Mutex

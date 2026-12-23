@@ -75,8 +75,7 @@ func (s *server) listenShared() error {
 		return err
 	}
 	s.cmu.Lock()
-	s.shared = ln
-	s.sharedInfo = info
+	s.shared, s.sharedPath, s.sharedInfo = ln, path, info
 	s.cmu.Unlock()
 	go func() {
 		for {
@@ -98,14 +97,14 @@ func (s *server) listenShared() error {
 
 func (s *server) unlistenShared() {
 	s.cmu.Lock()
-	ln, info := s.shared, s.sharedInfo
+	ln, path, info := s.shared, s.sharedPath, s.sharedInfo
 	s.cmu.Unlock()
 	if ln != nil {
 		// Another agent in this process (a test's) may have replaced the
 		// socket at the same path; it is not ours to remove then. Compare
 		// before closing: while our listener is open our inode cannot be
 		// freed and reused by that agent's socket, so the match is exact.
-		path := agent.SharedSocket(os.Getpid())
+		// The path it was opened at, not what the home folder is now.
 		now, err := os.Stat(path)
 		ours := err == nil && info != nil && os.SameFile(info, now)
 		_ = ln.Close()
@@ -174,5 +173,8 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 
 // serveShared serves one sharing client until it leaves or its hub ends.
 func (s *server) serveShared(in io.Reader, out io.Writer) {
-	share.Serve(s.ctx, in, out, agent.SharedSocket(os.Getpid()), s.joinHub)
+	s.cmu.Lock()
+	path := s.sharedPath
+	s.cmu.Unlock()
+	share.Serve(s.ctx, in, out, path, s.joinHub)
 }

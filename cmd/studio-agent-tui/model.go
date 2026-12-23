@@ -957,9 +957,8 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	m.pick = -1
-	if m.input.Value() != "" {
-		m.dropSuggestion(true)
-	}
+	// A suggestion stays while something is typed over it (the placeholder is
+	// not shown then) and is back when the input is emptied again.
 	m.layout()
 	return m, cmd
 }
@@ -1356,7 +1355,7 @@ func (m *model) send(text string) tea.Cmd {
 		tick = m.startWork()
 	}
 	m.busy = true
-	m.dropSuggestion(false)
+	m.dropSuggestion(true) // sent something else: the suggestion went unused
 	m.vp.GotoBottom()
 	m.refresh()
 	m.layout()

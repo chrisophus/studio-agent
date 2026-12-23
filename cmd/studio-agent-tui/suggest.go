@@ -18,7 +18,7 @@ const suggestMethod = "_studio-agent/suggest"
 const suggestBackoff = 5
 
 // suggestState is the suggestion shown in the empty input, as in Claude Code:
-// tab or → takes it, typing drops it.
+// tab or → takes it, typing hides it until the input is empty again.
 type suggestState struct {
 	ok      bool // the agent offers suggestions
 	text    string
@@ -75,7 +75,7 @@ func (m *model) showSuggestion(msg suggestMsg) {
 
 // acceptSuggestion fills the empty input with the suggestion on tab or →.
 func (m *model) acceptSuggestion(key string) bool {
-	if m.sugg.text == "" || m.input.Value() != "" || m.viewing != nil || (key != "tab" && key != "right") {
+	if m.sugg.text == "" || m.sugg.sid != m.sid || m.input.Value() != "" || m.viewing != nil || (key != "tab" && key != "right") {
 		return false
 	}
 	m.input.SetValue(m.sugg.text)
