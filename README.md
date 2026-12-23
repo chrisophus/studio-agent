@@ -1111,7 +1111,8 @@ on without it: `_studio-agent/detach` (params `{}`) answers
 sub-agents, forks and background jobs go on. The agent's log goes to
 `<home>/agents/<pid>.log`. A permission question that comes while no client is
 attached is refused, and the model is told no one was there to ask. The agent
-exits once nothing has run for 10 minutes, or 24 hours after its client left.
+exits once nothing has run for 10 minutes (one minute if it holds no
+session), or 24 hours after its client left.
 
 The agent listens on that Unix socket (`<home>/agents/<pid>.sock`, for the
 user alone) from its first session on, kept or not. It writes `agent.json`
@@ -1695,11 +1696,10 @@ program, against the scripted model.
 
 `studio-agent-web` is a browser client for people, built for a phone screen. It
 is a separate program (`cmd/studio-agent-web`): a small HTTP server that serves
-one page and passes ACP messages between that page and a `studio-agent` it
-starts for it. The page is the ACP client; the server keeps the messages and
-reads them only to know when a turn ends or a question waits, and the agent
-knows nothing of either. It finds `studio-agent` beside
-itself, else on `PATH` (`-agent` names one).
+one page and passes ACP messages between that page and a `studio-agent share`
+(see "Sharing one agent"). The page is the ACP client; the server keeps
+nothing of the conversation. It finds `studio-agent` beside itself, else on
+`PATH` (`-agent` names one).
 
 ```sh
 go build -o bin/studio-agent-web ./cmd/studio-agent-web
@@ -1757,22 +1757,24 @@ and fork (a tap shows its conversation, and a message typed there goes to
 it), and one for each running job (a tap shows its state, its output so far
 and a Stop button). A sub-agent that starts or ends is noted in main.
 
-**The server keeps the agent, and the conversation, while you are away.** For
-each session it holds one agent (`studio-agent attach <session>`, asked to
-keep running, see "Keeping the agent running") and a log of every message to
+**The agent, and the conversation, are kept while you are away.** Each
+session's agent is one that is shared (`studio-agent share <session>`, see
+"Sharing one agent"): it keeps running, and keeps a log of every message to
 and from it. A page is drawn from that log, so a reload, a phone that wakes,
 or a second device on the same session shows the same thing, steers and
 answered questions included, and reads on from where it stopped instead of
 loading the session again. Several pages can show one session at once. A
 permission question that comes while no page is open waits for one. The
 session's id is in the address (`#<id>`), so a bookmark returns to it. The
-agent still has one client: the TUI with `-resume` on the same session takes
-it over, and the page says so and offers to take it back. The server lets an
-agent go when no page has shown it for 10 minutes and no turn is running
-(24 hours at most); the agent then stays up by its own rule, and the next
-page attaches to it and loads the session. The log is kept in memory, up to
-32 MB a session; past that its start is dropped and the next page loads the
-session from the agent instead.
+TUI with `-resume` on the same session takes the agent over, and the page
+says so and offers to take it back. The agent exits when no page has shown
+it for 10 minutes and no turn is running (24 hours at most; a minute for one
+with no session); the next page starts one and loads the session. The log
+is the agent's, a file that goes with the agent: a restart of this
+server loses nothing, and the pages read on when it is back. That needs the
+agents to survive the server: each runs in a session of its own, so an
+interrupt typed at the server does not reach them, but a systemd unit kills
+its whole control group by default. Give the unit `KillMode=process`.
 
 **Notifications.** While no page is open on a session, the server sends a
 push notice when its turn ends or fails, or a command waits for your answer;
@@ -1797,24 +1799,25 @@ or `https:` URL; the default is a placeholder that names no one).
 
 The wire: `GET /api/info` gives `{"cwd", "token", "pushKey"}`. `GET
 /api/stream?token=<t>` with `session=<id>` (or neither, for a new session) is
-a server-sent event stream: first `hello` (`{"conn", "fresh", "upto"}`:
-`fresh` says the agent was started for this page, so the page must
-`initialize` it; otherwise the log up to `upto` follows), then the log, each
+a server-sent event stream: first `hello` (`{"conn", "upto"}`: the id of
+the agent's hub, and the last entry its log holds now), then the log, each
 entry with its number as the event id: an unnamed event for a message the
 agent wrote, `sent` for one a page sent. `closed` (`{"error": <the end of its
 stderr>}`) says the agent ended, `ping` that the stream is alive.
-`conn=<id>&after=<n>` reads on from entry n; 410 means that agent or that
-part of the log is gone and the page should open the session again. `POST
+`conn=<id>&after=<n>[&session=<id>]` reads on from entry n (the session lets
+a restarted server find the agent); 410 means that hub or that part of its
+log is gone and the page should open the session again. `POST
 /api/send?token=<t>&conn=<id>[&key=<k>]` takes one JSON-RPC message for the
-agent and logs it; a message whose key the hub has seen is not sent again, so
-the page keeps what it could not deliver and posts it again when the
-connection is back. `POST /api/call?...` takes `{"method", "params"}`, makes the request
+agent's hub, which logs it; a message whose key the hub has seen is not sent
+again, so the page keeps what it could not deliver and posts it again when
+the connection is back (410 here means this server has not reached that hub
+since it started: a stream does that). `POST /api/call?...` takes `{"method", "params"}`, makes the request
 itself and gives the answer, outside the log (the lists the page polls).
 `POST /api/push/subscribe`, `unsubscribe` and `test` take a browser's push
 subscription. Everything under `/api/` but `/api/info` answers 403 without
 the token; the page reads `/api/info` at every connection, so a restarted
-server's new token is picked up. A restart loses the logs and the held
-questions, not the sessions.
+server's new token is picked up. A restart loses nothing: the logs and the
+held questions are the agents'.
 
 Not tested: anything on an iPhone, and a notice through a real push service.
 The page was tested in Chromium with an iPhone's screen size and touch
@@ -1826,8 +1829,8 @@ address is not known: if "Send a test" reports a refusal, give
 release has it in its own archive,
 `studio-agent-web_<version>_<os>_<arch>.tar.gz`, or build it from a clone, or
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-web@latest`.
-Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent,
-and the page's outbox under `node` when there is one.
+Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent
+behind a real hub, and the page's outbox under `node` when there is one.
 
 ## Building
 
