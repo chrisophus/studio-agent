@@ -22,7 +22,8 @@ type Confirm struct {
 	By map[string]int `json:"by"`
 	// Answers counts them by answer: "allow_once", "allow_session", "reject",
 	// "asked" (the person's own message asked for it), "unattended",
-	// "no_prompt" (refused, no one to ask). An event without an answer counts
+	// "no_prompt" (refused, no one to ask), "no_answer" (the client could not
+	// be asked) and "cancelled" (the prompt ended mid-question). An event without an answer counts
 	// as "none".
 	Answers map[string]int `json:"answers"`
 	// RejectRate is the share of rejects among the commands a person
@@ -150,7 +151,7 @@ func (c *Confirm) merge(o *Confirm) {
 // maxReasons is how many list reasons the text report shows.
 const maxReasons = 15
 
-var answerOrder = []string{"allow_once", "allow_session", "reject", "asked", "unattended", "no_prompt", "none"}
+var answerOrder = []string{"allow_once", "allow_session", "reject", "asked", "unattended", "no_prompt", "no_answer", "cancelled", "none"}
 
 // countsText prints m in the given key order, then any other keys sorted.
 func countsText(m map[string]int, order []string) string {

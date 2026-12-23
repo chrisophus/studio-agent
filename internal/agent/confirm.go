@@ -33,6 +33,10 @@ const (
 	// ConfirmUnattended is a refusal because no one was there to ask: the
 	// agent was kept running after its client left.
 	ConfirmUnattended ConfirmAnswer = "unattended"
+	// ConfirmNoAnswer is a refusal because the question failed (the client
+	// could not be asked): no person chose it, so stats leaves it out of the
+	// reject rate. It is treated as a refusal.
+	ConfirmNoAnswer ConfirmAnswer = "no_answer"
 )
 
 // ConfirmRequest is a flagged command put to the driver.
@@ -256,10 +260,15 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if ev.Confirm != nil {
 		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: cwd, Reason: reason})
 	}
-	if ctx.Err() != nil {
+	cancelledMid := ctx.Err() != nil
+	if cancelledMid {
 		answer = ConfirmReject
 	}
 	logged := string(answer)
+	if cancelledMid {
+		// The prompt was cancelled while the question was open: no one chose.
+		logged = "cancelled"
+	}
 	if ev.Confirm == nil {
 		// No one was asked: stats must not count this as the person's refusal.
 		logged = "no_prompt"

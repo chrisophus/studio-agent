@@ -1005,8 +1005,9 @@ session and on the totals; it reads the first 200 bytes of each logged
 command. When any session has `confirm` events, a "Confirm
 gate" section follows (JSON: `confirm` on each session and on the totals): the
 flagged commands by `by` and by answer, the reject rate (over the commands a
-person answered at a prompt; `asked`, `unattended` and `no_prompt` are not
-counted), the built-in
+person answered at a prompt; `asked`, `unattended`, `no_prompt`, `no_answer`
+(the client could not be asked) and `cancelled` (the prompt ended mid-question)
+are not counted), the built-in
 list's flags by reason (the noisiest rules first), and a histogram of the
 decision model's scores in bands of `p` minus the limit, with how many passed
 and how the flagged ones were answered. Use it to judge the limit and the list.

@@ -1623,7 +1623,11 @@ func (s *server) askPermission(ctx context.Context, id acp.SessionId, r agent.Co
 		}
 		return agent.ConfirmUnattended
 	}
-	if err != nil || resp.Outcome.Selected == nil {
+	if err != nil {
+		// The client could not be asked (it may not support the request).
+		return agent.ConfirmNoAnswer
+	}
+	if resp.Outcome.Selected == nil {
 		return agent.ConfirmReject
 	}
 	switch resp.Outcome.Selected.OptionId {
