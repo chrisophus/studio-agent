@@ -91,7 +91,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("studio-agent was not found: %w (install it, or name it with -agent)", err)
 	}
-	addr, err := listenAddr(*listen, net.InterfaceAddrs)
+	addr, err := listenAddr(*listen, systemIfaces)
 	if err != nil {
 		return err
 	}
@@ -157,10 +157,45 @@ func agentBinary(flagged string) (string, error) {
 // tailnet is the range Tailscale gives its machines' IPv4 addresses from.
 var tailnet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
+// iface is a network interface with its addresses.
+type iface struct {
+	name  string
+	addrs []net.Addr
+}
+
+// systemIfaces lists this machine's interfaces.
+func systemIfaces() ([]iface, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var out []iface
+	for _, i := range ifs {
+		as, err := i.Addrs()
+		if err != nil {
+			continue
+		}
+		out = append(out, iface{i.Name, as})
+	}
+	return out, nil
+}
+
+// tailscaleName says whether an interface is named as Tailscale's are:
+// tailscale0 on Linux, utunN on macOS, or ts-prefixed.
+func tailscaleName(name string) bool {
+	for _, p := range []string{"tailscale", "utun", "ts"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // listenAddr is the address to serve on. A host of "tailscale" stands for
-// this machine's Tailscale address: the first of its interfaces' addresses in
-// 100.64.0.0/10.
-func listenAddr(flagged string, addrs func() ([]net.Addr, error)) (string, error) {
+// this machine's Tailscale address: the first address in 100.64.0.0/10 of an
+// interface named like Tailscale's. That range is also handed out by some ISPs,
+// mobile links and other VPNs, so an address on any other interface is not taken.
+func listenAddr(flagged string, ifaces func() ([]iface, error)) (string, error) {
 	host, port, err := net.SplitHostPort(flagged)
 	if err != nil {
 		return "", fmt.Errorf("-listen %q: %w", flagged, err)
@@ -168,16 +203,28 @@ func listenAddr(flagged string, addrs func() ([]net.Addr, error)) (string, error
 	if host != "tailscale" {
 		return flagged, nil
 	}
-	as, err := addrs()
+	is, err := ifaces()
 	if err != nil {
 		return "", err
 	}
-	for _, a := range as {
-		if n, ok := a.(*net.IPNet); ok && tailnet.Contains(n.IP) {
-			return net.JoinHostPort(n.IP.String(), port), nil
+	var others []string
+	for _, i := range is {
+		for _, a := range i.addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok || !tailnet.Contains(n.IP) {
+				continue
+			}
+			if tailscaleName(i.name) {
+				return net.JoinHostPort(n.IP.String(), port), nil
+			}
+			others = append(others, i.name+" ("+n.IP.String()+")")
 		}
 	}
-	return "", errors.New("-listen tailscale: this machine has no Tailscale address (none of its interfaces has one in 100.64.0.0/10); is Tailscale up?")
+	msg := "-listen tailscale: no Tailscale interface has an address in 100.64.0.0/10; is Tailscale up?"
+	if len(others) > 0 {
+		msg += " Interfaces with an address in that range that are not Tailscale's by name: " + strings.Join(others, ", ")
+	}
+	return "", errors.New(msg + ". `-listen <address>:<port>` names one by hand.")
 }
 
 // startAgent runs `studio-agent attach <session>` (the agent kept running for
@@ -268,6 +315,12 @@ func (s *server) guard(next http.Handler) http.Handler {
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			// Opening the stream starts an agent: it must show it comes from
+			// this page (a browser without Fetch Metadata names its Origin).
+			if r.URL.Path == "/api/stream" && r.Header.Get("Sec-Fetch-Site") != "same-origin" && r.Header.Get("Origin") == "" {
+				http.Error(w, "the stream is opened from the page only", http.StatusForbidden)
+				return
+			}
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 				http.Error(w, "cross-site requests are refused", http.StatusForbidden)
 				return

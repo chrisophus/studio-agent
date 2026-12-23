@@ -1599,8 +1599,11 @@ studio-agent-web -listen tailscale:8377 -C ~/src/myrepo   # then open http://<ma
 ```
 
 `-listen` is `127.0.0.1:8377` by default. `tailscale:<port>` serves on this
-machine's Tailscale address (the first address of its interfaces in
-100.64.0.0/10), so only machines on the tailnet reach it; `tailscale serve
+machine's Tailscale address (the first address in 100.64.0.0/10 of an
+interface named `tailscale*`, `utun*` or `ts*`; that range is also given out
+by some ISPs, mobile links and other VPNs, so an address on any other
+interface is not taken, and the error names those interfaces and says that
+`-listen <address>:<port>` names one by hand), so only machines on the tailnet reach it; `tailscale serve
 8377` in front of the default address does the same with HTTPS and a
 `*.ts.net` name. `-C` is the directory the new-session form starts with.
 Flags after `--` go to `studio-agent acp`.
@@ -1609,7 +1612,10 @@ Flags after `--` go to `studio-agent acp`.
 so serve it only where the network is the gate (loopback, a tailnet whose ACLs
 you trust), and never on a public address. The server does refuse what a web
 page on another site could make your browser send: a request whose `Origin` or
-`Sec-Fetch-Site` is another site's, a POST that names no origin, and any
+`Sec-Fetch-Site` is another site's, a POST that names no origin, a stream
+(`/api/stream`, which starts an agent) that is not shown to come from the
+page (`Sec-Fetch-Site: same-origin`, or an `Origin` on this server's own
+host), and any
 request whose `Host` is not an IP address, `localhost`, this machine's name, a
 `*.ts.net` name or one given with `-allow-host` (a name an attacker points at
 the address would otherwise be same-origin with it).

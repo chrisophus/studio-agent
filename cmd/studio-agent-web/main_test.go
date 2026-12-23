@@ -78,6 +78,7 @@ func open(t *testing.T, srv *httptest.Server, query string) (events, context.Can
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/stream"+query, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -193,13 +194,37 @@ func TestRequestsFromOtherSitesAreRefused(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("the page under another name: status %d, want 403", resp.StatusCode)
 	}
-	resp, err = http.Get(srv.URL + "/api/stream?session=../x")
-	if err != nil {
-		t.Fatal(err)
+	stream := func(header ...string) int {
+		req, _ := http.NewRequest("GET", srv.URL+"/api/stream?session=../x", nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("a session id with a path: status %d, want 400", resp.StatusCode)
+	// A session id with a path is a 400 once the request passes the guard.
+	if code := stream("Sec-Fetch-Site", "same-origin"); code != http.StatusBadRequest {
+		t.Errorf("a session id with a path: status %d, want 400", code)
+	}
+	if code := stream("Origin", srv.URL); code != http.StatusBadRequest {
+		t.Errorf("a matching Origin: status %d, want 400 (past the guard)", code)
+	}
+	if code := stream(); code != http.StatusForbidden {
+		t.Errorf("the stream with no Origin and no Sec-Fetch-Site: status %d, want 403", code)
+	}
+	if code := stream("Sec-Fetch-Site", "cross-site"); code != http.StatusForbidden {
+		t.Errorf("a cross-site stream: status %d, want 403", code)
+	}
+	if code := stream("Sec-Fetch-Site", "none"); code != http.StatusForbidden {
+		t.Errorf("a stream from the address bar: status %d, want 403", code)
+	}
+	// None of the refused ones started an agent (only the first open did).
+	if n := len(started); n != 0 {
+		t.Errorf("%d agents started by refused or bad requests, want 0", n)
 	}
 }
 
@@ -216,25 +241,39 @@ func TestHostAllowed(t *testing.T) {
 }
 
 func TestListenAddr(t *testing.T) {
-	with := func(ips ...string) func() ([]net.Addr, error) {
-		return func() ([]net.Addr, error) {
-			var as []net.Addr
-			for _, ip := range ips {
-				as = append(as, &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(32, 32)})
-			}
-			return as, nil
-		}
+	with := func(is ...iface) func() ([]iface, error) {
+		return func() ([]iface, error) { return is, nil }
 	}
-	if got, err := listenAddr("tailscale:8377", with("127.0.0.1", "192.168.1.5", "100.101.102.103")); err != nil || got != "100.101.102.103:8377" {
+	on := func(name string, ips ...string) iface {
+		i := iface{name: name}
+		for _, ip := range ips {
+			i.addrs = append(i.addrs, &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(32, 32)})
+		}
+		return i
+	}
+	if got, err := listenAddr("tailscale:8377", with(on("lo", "127.0.0.1"), on("eth0", "192.168.1.5"), on("tailscale0", "100.101.102.103"))); err != nil || got != "100.101.102.103:8377" {
 		t.Errorf("tailscale:8377 = %q, %v", got, err)
 	}
-	if _, err := listenAddr("tailscale:8377", with("127.0.0.1", "192.168.1.5")); err == nil {
+	if got, err := listenAddr("tailscale:8377", with(on("utun4", "100.101.102.103"))); err != nil || got != "100.101.102.103:8377" {
+		t.Errorf("utun = %q, %v", got, err)
+	}
+	// An address in the range on another interface is not Tailscale's.
+	for _, name := range []string{"eth0", "wwan0"} {
+		_, err := listenAddr("tailscale:8377", with(on(name, "100.70.1.2")))
+		if err == nil || !strings.Contains(err.Error(), name+" (100.70.1.2)") || !strings.Contains(err.Error(), "-listen <address>:<port>") {
+			t.Errorf("%s: err = %v, want a refusal naming the interface", name, err)
+		}
+	}
+	if got, err := listenAddr("tailscale:8377", with(on("wwan0", "100.70.1.2"), on("tailscale0", "100.101.102.103"))); err != nil || got != "100.101.102.103:8377" {
+		t.Errorf("wwan0 and tailscale0 = %q, %v", got, err)
+	}
+	if _, err := listenAddr("tailscale:8377", with(on("lo", "127.0.0.1"), on("eth0", "192.168.1.5"))); err == nil {
 		t.Error("no Tailscale address: want an error")
 	}
 	if got, err := listenAddr("0.0.0.0:9", with()); err != nil || got != "0.0.0.0:9" {
 		t.Errorf("a plain address = %q, %v", got, err)
 	}
-	if _, err := listenAddr("tailscale", func() ([]net.Addr, error) { return nil, errors.New("unused") }); err == nil {
+	if _, err := listenAddr("tailscale", func() ([]iface, error) { return nil, errors.New("unused") }); err == nil {
 		t.Error("an address without a port: want an error")
 	}
 }
