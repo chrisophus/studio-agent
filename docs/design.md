@@ -31,7 +31,7 @@ Three consequences for this agent:
   driver cancels. The spend limit is the one the agent enforces itself, because
   only it knows what the next call may cost: it cuts `max_tokens` to what the
   rest pays for and ends the prompt when 4096 tokens no longer fit. The finish checks send the model back once with what was
-  flagged and its probability, and say the check can be wrong. The requester never sees the exchange: a reply marked `CHECK-WRONG:` is only logged. A trim check, asked every few calls once the context is large, adds a note when old command output looks spent; it is advice, rate-limited after a note.
+  flagged and its probability, and say the check can be wrong. The requester never sees the exchange: a reply marked `CHECK-WRONG:` is only logged. A trim check, asked once per prompt when the context is large and the prompt cache is cold, reads the old part in windows under the decision input cap and adds a note when old command output looks spent; it is advice. The topic check for idle compaction is given the recent conversation, agent replies included, so a short follow-up to the last reply is not taken for a new topic.
 
 The numbers in the paper are the authors' own, on task sets of 63 to 600, and
 have not been reproduced here.
@@ -194,6 +194,8 @@ on that id ends. Steers, and later turns without a steer, then go through the
 ordinary `session/prompt` path; a continued turn is charged to the parent's
 ledger as `sub`. The sub-agent's `meta.json` carries `parent`, which keeps it
 out of `session/list` and makes a reloaded one refuse unasked confirmations.
+
+The agent can also message these sessions (`studio-agent send`, `sessions`; README, "Sending to forks and sub-agents"). It goes through the process that holds them, not the session files: a steer is an in-memory queue of a running turn and a file cannot reach it, and the process is also the one that knows whether the receiver is busy. The helper socket carries the request to the sender's server (`Peers`, implemented in `internal/acpserver/peers.go`), which calls its own `Prompt` with `steer`, so a busy receiver queues the message and an idle one starts a turn, by the code a person's message takes. The receiver may be a parent, fork or sub-agent of the sender only; other sessions are refused. A reply to a `-nowait` send is a message to the sender (a steer, or a woken turn), as a job's news is, and is not itself answered. A wait that would close a cycle of waiting sessions is refused.
 
 The same backend drives any other ACP agent, which is why the protocol was
 chosen over a private one.

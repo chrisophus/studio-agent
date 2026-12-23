@@ -73,13 +73,17 @@ type server struct {
 	// asides stop the running suggestion or recap of a session; a prompt
 	// that starts on it does (see aside).
 	asides map[asideKey]*context.CancelFunc
+	// replies is how each session's last turn ended, for `send` (see peers.go);
+	// sendWaits counts, per session blocked in `send`, the sessions it waits for.
+	replies   map[acp.SessionId]reply
+	sendWaits map[acp.SessionId]map[acp.SessionId]int
 	// open holds the calls of running turns that have not ended.
 	open openCalls
 }
 
 // newServer is a server with no client yet.
 func newServer(ctx context.Context, cfg *config.Config) *server {
-	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}}
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -378,6 +382,7 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	if s.subSessions {
 		sess.SetSubHost(subHost{s})
 	}
+	sess.SetPeers(peerHost{s})
 	return sess, nil
 }
 
@@ -873,6 +878,12 @@ const CompactMethod = "_studio-agent/compact"
 // the request, which then fails.
 const SuggestMethod = "_studio-agent/suggest"
 
+// StatusMethod is a notification to the client, {"sessionId", "status"},
+// while a prompt runs: what the agent is doing between model calls that
+// would otherwise look like a stall ("checking context", "compacting
+// context"), and "" when that ends.
+const StatusMethod = "_studio-agent/status"
+
 // UnsteerMethod is the extension method a client sends to take back a steer
 // it sent with _meta.steerId: {"sessionId": ..., "steerId": ...}. The reply
 // is {"removed": bool}; false means the model has seen it already (or it
@@ -1153,6 +1164,8 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	// while that session is still open: it never reloads a closed one.
 	wakeSess, woke := ctx.Value(wakeKey{}).(*agent.Session)
 	sess := wakeSess
+	_, announce := ctx.Value(announceKey{}).(bool)
+	announce = announce || woke
 	if !woke {
 		var err error
 		if sess, err = s.get(p.SessionId); err != nil {
@@ -1170,12 +1183,12 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			s.mu.Unlock()
 			return acp.PromptResponse{}, errWakeBusy
 		}
-		steer = steer || (!woke && s.waking[p.SessionId])
+		steer = steer || (!announce && s.waking[p.SessionId])
 		if !s.busy[p.SessionId] {
 			s.busy[p.SessionId] = true
 			// A turn a job started is marked with the claim itself, so the
 			// mark never outlives it or covers a turn the user started.
-			if woke {
+			if announce {
 				s.waking[p.SessionId] = true
 			}
 			// Registered with busy, so a cancel cannot fall between them.
@@ -1183,7 +1196,8 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			// A suggestion for this message is no longer wanted.
 			s.stopAsides(p.SessionId)
 			s.mu.Unlock()
-			if woke {
+			delivered(ctx, false)
+			if announce {
 				// Tell the client a turn it did not ask for has begun.
 				s.notifyWoken(p.SessionId, true)
 				defer s.notifyWoken(p.SessionId, false)
@@ -1207,6 +1221,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		queued := sess.SteerID(steerID, text, images)
 		s.mu.Unlock()
 		if queued {
+			delivered(ctx, true)
 			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 		}
 		// The running prompt cannot take it (it is ending, or the session is
@@ -1224,7 +1239,7 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		adopted := s.adopted[p.SessionId]
 		delete(s.adopted, p.SessionId)
 		s.mu.Unlock()
-		if adopted && !woke {
+		if adopted && !announce {
 			// A client that loaded the session mid-turn hears of its end.
 			s.notifyWoken(p.SessionId, false)
 		}
@@ -1258,8 +1273,17 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	memo, haveMemo := s.budgets[p.SessionId]
 	s.mu.Unlock()
 	ev := s.eventsFor(ctx, p.SessionId, sess, deadline, askable)
+	if !askable && !woke {
+		// A person prompting a fork or sub-agent is attached (a turn a job woke is not prompted by anyone, so it still refuses), so a flagged
+		// command goes to them as in the main session. Only a sub-agent run
+		// in the background (subs.go) has no one to ask.
+		id := p.SessionId
+		ev.Confirm = func(ctx context.Context, r agent.ConfirmRequest) agent.ConfirmAnswer {
+			return s.askPermission(ctx, id, r)
+		}
+	}
 	ev.MaxCost = maxCost
-	if woke && haveMemo {
+	if announce && haveMemo {
 		// The woken turn has what the prompt that started the job left.
 		ev.MaxCost, ev.CostBase = memo.limit, &memo.base
 	}
@@ -1271,8 +1295,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	res, err := sess.Prompt(ctx, text, images, ev)
 	s.open.clear(p.SessionId)
 	s.mu.Lock()
+	s.replies[p.SessionId] = reply{res.Text, res.Stop, err}
 	switch {
-	case !woke:
+	case !announce:
 		s.budgets[p.SessionId] = promptBudget{limit: maxCost, base: res.BudgetBase, capped: res.CostLimitReached}
 	case haveMemo:
 		memo.capped = res.CostLimitReached
@@ -1351,6 +1376,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 				send(acp.UpdateUserMessageText(text))
 			}
 		},
+		Status:   func(st string) { s.notify(StatusMethod, map[string]any{"sessionId": id, "status": st}) },
 		Deadline: deadline,
 		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
 		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },

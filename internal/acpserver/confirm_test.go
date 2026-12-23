@@ -385,3 +385,49 @@ func TestConfirmForJobStartsHasDistinctIDs(t *testing.T) {
 	}
 	<-done
 }
+
+// A person prompting a fork that is a sub-agent is asked about a flagged
+// command like the main session: the client gets a permission request for the
+// fork's id, and the answer decides.
+func TestForkPromptAsksPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		runs   bool
+	}{{"allowed", optAllowOnce, true}, {"rejected", optReject, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fakellm.New(t,
+				fakellm.Step{Commands: []string{"rm -r victim"}},
+				fakellm.Step{Text: "done"})
+			llm.Retries = 0
+			t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+			t.Setenv("TEST_KEY", "k")
+			cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Confirm: config.ConfirmDestructive,
+				Tiers: map[string]llm.Model{"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}}}
+			a := &asker{recorder: &recorder{}, answer: choose(tc.answer)}
+			conn := connectCaps(t, cfg, a, acp.ClientCapabilities{Meta: meta(map[string]any{"subSessions": true})})
+			cwd := t.TempDir()
+			exists := victim(t, cwd)
+			parent := newSession(t, conn, cwd, nil)
+			fork, err := conn.UnstableForkSession(context.Background(), acp.UnstableForkSessionRequest{SessionId: parent.SessionId, Cwd: cwd,
+				McpServers: []acp.McpServer{}, Meta: meta(map[string]any{"asSub": true, "task": "clean"})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prompt(t, conn, fork.SessionId, "clean up")
+			a.pmu.Lock()
+			reqs := append([]acp.RequestPermissionRequest(nil), a.requests...)
+			a.pmu.Unlock()
+			if len(reqs) != 1 || reqs[0].SessionId != fork.SessionId {
+				t.Fatalf("permission requests = %+v, want one for the fork %s", reqs, fork.SessionId)
+			}
+			if got := !exists(); got != tc.runs {
+				t.Errorf("command ran = %v, want %v", got, tc.runs)
+			}
+			evs := confirmEvents(t, fork.SessionId)
+			if len(evs) == 0 || evs[0]["answer"] != tc.answer {
+				t.Errorf("events = %v", evs)
+			}
+		})
+	}
+}

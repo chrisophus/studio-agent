@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
@@ -231,11 +232,15 @@ func TestUnaskedSessionRefusesFlaggedCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.refuseUnasked = true
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	var out string
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{ToolEnd: func(_, output string, _ int, _ time.Duration) { out = output }}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Errorf("the flagged command ran: %v", err)
+	}
+	if strings.Contains(out, "the user declined") || !strings.Contains(out, "cannot ask the user") {
+		t.Errorf("refusal wording is untrue for a session nobody can ask: %q", out)
 	}
 }
 

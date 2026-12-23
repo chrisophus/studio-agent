@@ -154,10 +154,14 @@ type model struct {
 	// so it is shown once whichever of the start error and the death is first.
 	stderrAsked bool
 	busy        bool
+	// agentStatus is what the agent says it is doing between model calls
+	// (_studio-agent/status: "compacting context"), shown while busy.
+	agentStatus string
 	// unprompted is work the agent began on its own (a background job woke
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
 	unprompted bool
+	wokenBusy  bool // busy was set by a woken turn, which ends without a turnDoneMsg
 	turnFailed bool
 	reporter   *statusReporter
 	cancelling bool
@@ -271,7 +275,7 @@ func workTick(gen int) tea.Cmd {
 // startWork begins the readout of a turn that has just started and returns
 // the command that keeps it ticking.
 func (m *model) startWork() tea.Cmd {
-	m.busySince, m.streamed = time.Now(), 0
+	m.busySince, m.streamed, m.agentStatus = time.Now(), 0, ""
 	return m.workTicker()
 }
 
@@ -582,6 +586,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.steered(msg)
 		return m, nil
 
+	case statusMsg:
+		if msg.sid == m.sid {
+			m.agentStatus = msg.status
+		}
+		return m, nil
+
 	case takeBackMsg:
 		m.takeBackDone(msg)
 		return m, nil
@@ -599,9 +609,37 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.running {
 				m.turnFailed = false
 				m.dropSuggestion(false)
+				if !m.busy {
+					// Shown as a turn of its own: working in the status line,
+					// and what is typed meanwhile is a steer, queued until read.
+					m.busy, m.wokenBusy = true, true
+					return m, m.startWork()
+				}
+			} else {
+				if !m.wokenBusy {
+					return m, nil
+				}
+				// No turnDoneMsg follows a woken turn: end it as one.
+				m.wokenBusy = false
+				m.busy, m.cancelling, m.perm = false, false, nil
+				if m.viewing != nil {
+					m.mainReady = true
+				}
+				m.layout()
+				if m.quitting {
+					return m, tea.Quit
+				}
+				if q := m.queuedFork; q != nil {
+					m.queuedFork = nil
+					return m, m.fork(q.prompt, q.asSub)
+				}
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running
+			if !msg.running && p.wokenBusy {
+				// No turnDoneMsg follows a woken turn.
+				p.busy, p.cancelling, p.wokenBusy = false, false, false
+			}
 		}
 		return m, nil
 
@@ -696,7 +734,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy && !m.busySince.IsZero() {
 			m.lastTook, m.lastDone = time.Since(m.busySince), time.Now()
 		}
-		m.busy, m.cancelling, m.perm = false, false, nil
+		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
 		if m.viewing != nil {
@@ -727,7 +765,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detachedMsg:
 		m.elsewhere = true
 		m.tr.add(entry{kind: kindError, text: "another client attached to this agent, which no longer talks to this one; the agent goes on there"})
-		m.busy, m.perm, m.unprompted = false, nil, false
+		m.busy, m.perm, m.unprompted, m.wokenBusy = false, nil, false, false
 		m.tr.settle()
 		m.layout()
 		return m, nil
@@ -738,7 +776,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
-		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
+		m.busy, m.perm, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, false, true, false
 		m.tr.settle()
 		m.layout()
 		return m, m.agentDetail()
@@ -1544,6 +1582,8 @@ func (m *model) statusLine() string {
 			parts = append(parts, "stopping…")
 		case m.perm != nil:
 			parts = append(parts, "waiting for you")
+		case m.busy && m.agentStatus != "":
+			parts = append(parts, m.agentStatus)
 		case m.busy:
 			parts = append(parts, "working")
 		default:
@@ -1636,7 +1676,11 @@ func (m *model) activityText() string {
 	case m.sess.working != "":
 		return workSty.Render(frame(m.busySince) + " " + m.sess.working)
 	case m.busy:
-		return workSty.Render(frame(m.busySince) + " Working… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
+		verb := "Working"
+		if m.agentStatus != "" {
+			verb = strings.ToUpper(m.agentStatus[:1]) + m.agentStatus[1:]
+		}
+		return workSty.Render(frame(m.busySince) + " " + verb + "… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
 	case !m.lastDone.IsZero():
 		verb := "Worked"
 		if m.turnFailed {

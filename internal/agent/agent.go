@@ -55,6 +55,12 @@ type Events struct {
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
+	// Status is called when the agent does something between model calls
+	// that the person would otherwise see as a stall: "checking context"
+	// while the decision model is asked whether to compact at the start of a
+	// prompt, "compacting context" while a summary is written, and "" when
+	// that ends.
+	Status func(status string)
 	// Tier is called when a session started with tier "auto" picks its tier,
 	// and when it moves to the strong tier.
 	Tier func(choice TierChoice)
@@ -257,12 +263,9 @@ type Session struct {
 	// status line carries.
 	warned  bool
 	warning string
-	// trimAsked is the turn of the last trim question; trimNoted is whether a
-	// trim note was sent and not answered by an edit, trimNotedAt the lowest
-	// context since then (see trimNote).
-	trimAsked   int
-	trimNoted   bool
-	trimNotedAt int64
+	// trimPending is the trim note waiting for the next tool results (see
+	// checkTrim).
+	trimPending string
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
 	// lastPromptOK is whether the last prompt ended with the model's reply,
@@ -291,6 +294,8 @@ type Session struct {
 	handover bool
 	// subHost, when set, is told of the sub-agents this session starts.
 	subHost SubHost
+	// peers, when set, reaches the sessions this one can send to.
+	peers Peers
 }
 
 // Result is how a prompt ended.
@@ -1403,6 +1408,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 	}
 	s.compactIdle(ctx, request, ev)
+	s.checkTrim(ctx)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	if err := s.save(); err != nil {
 		return Result{}, err
@@ -1635,7 +1641,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			s.editEvent("unusable", stat, nil)
 		}
 		if edited != nil {
-			s.trimNoted = false
+			s.trimPending = ""
 			edit = stat
 			edit.contextBefore = s.Meta.Context
 			editCommands = editCommands[:0:0]
@@ -1662,7 +1668,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		note += s.takeWarning()
 		if edited == nil {
 			// After an edit the context figure is stale until the next call.
-			note += s.trimNote(ctx)
+			note += s.takeTrimNote()
 		}
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/decide"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
@@ -66,9 +67,22 @@ func TestCompactIdleTable(t *testing.T) {
 			s, f, d := idleSession(t, c.ctx, c.ago, c.p)
 			s.cfg.ContextLimit = 1_000_000
 			before, reqs := len(s.messages), f.Requests()
-			s.compactIdle(context.Background(), "now fix the parser", Events{})
+			var statuses []string
+			s.compactIdle(context.Background(), "now fix the parser", Events{Status: func(st string) { statuses = append(statuses, st) }})
 			if inputs, _ := d.Calls(); (len(inputs) > 0) != c.asked {
 				t.Errorf("decision calls = %d, asked want %v", len(inputs), c.asked)
+			}
+			// The person is told what the agent does before the prompt's
+			// first reply, and that it ended.
+			var want []string
+			if c.asked {
+				want = append(want, "checking context", "")
+			}
+			if c.reason != "" {
+				want = append(want, "compacting context", "")
+			}
+			if strings.Join(statuses, "|") != strings.Join(want, "|") {
+				t.Errorf("statuses %q, want %q", statuses, want)
 			}
 			var ev *Event
 			events, _ := ReadEvents(s.Dir)
@@ -111,15 +125,46 @@ func TestCompactIdleOffAndFirstPrompt(t *testing.T) {
 	}
 }
 
-func TestCompactIdleDecisionInputIsUserWords(t *testing.T) {
+func TestCompactIdleDecisionInputHasTheAgentsLastReply(t *testing.T) {
 	s, _, d := idleSession(t, 25_000, 10*time.Minute, 0.1)
-	s.compactIdle(context.Background(), "now fix the parser", Events{})
+	s.compactIdle(context.Background(), "file them with the agent label", Events{})
 	inputs, _ := d.Calls()
 	if len(inputs) != 1 {
 		t.Fatalf("decision calls = %d", len(inputs))
 	}
-	if !strings.Contains(inputs[0], "first job") || strings.Contains(inputs[0], "[harness]") {
-		t.Errorf("decision input: %s", inputs[0])
+	in := inputs[0]
+	if !strings.HasPrefix(in, "New request:\nfile them with the agent label") ||
+		!strings.Contains(in, "USER: first job") || !strings.Contains(in, "ASSISTANT: done") ||
+		!strings.Contains(in, "COMMAND: echo step10") || !strings.Contains(in, "RESULT") || strings.Contains(in, "[harness]") {
+		t.Errorf("decision input: %s", in)
+	}
+	if strings.Index(in, "COMMAND: echo step1\n") > strings.Index(in, "ASSISTANT: done") {
+		t.Errorf("conversation is not oldest first: %s", in)
+	}
+}
+
+func TestRelatedInputStaysUnderTheCap(t *testing.T) {
+	s, _, _ := idleSession(t, 25_000, 10*time.Minute, 0.1)
+	for i := 0; i < 400; i++ {
+		s.messages = append(s.messages, s.client.UserMessage("question "+itoa(i)+" "+strings.Repeat("word ", 700), nil))
+	}
+	qs := []decide.Question{{Name: "continues", Ask: relatedQuestion}, {Name: "task", Ask: taskQuestion}}
+	in := s.relatedInput(strings.Repeat("request ", 1000), qs)
+	if len(in) > decide.InputBytes(qs) {
+		t.Errorf("input is %d bytes, over %d", len(in), decide.InputBytes(qs))
+	}
+	if !strings.Contains(in, "question 399") || strings.Contains(in, "question 0 ") {
+		t.Error("input is not the newest part of the conversation")
+	}
+}
+
+func TestNewestEntries(t *testing.T) {
+	got := newestEntries([]string{"aaaa", "bbbb", "cc"}, 7)
+	if strings.Join(got, "") != "bbbbcc" {
+		t.Errorf("got %q", got)
+	}
+	if got := newestEntries([]string{"a", "long entry"}, 3); len(got) != 1 || got[0] != "long entry" {
+		t.Errorf("latest entry dropped: %q", got)
 	}
 }
 
