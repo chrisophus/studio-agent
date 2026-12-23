@@ -138,3 +138,29 @@ func TestAQuestionAnsweredElsewhereGoesAway(t *testing.T) {
 		t.Fatal("the last question stayed")
 	}
 }
+
+// Enter allows once, but not in the moment the question comes up: that
+// enter was meant for the message being typed.
+func TestEnterAllowsOnceAfterAMoment(t *testing.T) {
+	m := askRig(t)
+	reply := ask(m, "main", "rm -r a")
+	if !strings.Contains(m.permView(), "Allow (enter)") {
+		t.Errorf("the box does not say enter allows:\n%s", m.permView())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := answered(reply); got != "" || m.perm == nil {
+		t.Fatalf("an enter right away answered %q", got)
+	}
+	// Typing on after the question came up starts the wait again.
+	m.perm.shown = m.perm.shown.Add(-permEnterDelay)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := answered(reply); got != "" || m.perm == nil {
+		t.Fatalf("an enter right after typing answered %q", got)
+	}
+	m.perm.shown = m.perm.shown.Add(-permEnterDelay)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := answered(reply); got != "yes" || m.perm != nil {
+		t.Fatalf("enter answered %q; question still shown: %v", got, m.perm != nil)
+	}
+}

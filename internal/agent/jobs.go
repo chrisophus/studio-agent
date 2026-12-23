@@ -782,7 +782,8 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 		if dir == "" {
 			dir = s.Meta.Cwd
 		}
-		if refused := s.gateAs(ctx, llm.ToolCall{ID: fmt.Sprintf("job-%d", s.jobAsks.Add(1)), Command: req.Text}, ev, true, dir); refused != "" {
+		refused, note := s.gateAs(ctx, llm.ToolCall{ID: fmt.Sprintf("job-%d", s.jobAsks.Add(1)), Command: req.Text}, ev, true, dir)
+		if refused != "" {
 			return HelperResult{Error: refused}
 		}
 		j, err := s.startJob(req.Name, req.Text, req.Watch, req.Cwd)
@@ -790,6 +791,9 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 			return HelperResult{Error: err.Error()}
 		}
 		var b strings.Builder
+		if note != "" {
+			b.WriteString(note + "\n")
+		}
 		fmt.Fprintf(&b, "%s started; output goes to %s\n", j.label(), j.log)
 		if s.cfg.Decision != nil {
 			b.WriteString("A decision model reads its output as it comes. You are told, in the status line or when `studio-agent job wait` returns, when it looks ready, shows a failure, waits for input")

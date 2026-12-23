@@ -154,7 +154,7 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 				if out != "" && out[len(out)-1] != '\n' {
 					out += "\n"
 				}
-				return out + fmt.Sprintf("[moved to the background as job %d by the user: it keeps running, and its output so far is above. You are told when it exits; `studio-agent job wait %d` waits for it, `studio-agent job stop %d` stops it.]", id, id, id), 0, run
+				return out + fmt.Sprintf("[moved to the background as job %d by the user, so the turn can go on: it keeps running, and its output so far is above. You are told when it exits, even if your turn has ended by then. Carry on with work that does not need its result, or end your turn; do not `studio-agent job wait %d` on it unless nothing else can go on. `studio-agent job stop %d` stops it.]", id, id, id), 0, run
 			}
 		}
 		close(fin)

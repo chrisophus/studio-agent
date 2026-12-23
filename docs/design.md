@@ -46,7 +46,8 @@ Outside a sandbox there is an optional gate, off by default (`"confirm":
 "destructive"`, or `_meta.confirm` on `session/new`): a command on a short
 built-in list, or one the decision model scores at or above
 `decision.confirm_threshold` as destructive, is put to the ACP client with
-`session/request_permission` before it runs. It is a net, not a boundary: a
+`session/request_permission` before it runs, unless the decision model judges
+that the person's latest message asked for it. It is a net, not a boundary: a
 rejection, no answer or a client that cannot answer all mean the command does
 not run, and a decision model that fails lets the command through (the built-in
 list still applies). `job start` is gated the same way, and refused when

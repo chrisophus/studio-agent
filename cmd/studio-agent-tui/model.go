@@ -961,9 +961,8 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	m.pick = -1
-	if m.input.Value() != "" {
-		m.dropSuggestion(true)
-	}
+	// A suggestion stays while something is typed over it (the placeholder is
+	// not shown then) and is back when the input is emptied again.
 	m.layout()
 	return m, cmd
 }
@@ -1360,7 +1359,7 @@ func (m *model) send(text string) tea.Cmd {
 		tick = m.startWork()
 	}
 	m.busy = true
-	m.dropSuggestion(false)
+	m.dropSuggestion(true) // sent something else: the suggestion went unused
 	m.vp.GotoBottom()
 	m.refresh()
 	m.layout()
@@ -1379,6 +1378,7 @@ func attached(tr *transcript, images []string) {
 
 // permShow makes q the question on screen.
 func (m *model) permShow(q permMsg) {
+	q.shown = time.Now()
 	m.perm = &q
 	if m.subByID(q.req.SessionId) == nil && m.parkedByID(q.req.SessionId) == nil {
 		m.switchTo(nil) // the question is for main: show it
@@ -1444,8 +1444,16 @@ func (m *model) permTurnOver() {
 	m.permDrop(func(sid acp.SessionId) bool { return m.parkedByID(sid) == nil })
 }
 
+// permEnterDelay is how long a question must be on screen with no key
+// pressed before enter answers it: someone typing a message when the
+// question comes up goes on typing, and the enter meant to send it must not
+// allow a command they did not read.
+const permEnterDelay = 700 * time.Millisecond
+
 // permKey answers the agent's question: the number of an option, or the
-// first letter of one of its kinds.
+// first letter of one of its kinds. Enter allows once, the answer most
+// often given, once the question has been up for permEnterDelay with no
+// other key pressed; any key that does not answer starts that wait again.
 func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	opts := m.perm.req.Options
 	choose := func(i int) (tea.Model, tea.Cmd) {
@@ -1460,8 +1468,13 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if len(s) == 1 && s[0] >= '1' && int(s[0]-'1') < len(opts) {
 		return choose(int(s[0] - '1'))
 	}
+	if s == "enter" && time.Since(m.perm.shown) < permEnterDelay {
+		m.perm.shown = time.Now()
+		return m, nil
+	}
 	want := map[string]acp.PermissionOptionKind{
-		"y": acp.PermissionOptionKindAllowOnce, "a": acp.PermissionOptionKindAllowAlways,
+		"y": acp.PermissionOptionKindAllowOnce, "enter": acp.PermissionOptionKindAllowOnce,
+		"a": acp.PermissionOptionKindAllowAlways,
 		"n": acp.PermissionOptionKindRejectOnce, "esc": acp.PermissionOptionKindRejectOnce,
 	}[s]
 	if want != "" {
@@ -1474,6 +1487,7 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if s == "ctrl+c" {
 		m.cancel()
 	}
+	m.perm.shown = time.Now()
 	return m, nil
 }
 
@@ -1502,8 +1516,14 @@ func (m *model) permView() string {
 			b.WriteString(clipLines(text, 10) + "\n")
 		}
 	}
+	enter := true
 	for i, o := range m.perm.req.Options {
-		b.WriteString(fmt.Sprintf("%d) %s   ", i+1, o.Name))
+		name := o.Name
+		if enter && o.Kind == acp.PermissionOptionKindAllowOnce {
+			name += " (enter)" // the first such option is the one enter picks
+			enter = false
+		}
+		b.WriteString(fmt.Sprintf("%d) %s   ", i+1, name))
 	}
 	if n := len(m.permWait); n > 0 {
 		b.WriteString("\n" + italic.Render(fmt.Sprintf("%d more to answer after this one", n)))

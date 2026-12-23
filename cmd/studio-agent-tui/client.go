@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
@@ -19,6 +20,8 @@ type (
 	permMsg struct {
 		req   acp.RequestPermissionRequest
 		reply chan acp.RequestPermissionResponse
+		// shown is when the question came on screen (see permEnterDelay).
+		shown time.Time
 	}
 )
 
@@ -67,7 +70,7 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 
 func (c *client) RequestPermission(ctx context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	reply := make(chan acp.RequestPermissionResponse, 1)
-	c.send(permMsg{r, reply})
+	c.send(permMsg{req: r, reply: reply})
 	select {
 	case resp := <-reply:
 		return resp, nil

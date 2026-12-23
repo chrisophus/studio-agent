@@ -95,7 +95,7 @@ func (s *Session) about() string {
 	if s.EndsWithTurn {
 		b.WriteString("- A job lasts as long as this agent process, which ends with this turn (`studio-agent run`), and its jobs with it; `job wait` gets news at once.\n")
 	} else {
-		b.WriteString("- A job lasts as long as this agent process. Some drivers (`studio-agent run`, Sandbox Studio) start the process for one turn and end it, and its jobs, when the turn ends; others (an editor such as Zed) keep it between prompts, and a job's news then comes with the next prompt. Nothing wakes an idle agent; `job wait` gets news at once. A person in studio-agent-tui can quit and keep the agent running (k): the turn and its jobs then go on with no one attached (a permission question is refused), until nothing has run for 10 minutes.\n")
+		b.WriteString("- A job lasts as long as this agent process. Some drivers (`studio-agent run`, Sandbox Studio) start the process for one turn and end it, and its jobs, when the turn ends; others (studio-agent-tui, the web client, an editor such as Zed) keep it between prompts, and a job's news starts a turn of its own when no prompt is running. `job wait` gets news at once, but holds the turn until then. A person in studio-agent-tui can quit and keep the agent running (k): the turn and its jobs then go on with no one attached (a permission question is refused), until nothing has run for 10 minutes.\n")
 	}
 
 	b.WriteString("\nWhere commands run\n")
@@ -116,7 +116,11 @@ func (s *Session) about() string {
 		if model {
 			how = "the decision model"
 		}
-		fmt.Fprintf(&b, "- A command that looks destructive (judged by %s) is put to the person before it runs.\n", how)
+		fmt.Fprintf(&b, "- A command that looks destructive (judged by %s) is put to the person before it runs", how)
+		if model {
+			b.WriteString(", unless the decision model judges that their latest message asked for it")
+		}
+		b.WriteString(".\n")
 	}
 	if len(s.Meta.Instructions) > 0 {
 		var ps []string

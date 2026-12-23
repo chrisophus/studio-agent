@@ -668,14 +668,18 @@ With the gate on, each command is checked before it runs:
 2. A short built-in list is flagged without asking the decision model:
    `rm -r` on anything but a relative path without `..` inside a build or
    cache directory (`build`, `dist`, `target`, `out`, `node_modules`,
-   `.cache`, ...), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
+   `.cache`, ...) or an absolute (or `~`) path below the system temp folder
+   (`/tmp`, `/private/tmp`, `/var/tmp`, `os.TempDir()`, `$TMPDIR`; not the
+   folder itself, nothing with a glob, `$`, backtick or `..`, no symlink, and
+   no directory with a `.git` in it or in a folder above it; a `.git` nested
+   deeper inside the target is not looked for), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
    `+branch`, `--delete`, `:branch`), `git filter-branch`,
    `git reset --hard` when the tree has uncommitted changes or commits no
    upstream has, `git checkout` and `git restore` of files, `git branch -D`,
    `git stash drop|clear`, `git clean` (except `-n`), `dd of=`, `mkfs`,
    `shred`, `truncate`, `rsync --delete*`, `docker system prune` and
    `docker volume rm|prune`, `> file` over an existing file outside the
-   working directory, `DROP TABLE|DATABASE|...` given to a database client
+   working directory (the system temp folder excepted, unless the file is in a git checkout there), `DROP TABLE|DATABASE|...` given to a database client
    (`psql`, `mysql`, `mariadb`, `sqlite3`, `duckdb`, `clickhouse-client`,
    as an argument, here-document or pipe), `kubectl delete` and
    `terraform destroy`. The command is parsed as shell (`mvdan.cc/sh`) and
@@ -689,12 +693,27 @@ With the gate on, each command is checked before it runs:
 3. Any other command is put to the decision model with its text and working
    directory: "Would this command delete data, rewrite git history that was
    pushed, or change something outside the working directory that cannot be
-   undone?" At or above `decision.confirm_threshold` (default 0.6) it is
+   undone?" with the note that writing or removing files in the system temp
+   folder does not count. At or above `decision.confirm_threshold` (default 0.6) it is
    flagged. This costs one decision-model call per command (recorded in the
    ledger). If the call fails it is tried once more (20 seconds each); if that
    fails too, the command is put to the client like a flagged one, with the
    reason "the decision model could not judge it (...)", so a slow or broken
    decision model does not open the gate.
+
+4. With a decision model, a flagged command is first checked against what the
+   person asked for: the decision model gets the person's latest message (the
+   prompt that started the turn, or a later steer), the agent's reply just
+   before it (so "yes, delete it" makes sense), the command and why it was
+   flagged, and is asked "Did the person's latest message explicitly ask for
+   what this command does, to these targets? ..." At 0.9 or above the command
+   runs without asking, its output starts with
+   `[confirm] Run without asking: your latest message asked for it (...)`,
+   and the event log has a `confirm` event with `answer: "asked"`. Only text a
+   person wrote counts: a `[harness]` prompt (a job's news) clears it, a
+   sub-agent's task never counts, and a turn with no client to ask refuses as
+   before. If the check fails, the person is asked. It costs one more
+   decision-model call, only for a flagged command.
 
 A flagged command is put to the client with `session/request_permission`
 (allow once, allow for this session, reject). Allow for this session covers
@@ -1615,8 +1634,11 @@ the replies stand out; the latest turn shows in full. A command that starts with
 command, dim (`in <dir>`), only when it is not where the command before ran;
 `ctrl+o` shows commands as they were run. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
-box: `y` allows it once, `a` allows that command for the session, `n` or `esc`
-rejects it (or press the option's number).
+box: `y` or `enter` allows it once, `a` allows that command for the session,
+`n` or `esc` rejects it (or press the option's number). `enter` answers only
+once the box has been up for 0.7 seconds with no other key pressed, so an
+enter meant to send the message you were typing does not allow a command you
+did not read.
 
 | key | does |
 | --- | --- |
@@ -1626,7 +1648,7 @@ rejects it (or press the option's number).
 | `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
 | `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output (again: back to folded turns and the last 8 lines) |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
-| `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
+| `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing hides it and emptying the input brings it back; sending something else drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
 | `up` / `down` | with something queued here, `up` on the input's first row takes it back, as in Claude Code: every message the model has not read yet comes back into the input together, one a line, above what is typed there, to edit and send again as one message, or clear (a message the model has read already is too late, and a note says so); with no message waiting, a `/join` waiting for a fork's turn or a `/fork` waiting for the turn to end comes back instead. esc (or `ctrl+c`) stopping a turn also brings its queued messages back into the input. Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
@@ -1919,10 +1941,12 @@ pseudo-version, and `modified` while the tree has uncommitted changes).
 
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a
-second or two; `pre-push` runs gofmt, `go vet`, `go build` and
-`go test -race ./...` when the pushed commits change Go code or `bench/`
-(about half a minute). Turn them on with `git config core.hooksPath .githooks`.
-Sandbox Studio runs the same two hooks as its checks (`.sandbox/sandbox.yaml`).
+second or two; `pre-push` runs gofmt, `go vet` and `go build` when the pushed
+commits change Go code or `bench/`, and plain `go test` of the packages with a
+changed file. The hooks catch what is cheap to catch, so a push stays fast; CI
+runs the whole suite with `-race` on every pull request and catches the rest
+(`PRE_PUSH_FULL=1` makes `pre-push` run it too). Turn them on with
+`git config core.hooksPath .githooks`. Sandbox Studio runs the same two hooks as its checks (`.sandbox/sandbox.yaml`).
 
 For each adopted edit, `stats` works out whether it paid off, and sums the
 edits per session (`tokens_removed`, `edit_cost`, `edit_saved`, `edit_net`,

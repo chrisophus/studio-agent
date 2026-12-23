@@ -44,6 +44,8 @@ type server struct {
 	shared net.Listener
 	// sharedPath is where shared was opened.
 	sharedPath string
+	// sharedInfo is the sharing socket's file, to tell it from a later one at the same path.
+	sharedInfo os.FileInfo
 	hmu        sync.Mutex
 	// listenOnce opens the sockets, at the agent's first session; outlive
 	// calls OnDetach, when the agent may first outlive its first client.
@@ -1296,7 +1298,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 			s.mu.Unlock()
 			return acp.PromptResponse{}, invalid("a steer needs text or an image")
 		}
-		queued := sess.SteerID(steerID, text, images)
+		// A steer the client sent is the person's; one another session sent
+		// (announce) is not.
+		queued := sess.SteerFrom(steerID, text, images, !announce)
 		s.mu.Unlock()
 		if queued {
 			delivered(ctx, true)
@@ -1361,6 +1365,9 @@ func (s *server) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		}
 	}
 	ev.MaxCost = maxCost
+	// The client's own prompt is the person's message; a turn a job woke or
+	// another session's message started is not.
+	ev.Person = !announce
 	if announce && haveMemo {
 		// The woken turn has what the prompt that started the job left.
 		ev.MaxCost, ev.CostBase = memo.limit, &memo.base

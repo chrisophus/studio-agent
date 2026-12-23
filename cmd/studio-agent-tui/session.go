@@ -415,6 +415,7 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 		case msg.r.Skipped != "":
 			m.note("nothing to compact")
 		default:
+			m.dropSuggestion(false)
 			m.note(fmt.Sprintf("context %s → %s · %s", kTokens(msg.r.Before), kTokens(msg.r.After), costText(msg.r.Cost)))
 		}
 	case clearMsg:
@@ -423,6 +424,7 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 			break
 		}
 		stopped := msg.closed && len(m.running) > 0
+		m.dropSuggestion(false)
 		m.sid = msg.sid
 		m.tr = transcript{}
 		m.subState = subState{subsOn: m.subsOn}
