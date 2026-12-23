@@ -5,3 +5,5 @@ dist/
 /cmd/studio-agent-tui/studio-agent-tui
 /studio-agent
 /studio-agent-tui
+/cmd/studio-agent-web/studio-agent-web
+/studio-agent-web
