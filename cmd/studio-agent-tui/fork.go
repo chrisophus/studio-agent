@@ -314,9 +314,8 @@ func (m *model) parkedTurnDone(msg turnDoneMsg) {
 	p.busy, p.cancelling = false, false
 	p.turnFailed = msg.err != nil
 	p.tr.turnEnd(msg)
-	if m.perm != nil && m.perm.req.SessionId == p.sid {
-		m.perm = nil // the turn that asked is over
-	}
+	gone := p.sid
+	m.permDrop(func(sid acp.SessionId) bool { return sid == gone }) // the turn that asked is over
 	how := "finished its turn"
 	if msg.err != nil {
 		how = "ended its turn with an error"

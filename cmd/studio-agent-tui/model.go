@@ -176,8 +176,11 @@ type model struct {
 	lastDone time.Time
 	workGen  int
 	expanded bool
-	// perm is the question the agent is waiting on, if any.
-	perm *permMsg
+	// perm is the question the agent is waiting on, if any. permWait holds
+	// the questions that came while it was shown, oldest first: each has an
+	// agent waiting on its reply, so none is dropped for another.
+	perm     *permMsg
+	permWait []permMsg
 	// quitAsk is what quitting would stop (a turn, sub-agents, open forks,
 	// jobs), one a line, while the user is asked.
 	quitAsk []string
@@ -621,7 +624,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				// No turnDoneMsg follows a woken turn: end it as one.
 				m.wokenBusy = false
-				m.busy, m.cancelling, m.perm = false, false, nil
+				m.busy, m.cancelling = false, false
+				m.permTurnOver()
 				m.tidySubs()
 				if m.viewing != nil {
 					m.mainReady = true
@@ -645,10 +649,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case permMsg:
-		m.perm = &msg
-		if m.subByID(msg.req.SessionId) == nil {
-			m.switchTo(nil) // the question is for main: show it
+		if m.perm != nil {
+			m.permWait = append(m.permWait, msg) // asked when the one shown is answered
+			m.layout()
+			return m, nil
 		}
+		m.permShow(msg)
 		m.layout()
 		return m, nil
 
@@ -735,7 +741,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy && !m.busySince.IsZero() {
 			m.lastTook, m.lastDone = time.Since(m.busySince), time.Now()
 		}
-		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
+		m.busy, m.cancelling, m.wokenBusy = false, false, false
+		m.permTurnOver()
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
 		m.tidySubs()
@@ -767,7 +774,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detachedMsg:
 		m.elsewhere = true
 		m.tr.add(entry{kind: kindError, text: "another client attached to this agent, which no longer talks to this one; the agent goes on there"})
-		m.busy, m.perm, m.unprompted, m.wokenBusy = false, nil, false, false
+		m.busy, m.perm, m.permWait, m.unprompted, m.wokenBusy = false, nil, nil, false, false
 		m.tr.settle()
 		m.layout()
 		return m, nil
@@ -778,7 +785,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
-		m.busy, m.perm, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, false, true, false
+		m.busy, m.perm, m.permWait, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, nil, false, true, false
 		m.tr.settle()
 		m.layout()
 		return m, m.agentDetail()
@@ -1361,6 +1368,46 @@ func attached(tr *transcript, images []string) {
 	}
 }
 
+// permShow makes q the question on screen.
+func (m *model) permShow(q permMsg) {
+	m.perm = &q
+	if m.subByID(q.req.SessionId) == nil && m.parkedByID(q.req.SessionId) == nil {
+		m.switchTo(nil) // the question is for main: show it
+	}
+}
+
+// permNext shows the oldest waiting question when none is shown.
+func (m *model) permNext() {
+	if m.perm != nil || len(m.permWait) == 0 {
+		return
+	}
+	q := m.permWait[0]
+	m.permWait = m.permWait[1:]
+	m.permShow(q)
+}
+
+// permDrop forgets the questions gone picks (their turn is over, so nobody
+// waits on the reply), then shows the next one that is left.
+func (m *model) permDrop(gone func(acp.SessionId) bool) {
+	if m.perm != nil && gone(m.perm.req.SessionId) {
+		m.perm = nil
+	}
+	keep := m.permWait[:0]
+	for _, q := range m.permWait {
+		if !gone(q.req.SessionId) {
+			keep = append(keep, q)
+		}
+	}
+	m.permWait = keep
+	m.permNext()
+}
+
+// permTurnOver is the main session's turn ending: its questions, and its
+// sub-agents', are over. A fork's turn is its own, so its question stays.
+func (m *model) permTurnOver() {
+	m.permDrop(func(sid acp.SessionId) bool { return m.parkedByID(sid) == nil })
+}
+
 // permKey answers the agent's question: the number of an option, or the
 // first letter of one of its kinds.
 func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1369,6 +1416,7 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.perm.reply <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(opts[i].OptionId)}
 		m.tr.add(entry{kind: kindNote, text: "answered: " + opts[i].Name, ofCall: true})
 		m.perm = nil
+		m.permNext()
 		m.layout()
 		return m, nil
 	}
@@ -1420,6 +1468,9 @@ func (m *model) permView() string {
 	}
 	for i, o := range m.perm.req.Options {
 		b.WriteString(fmt.Sprintf("%d) %s   ", i+1, o.Name))
+	}
+	if n := len(m.permWait); n > 0 {
+		b.WriteString("\n" + italic.Render(fmt.Sprintf("%d more to answer after this one", n)))
 	}
 	w := max(m.width-4, 20)
 	return boxSty.Width(w).Render(strings.TrimRight(b.String(), " "))
