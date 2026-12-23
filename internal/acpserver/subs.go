@@ -27,6 +27,9 @@ type subInfo struct {
 	started   time.Time
 	// fork is set for a fork listed here: the driver can join it.
 	fork bool
+	// number names it among its parent's agents; never reused, not after the
+	// agent restarts either.
+	number int
 
 	mu sync.Mutex
 	// stopped is set when the driver cancelled the turn the parent started.
@@ -78,6 +81,8 @@ type subJSON struct {
 	StartedAt string  `json:"startedAt"`
 	// Fork says the sub-agent is a fork, which the driver can join.
 	Fork bool `json:"fork,omitempty"`
+	// Number is the agent number among the session's agents: taken once, for good.
+	Number int `json:"number,omitempty"`
 }
 
 func (s *server) listSubs(parent acp.SessionId) []subJSON {
@@ -87,10 +92,25 @@ func (s *server) listSubs(parent acp.SessionId) []subJSON {
 	out := []subJSON{}
 	for _, i := range infos {
 		i.mu.Lock()
-		out = append(out, subJSON{string(i.id), i.task, i.tier, i.state, i.turns, i.cost, i.started.UTC().Format(time.RFC3339), i.fork})
+		out = append(out, subJSON{string(i.id), i.task, i.tier, i.state, i.turns, i.cost, i.started.UTC().Format(time.RFC3339), i.fork, i.number})
 		i.mu.Unlock()
 	}
 	return out
+}
+
+// nextSubNumber gives the next agent number of the parent session whose
+// directory is dir, and records it in that session's event log. The first call
+// in a process starts from the log, so a restart goes on where it stopped. s.mu
+// is held.
+func (s *server) nextSubNumber(parent acp.SessionId, dir, id string) int {
+	n, ok := s.subSeq[parent]
+	if !ok {
+		n = agent.LastSubNumber(dir)
+	}
+	n++
+	s.subSeq[parent] = n
+	_ = agent.RecordSubNumber(dir, id, n)
+	return n
 }
 
 // attach makes sess tell the server of its sub-agents, when the driver asked.
@@ -180,6 +200,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 	}
 	s.sessions[id] = sub
 	s.held(id)
+	info.number = s.nextSubNumber(info.parent, parent.Dir, string(id))
 	s.subOf[id] = info
 	s.subs[info.parent] = append(s.subs[info.parent], info)
 	s.busy[id] = true
@@ -217,7 +238,7 @@ func (h subHost) SubStart(ctx context.Context, parent, sub *agent.Session, task,
 
 // registerFork lists a fork as a sub-agent of the session it was copied from,
 // when the driver asked for sub-sessions. It is idle until the driver prompts it.
-func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agent.Session, task string) bool {
+func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agent.Session, task string) (int, bool) {
 	if len(task) > 200 {
 		task = agent.CutBytes(task, 200)
 	}
@@ -226,14 +247,15 @@ func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agen
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.subSessions || s.sessions[parent] == nil {
-		return false
+		return 0, false
 	}
 	// A sub-agent has no Confirm handler, so a flagged command must be refused.
 	fork.RefuseUnasked()
+	info.number = s.nextSubNumber(parent, parentDir, string(id))
 	s.subOf[id] = info
 	s.subs[parent] = append(s.subs[parent], info)
 	s.prompted[id] = true
-	return true
+	return info.number, true
 }
 
 // restoreForks lists again, as sub-agents of the session id read from dir, the
@@ -245,6 +267,10 @@ func (s *server) restoreForks(id acp.SessionId, dir string, threads []agent.Side
 	for _, i := range s.subs[id] {
 		known[i.id] = true
 	}
+	var numbers map[string]int
+	if len(threads) > 0 {
+		numbers = agent.SubNumbers(dir)
+	}
 	for _, t := range threads {
 		fid := acp.SessionId(t.Meta.ID)
 		if known[fid] || s.subOf[fid] != nil {
@@ -255,6 +281,10 @@ func (s *server) restoreForks(id acp.SessionId, dir string, threads []agent.Side
 			task = "fork: " + task
 		}
 		info := &subInfo{id: fid, parent: id, parentDir: dir, task: agent.CutBytes(task, 200), tier: t.Meta.Tier, started: t.Meta.Created, state: "done", fork: true}
+		// The number it had; one made before numbers were recorded gets a new one.
+		if info.number = numbers[t.Meta.ID]; info.number == 0 {
+			info.number = s.nextSubNumber(id, dir, t.Meta.ID)
+		}
 		s.subOf[fid] = info
 		s.subs[id] = append(s.subs[id], info)
 		s.prompted[fid] = true

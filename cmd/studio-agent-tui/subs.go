@@ -32,7 +32,8 @@ func agentListsSubs(r acp.InitializeResponse) bool {
 
 // sub is one sub-agent of the session, with a transcript of its own.
 type sub struct {
-	n     int // the order they started in; never changes
+	n     int  // the agent's number for it; only a locally guessed one is corrected, once
+	local bool // n was guessed here, not given by the agent
 	id    acp.SessionId
 	task  string
 	state string // running, done, failed, cancelled
@@ -113,6 +114,7 @@ type subJSON struct {
 	Turns     int     `json:"turns"`
 	CostUSD   float64 `json:"costUSD"`
 	Fork      bool    `json:"fork"`
+	Number    int     `json:"number"`
 }
 
 // cur is the transcript on screen.
@@ -121,6 +123,30 @@ func (m *model) cur() *transcript {
 		return &m.viewing.tr
 	}
 	return &m.tr
+}
+
+// nextNumber is the number for a new agent: the one the agent gave (it keeps
+// them across its own restarts), else one above every number seen. Numbers of
+// ended agents stay taken.
+func nextNumber(subs []*sub, given int) int {
+	if given > 0 {
+		return given
+	}
+	n := 0
+	for _, s := range subs {
+		n = max(n, s.n)
+	}
+	return n + 1
+}
+
+// subByNumber is the agent called "agent n", nil when there is none.
+func (m *model) subByNumber(n int) *sub {
+	for _, s := range m.subs {
+		if s.n == n {
+			return s
+		}
+	}
+	return nil
 }
 
 func (m *model) subByID(id acp.SessionId) *sub {
@@ -141,7 +167,7 @@ func (m *model) subFor(id acp.SessionId) *sub {
 	if s := m.subByID(id); s != nil {
 		return s
 	}
-	s := &sub{n: len(m.subs) + 1, id: id, state: "running"}
+	s := &sub{n: nextNumber(m.subs, 0), local: true, id: id, state: "running"}
 	m.subs = append(m.subs, s)
 	return s
 }
@@ -187,10 +213,18 @@ func plural(n int, one, many string) string {
 // running.
 func (m *model) applySubs(list []subJSON) tea.Cmd {
 	var tick tea.Cmd
+	// First correct every guessed number, so a collision is judged against
+	// the agent's numbers and not against other guesses.
+	for _, j := range list {
+		if s := m.subByID(acp.SessionId(j.SessionId)); s != nil && s.local && j.Number > 0 {
+			s.n = j.Number
+			s.local = false
+		}
+	}
 	for _, j := range list {
 		s := m.subByID(acp.SessionId(j.SessionId))
 		if s == nil {
-			s = &sub{n: len(m.subs) + 1, id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
+			s = &sub{n: nextNumber(m.subs, j.Number), id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
 			m.subs = append(m.subs, s)
 			tick = m.workTicker()
 		}
