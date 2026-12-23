@@ -256,3 +256,55 @@ func TestLoadWaitsForABusySessionWithNoTurn(t *testing.T) {
 		t.Errorf("after the load: adopted %v, waking %v, busy %v; want all false", s.adopted[id], s.waking[id], s.busy[id])
 	}
 }
+
+// A client that loads a session whose turn has not yet added its prompt to
+// the conversation (it is starting MCP servers, compacting or choosing a
+// tier) is still shown the prompt, after the saved conversation.
+func TestLoadBeforeTheTurnAddsItsPromptShowsThePrompt(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "done"})
+	conn, rec := connect(t, f)
+	cwd := t.TempDir()
+	ctx := context.Background()
+	// An MCP server that never answers holds the turn before its prompt is added.
+	hang := acp.McpServer{Stdio: &acp.McpServerStdio{Name: "hang", Command: "sh",
+		Args: []string{"-c", "touch " + filepath.Join(cwd, "started") + "; sleep 30"}, Env: []acp.EnvVariable{}}}
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{hang}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := sess.SessionId
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("file an issue please")}})
+		done <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(cwd, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the MCP server never started")
+		}
+	}
+	rec.mu.Lock()
+	rec.updates = nil
+	rec.mu.Unlock()
+	if _, err := conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	var user strings.Builder
+	for _, u := range rec.updates {
+		if u.UserMessageChunk != nil && u.UserMessageChunk.Content.Text != nil {
+			user.WriteString(u.UserMessageChunk.Content.Text.Text)
+		}
+	}
+	rec.mu.Unlock()
+	if !strings.Contains(user.String(), "file an issue please") {
+		t.Errorf("replayed user text = %q, want the turn's prompt", user.String())
+	}
+	if _, err := conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}

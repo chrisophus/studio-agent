@@ -179,6 +179,11 @@ type Session struct {
 	// its own.
 	savedMu sync.Mutex
 	saved   savedState
+	// unsaved is the prompt of the turn at work until the turn adds it to the
+	// conversation and saves it: a client loading the session meanwhile
+	// (while MCP servers start or the conversation is compacted) is shown it
+	// after what was saved (SavedHistory). Held by savedMu.
+	unsaved *llm.Part
 	// socket is where helper commands reach the session while a prompt runs.
 	socket string
 	// EndsWithTurn says the driver ends this process, and so its background
@@ -1241,6 +1246,13 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.promptMu.Lock()
 	s.promptEv = &ev
 	s.promptMu.Unlock()
+	unsaved := llm.Part{Kind: llm.PartUser, Text: text, Images: images}
+	if strings.HasPrefix(text, "[harness]") && len(images) == 0 {
+		// Shown as the framework's note, as History shows it once saved.
+		unsaved.Kind = llm.PartNote
+	}
+	s.setUnsaved(&unsaved)
+	defer s.setUnsaved(nil)
 	defer func() {
 		s.promptMu.Lock()
 		s.promptEv = nil
@@ -1330,6 +1342,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	if err := s.save(); err != nil {
 		return Result{}, err
 	}
+	s.setUnsaved(nil)
 	// cmds feeds the finish checks, which run at most once per prompt so
 	// that a second finish always ends it.
 	var cmds []Ran
