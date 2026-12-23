@@ -68,10 +68,25 @@ func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
 	if strings.Contains(second.scr.text(), "the turn's reply") {
 		t.Fatal("the reply showed before the command ended")
 	}
+	// The turn the first client started is shown as running, and what is
+	// typed meanwhile waits as a queued steer until the model reads it.
+	second.waitFor("Working… (")
+	// Quitting asks, listing the running turn, and offers to keep it going.
+	for _, quit := range []string{"/quit\r", "\x04"} {
+		second.type_(quit)
+		// The box opens when the agent has listed its jobs; the screen keeps what was drawn before, so give it a moment.
+		time.Sleep(500 * time.Millisecond)
+		second.waitFor("main's turn, at work now")
+		second.waitFor("k) keep it running")
+		second.type_("n")
+	}
+	second.type_("one more thing\r")
+	second.waitFor("queued: one more thing")
 	if err := os.WriteFile(filepath.Join(first.cwd, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// The command's end applies to the call the TUI was told of.
 	second.waitFor("done-42")
+	second.waitFor("one more thing  (steer)")
 	second.waitFor("the turn's reply")
 }

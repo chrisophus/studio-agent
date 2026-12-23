@@ -161,6 +161,7 @@ type model struct {
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
 	unprompted bool
+	wokenBusy  bool // busy was set by a woken turn, which ends without a turnDoneMsg
 	turnFailed bool
 	reporter   *statusReporter
 	cancelling bool
@@ -608,9 +609,37 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.running {
 				m.turnFailed = false
 				m.dropSuggestion(false)
+				if !m.busy {
+					// Shown as a turn of its own: working in the status line,
+					// and what is typed meanwhile is a steer, queued until read.
+					m.busy, m.wokenBusy = true, true
+					return m, m.startWork()
+				}
+			} else {
+				if !m.wokenBusy {
+					return m, nil
+				}
+				// No turnDoneMsg follows a woken turn: end it as one.
+				m.wokenBusy = false
+				m.busy, m.cancelling, m.perm = false, false, nil
+				if m.viewing != nil {
+					m.mainReady = true
+				}
+				m.layout()
+				if m.quitting {
+					return m, tea.Quit
+				}
+				if q := m.queuedFork; q != nil {
+					m.queuedFork = nil
+					return m, m.fork(q.prompt, q.asSub)
+				}
 			}
 		} else if p := m.parkedByID(msg.sid); p != nil {
 			p.unprompted = msg.running
+			if !msg.running && p.wokenBusy {
+				// No turnDoneMsg follows a woken turn.
+				p.busy, p.cancelling, p.wokenBusy = false, false, false
+			}
 		}
 		return m, nil
 
@@ -705,7 +734,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy && !m.busySince.IsZero() {
 			m.lastTook, m.lastDone = time.Since(m.busySince), time.Now()
 		}
-		m.busy, m.cancelling, m.perm = false, false, nil
+		m.busy, m.cancelling, m.perm, m.wokenBusy = false, false, nil, false
 		m.turnFailed = msg.err != nil
 		m.tr.turnEnd(msg)
 		if m.viewing != nil {
@@ -736,7 +765,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detachedMsg:
 		m.elsewhere = true
 		m.tr.add(entry{kind: kindError, text: "another client attached to this agent, which no longer talks to this one; the agent goes on there"})
-		m.busy, m.perm, m.unprompted = false, nil, false
+		m.busy, m.perm, m.unprompted, m.wokenBusy = false, nil, false, false
 		m.tr.settle()
 		m.layout()
 		return m, nil
@@ -747,7 +776,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tr.add(entry{kind: kindError, text: "the agent process ended"})
-		m.busy, m.perm, m.unprompted, m.turnFailed = false, nil, false, true
+		m.busy, m.perm, m.unprompted, m.turnFailed, m.wokenBusy = false, nil, false, true, false
 		m.tr.settle()
 		m.layout()
 		return m, m.agentDetail()

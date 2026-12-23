@@ -1100,7 +1100,8 @@ session mid-turn replays the conversation as last saved, then sends a
 `tool_call` for each command of the turn still running, with its output so
 far, so that their later updates have a call to apply to. The running turn is
 reported as a woken one (`_studio-agent/woken_turn` with `running: true`,
-then `false` at its end), and a prompt steers it. `session/list` marks a
+then `false` at its end), and a prompt steers it. The TUI shows such a turn
+as working, and what is typed meanwhile as queued steers. `session/list` marks a
 held session with `_meta.agent: {"pid": n}`. Another agent refuses to load a
 session that a live one holds, and names the `attach` command.
 
