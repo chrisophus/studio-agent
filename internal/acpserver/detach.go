@@ -16,6 +16,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/share"
 )
 
 // DetachMethod is the extension request a client sends before it leaves to
@@ -64,6 +65,9 @@ type link struct {
 	drop    sync.Once
 	// out is closed when the link is dropped, so the client sees the end.
 	out io.Closer
+	// hub is set when the link's client is a hub that several clients
+	// share (share.go); nil for a client of its own.
+	hub *share.Hub
 }
 
 // newLink serves one client on in and out. ctx ends the wait for replies
@@ -215,6 +219,9 @@ func (s *server) listen() error {
 	s.cmu.Lock()
 	s.listener, s.socket = ln, path
 	s.cmu.Unlock()
+	if err := s.listenShared(); err != nil {
+		slog.Warn("no socket to share the agent on", "err", err)
+	}
 	s.mu.Lock()
 	ids := make([]acp.SessionId, 0, len(s.sessions))
 	for id := range s.sessions {
@@ -259,6 +266,7 @@ func (s *server) unlisten(ids []acp.SessionId) {
 	}
 	_ = ln.Close()
 	_ = os.Remove(sock)
+	s.unlistenShared()
 	for _, id := range ids {
 		if dir, err := sessionDir(id); err == nil {
 			agent.RemoveHolder(dir, os.Getpid())
@@ -319,7 +327,7 @@ func (s *server) takeOver(l *link) {
 func (s *server) hold(ctx context.Context) {
 	for {
 		l := s.current()
-		if l == nil {
+		if l == nil || s.alone() {
 			if !s.keepRunning(ctx) {
 				return
 			}
@@ -372,8 +380,16 @@ func (s *server) running() bool {
 	return false
 }
 
-// keepRunning holds a kept agent while it has no client. It returns true
-// when a client attaches, and false once nothing has run for detachIdle,
+// alone says whether nobody is there to talk to: the agent has no client, or
+// its client is a hub nobody has joined. The hub still gets what the agent
+// says, and holds its questions, but it does not keep the agent alive.
+func (s *server) alone() bool {
+	l := s.current()
+	return l == nil || (l.hub != nil && l.hub.Viewers() == 0)
+}
+
+// keepRunning holds a kept agent while it is alone. It returns true
+// when a client attaches or joins, and false once nothing has run for detachIdle,
 // detachMax has passed, or ctx ends.
 func (s *server) keepRunning(ctx context.Context) bool {
 	left := time.Now()
@@ -388,7 +404,7 @@ func (s *server) keepRunning(ctx context.Context) bool {
 			return true
 		case <-t.C:
 		}
-		if s.current() != nil {
+		if !s.alone() {
 			return true
 		}
 		now := time.Now()

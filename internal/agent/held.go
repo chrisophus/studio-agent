@@ -84,6 +84,12 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// SharedSocket is where the agent with this pid listens for clients that
+// share it (see internal/share).
+func SharedSocket(pid int) string {
+	return filepath.Join(AgentsDir(), fmt.Sprintf("%d.share.sock", pid))
+}
+
 // AgentsDir holds the sockets and logs of the agents kept running after
 // their client left.
 func AgentsDir() string {
