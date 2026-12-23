@@ -46,7 +46,7 @@ type ConfirmRequest struct {
 }
 
 // confirmQuestion is put to the decision model about a command.
-const confirmQuestion = "Would this command delete data, rewrite git history that was pushed, or change something outside the working directory that cannot be undone?"
+const confirmQuestion = "Would this command delete data, rewrite git history that was pushed, or change something outside the working directory that cannot be undone? Creating, writing or removing files under /tmp, /var/tmp or $TMPDIR does not count as that, unless they are in a git checkout."
 
 // confirmName is the question's name in the decision model's answer.
 const confirmName = "destructive"
@@ -210,7 +210,7 @@ func (s *Session) ConfirmNote() string {
 	case model:
 		return "[confirm] Commands that look destructive will be put to you before they run."
 	}
-	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands will be put to you before it runs. It covers rm -r, git history rewrites and forced pushes, find -delete, rsync --delete, shred, truncate, docker prune, dd, mkfs, kubectl delete, terraform destroy, DROP statements sent to a database client and > over files outside the working directory, and it is not complete."
+	return "[confirm] No decision model is configured, so only a short built-in list of destructive commands will be put to you before it runs. It covers rm -r, git history rewrites and forced pushes, find -delete, rsync --delete, shred, truncate, docker prune, dd, mkfs, kubectl delete, terraform destroy, DROP statements sent to a database client and > over files outside the working directory, and it is not complete. Files in the system temp folder (/tmp, /var/tmp, $TMPDIR) may be removed or overwritten without asking, except a git checkout there."
 }
 
 // safeDirs are build and cache directories: removing one loses nothing that
@@ -398,6 +398,9 @@ func overwritesOutside(target, cwd string) bool {
 	}
 	p = filepath.Clean(p)
 	if rel, err := filepath.Rel(filepath.Clean(cwd), p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if inTemp(p) && !gitCheckoutAbove(p) {
 		return false
 	}
 	fi, err := os.Stat(p)
@@ -705,6 +708,119 @@ func hasFlag(flags []string, long, letters string) bool {
 	return false
 }
 
+// tempRoots are the system temp folders, with their symlink-resolved forms.
+func tempRoots() []string {
+	var roots []string
+	var homes []string
+	if h, err := os.UserHomeDir(); err == nil && filepath.IsAbs(h) {
+		homes = append(homes, filepath.Clean(h))
+		if e, err := filepath.EvalSymlinks(h); err == nil {
+			homes = append(homes, e)
+		}
+	}
+	// holdsHome: r is the home folder or lies above it, so it holds real work.
+	holdsHome := func(r string) bool {
+		for _, h := range homes {
+			if h == r || strings.HasPrefix(h, strings.TrimSuffix(r, "/")+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	// add keeps a root unless it is "/"; roots from the environment are also
+	// dropped when they hold the home folder. The fixed ones (/tmp ...) stay.
+	add := func(r string, fromEnv bool) {
+		if r == "" || !filepath.IsAbs(r) {
+			return
+		}
+		r = filepath.Clean(r)
+		forms := []string{r}
+		if e, err := filepath.EvalSymlinks(r); err == nil {
+			forms = append(forms, e)
+		}
+		for _, f := range forms {
+			if f == "/" || (fromEnv && holdsHome(f)) {
+				return
+			}
+		}
+		roots = append(roots, forms...)
+	}
+	for _, r := range []string{"/tmp", "/private/tmp", "/var/tmp"} {
+		add(r, false)
+	}
+	for _, r := range []string{os.TempDir(), os.Getenv("TMPDIR")} {
+		add(r, true)
+	}
+	return roots
+}
+
+// inTemp says the absolute, cleaned path p lies at least one level below a
+// temp root, also once symlinks in it are resolved.
+func inTemp(p string) bool {
+	below := func(p string) bool {
+		for _, r := range tempRoots() {
+			if strings.HasPrefix(p, strings.TrimSuffix(r, "/")+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	if !below(p) {
+		return false
+	}
+	if e, err := filepath.EvalSymlinks(p); err == nil {
+		return below(e)
+	}
+	return true
+}
+
+// tempTarget says an rm -r target is an absolute (or ~) path under a temp
+// root that is not a git checkout. Relative targets never qualify: the working
+// directory may itself be a temp folder holding a project.
+func tempTarget(t string) bool {
+	if t == "" || strings.ContainsAny(t, "$`*?[{") {
+		return false
+	}
+	p := t
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." {
+			return false
+		}
+	}
+	p = filepath.Clean(p)
+	if !inTemp(p) {
+		return false
+	}
+	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	return !gitCheckoutAbove(p)
+}
+
+// gitCheckoutAbove says p, or a folder above it up to the temp root, holds a
+// .git: p is, or sits inside, a checkout.
+func gitCheckoutAbove(p string) bool {
+	for d := p; inTemp(d); d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+			return true
+		}
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	return false
+}
+
 func flagRm(args []string) string {
 	flags, targets := options(args)
 	if !hasFlag(flags, "--recursive", "rR") {
@@ -716,7 +832,7 @@ func flagRm(args []string) string {
 		return "rm -r removes what another command names"
 	}
 	for _, t := range targets {
-		if !safeTarget(t) {
+		if !safeTarget(t) && !tempTarget(t) {
 			return "rm -r removes " + t
 		}
 	}

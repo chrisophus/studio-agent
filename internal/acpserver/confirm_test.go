@@ -360,7 +360,7 @@ func TestConfirmForJobStartsHasDistinctIDs(t *testing.T) {
 	if socket == "" {
 		t.Fatal("the command never reported its socket")
 	}
-	target := filepath.Join(t.TempDir(), "x")
+	target := filepath.Join(nonTempDir(t), "x")
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
@@ -430,4 +430,26 @@ func TestForkPromptAsksPermission(t *testing.T) {
 			}
 		})
 	}
+}
+
+// nonTempDir makes a directory outside the system temp folder, where the
+// confirm gate still asks about rm -r. It lies in the package directory.
+func nonTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp(".", "victim-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = filepath.Abs(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	for _, r := range []string{"/tmp", "/private/tmp", "/var/tmp", os.TempDir(), os.Getenv("TMPDIR")} {
+		if r == "" || !strings.HasPrefix(d, strings.TrimSuffix(r, "/")+"/") {
+			continue
+		}
+		t.Skip("the package directory is in the system temp folder")
+	}
+	return d
 }

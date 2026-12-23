@@ -16,7 +16,8 @@ import (
 )
 
 func TestFlagBuiltin(t *testing.T) {
-	cwd := t.TempDir() // not a git repository
+	cwd := t.TempDir()                         // not a git repository
+	t.Setenv("HOME", "/nonexistent-home/user") // outside every temp root; need not exist
 	for _, tc := range []struct {
 		command string
 		flagged bool
@@ -122,6 +123,22 @@ func TestFlagBuiltin(t *testing.T) {
 		{"setsid rm -rf x", true},
 		{"watch -n 2 rm -rf x", true},
 		{"stdbuf -o0 rm -rf x", true},
+		// Issue 292: the system temp folder.
+		{"rm -rf /tmp/foo /tmp/bar.out", false},
+		{"rm -rf /private/tmp/x", false},
+		{"rm -rf /var/tmp/x", false},
+		{`rm -rf "$TMPDIR"`, true},
+		{"rm -rf /tmp", true},
+		{"rm -rf /tmp/", true},
+		{"rm -rf /tmp/.", true},
+		{"rm -rf /tmp/*", true},
+		{"rm -rf /tmp/../etc", true},
+		{"rm -rf /tmp/$X", true},
+		{"rm -rf /tmp/foo /etc/x", true},
+		{"rm -rf ~/scratch", true},
+		{"rm -rf /var/log/x", true},
+		{"sh -c 'rm -rf /tmp/foo'", false},
+		{"ls /tmp/foo | xargs rm -rf", true},
 		{"git push --mirror", true},
 		{"git filter-branch --all", true},
 		{"rsync -a --delete a/ b/", true},
@@ -172,6 +189,62 @@ func TestFlagBuiltin(t *testing.T) {
 	}
 }
 
+func TestFlagBuiltinTempFolder(t *testing.T) {
+	// TestMain puts HOME under the temp dir, which would make an env temp root
+	// look like it holds the home folder; use a home outside any temp root.
+	t.Setenv("HOME", "/nonexistent-home")
+	cwd := t.TempDir() // a sibling of tmp, so targets in tmp lie outside it
+	tmp := t.TempDir()
+	plain := filepath.Join(tmp, "plain")
+	wt := filepath.Join(tmp, "wt")
+	repo := filepath.Join(tmp, "repo")
+	for _, d := range []string{plain, wt, filepath.Join(repo, ".git")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A linked worktree has a .git file.
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(tmp, "existing.log")
+	if err := os.WriteFile(log, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(repo, "main.go"), filepath.Join(repo, ".git", "HEAD")} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command string
+		flagged bool
+	}{
+		{"rm -rf " + plain, false},
+		{"rm -rf " + wt, true},
+		{"rm -rf " + repo, true},
+		{"rm -rf " + link, true},
+		{"rm -rf " + filepath.Join(repo, "src"), true},
+		{"rm -rf " + filepath.Join(wt, "src"), true},
+		{"echo hi > " + log, false},
+		{"echo hi > " + filepath.Join(repo, "main.go"), true},
+		{"echo hi > " + filepath.Join(repo, ".git", "HEAD"), true},
+		{"bash -c 'echo hi > " + log + "'", false},
+	} {
+		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
+			t.Errorf("flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
+		}
+	}
+	t.Setenv("TMPDIR", tmp)
+	if flagBuiltin("rm -rf "+plain, cwd) != "" {
+		t.Error("TMPDIR root should be exempt")
+	}
+}
+
 // git reset --hard is flagged only when it would drop work that is not pushed.
 func TestFlagGitResetHard(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -218,7 +291,7 @@ func TestFlagGitResetHard(t *testing.T) {
 
 // A session with nobody to ask (a sub-agent) declines a flagged command.
 func TestUnaskedSessionRefusesFlaggedCommand(t *testing.T) {
-	victim := filepath.Join(t.TempDir(), "keep")
+	victim := filepath.Join(nonTempDir(t), "keep")
 	if err := os.Mkdir(victim, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -289,5 +362,97 @@ func TestDecisionModelFailureAsksTheUser(t *testing.T) {
 	}
 	if n := len(ledgerLines(t, s)); n != 4 {
 		t.Errorf("ledger has %d lines, want 4 (two tries per command)", n)
+	}
+}
+
+// nonTempDir makes a directory outside the system temp folder, where the
+// confirm gate still asks about rm -r. It lies in the package directory.
+func nonTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp(".", "victim-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = filepath.Abs(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	if inTemp(filepath.Join(d, "x")) {
+		t.Skip("the package directory is in the system temp folder")
+	}
+	return d
+}
+
+// flagWithin runs flagBuiltin, failing the test if it does not return.
+func flagWithin(t *testing.T, command, cwd string) string {
+	t.Helper()
+	done := make(chan string, 1)
+	go func() { done <- flagBuiltin(command, cwd) }()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(5 * time.Second):
+		t.Fatalf("flagBuiltin(%q) did not return", command)
+		return ""
+	}
+}
+
+func TestFlagBuiltinTmpdirRoot(t *testing.T) {
+	cwd := t.TempDir()
+	t.Setenv("TMPDIR", "/")
+	if flagWithin(t, "rm -rf /etc/ssl", cwd) == "" {
+		t.Error("rm -rf /etc/ssl with TMPDIR=/ was not flagged")
+	}
+}
+
+func TestFlagBuiltinTmpdirHoldsHome(t *testing.T) {
+	// A home outside every temp root: under the package directory, not /tmp.
+	base, err := os.MkdirTemp(".", "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err = filepath.Abs(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	if inTemp(filepath.Join(base, "x")) {
+		t.Skip("the package directory is under a temp folder")
+	}
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(filepath.Join(home, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "tmp", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, "notes", "a.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	for _, tc := range []struct {
+		name, tmpdir string
+		flagged      bool
+	}{
+		{"tmpdir is home", home, true},
+		{"tmpdir is parent of home", base, true},
+		{"tmpdir below home", filepath.Join(home, "tmp"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", home)
+			t.Setenv("TMPDIR", tc.tmpdir)
+			if tc.flagged {
+				if flagWithin(t, "rm -rf "+filepath.Join(home, "notes"), cwd) == "" {
+					t.Error("rm -rf in home was not flagged")
+				}
+				if flagWithin(t, "echo hi > "+file, cwd) == "" {
+					t.Error("> onto a file in home was not flagged")
+				}
+			} else if flagWithin(t, "rm -rf "+filepath.Join(home, "tmp", "x"), cwd) != "" {
+				t.Error("rm -rf below a TMPDIR under home was flagged")
+			}
+		})
 	}
 }

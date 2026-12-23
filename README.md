@@ -667,14 +667,18 @@ With the gate on, each command is checked before it runs:
 2. A short built-in list is flagged without asking the decision model:
    `rm -r` on anything but a relative path without `..` inside a build or
    cache directory (`build`, `dist`, `target`, `out`, `node_modules`,
-   `.cache`, ...), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
+   `.cache`, ...) or an absolute (or `~`) path below the system temp folder
+   (`/tmp`, `/private/tmp`, `/var/tmp`, `os.TempDir()`, `$TMPDIR`; not the
+   folder itself, nothing with a glob, `$`, backtick or `..`, no symlink, and
+   no directory with a `.git` in it or in a folder above it; a `.git` nested
+   deeper inside the target is not looked for), `git push --force` (`-f`, `--force-with-lease`, `--mirror`,
    `+branch`, `--delete`, `:branch`), `git filter-branch`,
    `git reset --hard` when the tree has uncommitted changes or commits no
    upstream has, `git checkout` and `git restore` of files, `git branch -D`,
    `git stash drop|clear`, `git clean` (except `-n`), `dd of=`, `mkfs`,
    `shred`, `truncate`, `rsync --delete*`, `docker system prune` and
    `docker volume rm|prune`, `> file` over an existing file outside the
-   working directory, `DROP TABLE|DATABASE|...` given to a database client
+   working directory (the system temp folder excepted, unless the file is in a git checkout there), `DROP TABLE|DATABASE|...` given to a database client
    (`psql`, `mysql`, `mariadb`, `sqlite3`, `duckdb`, `clickhouse-client`,
    as an argument, here-document or pipe), `kubectl delete` and
    `terraform destroy`. The command is parsed as shell (`mvdan.cc/sh`) and
@@ -688,7 +692,8 @@ With the gate on, each command is checked before it runs:
 3. Any other command is put to the decision model with its text and working
    directory: "Would this command delete data, rewrite git history that was
    pushed, or change something outside the working directory that cannot be
-   undone?" At or above `decision.confirm_threshold` (default 0.6) it is
+   undone?" with the note that writing or removing files in the system temp
+   folder does not count. At or above `decision.confirm_threshold` (default 0.6) it is
    flagged. This costs one decision-model call per command (recorded in the
    ledger). If the call fails it is tried once more (20 seconds each); if that
    fails too, the command is put to the client like a flagged one, with the
