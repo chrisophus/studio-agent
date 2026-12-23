@@ -18,7 +18,7 @@ const suggestMethod = "_studio-agent/suggest"
 const suggestBackoff = 5
 
 // suggestState is the suggestion shown in the empty input, as in Claude Code:
-// tab or → takes it, typing drops it.
+// tab or → takes it, typing hides it until the input is empty again.
 type suggestState struct {
 	ok      bool // the agent offers suggestions
 	text    string

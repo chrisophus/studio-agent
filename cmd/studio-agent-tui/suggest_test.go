@@ -38,21 +38,63 @@ func TestSuggestionShowsAndTabTakesIt(t *testing.T) {
 	}
 }
 
-// Typing drops the suggestion.
-func TestTypingDropsSuggestion(t *testing.T) {
+func keyRunes(m *model, s string) {
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+}
+
+func suggModel() *model {
 	m := newModel(nil, options{})
 	m.sid = "s"
 	m.sugg.gen = 1
 	m.showSuggestion(suggestMsg{gen: 1, sid: "s", text: "commit this"})
+	return m
+}
+
+// Typing hides the suggestion; emptying the input brings it back and tab takes it.
+func TestSuggestionComesBackWhenTypingIsDeleted(t *testing.T) {
+	m := suggModel()
 	if !strings.Contains(m.input.Placeholder, "commit this") {
 		t.Fatalf("placeholder %q", m.input.Placeholder)
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
-	if m.sugg.text != "" || m.sugg.ignored != 1 || m.input.Placeholder != mainPlaceholder {
-		t.Errorf("after typing: %+v %q", m.sugg, m.input.Placeholder)
+	keyRunes(m, "ab")
+	m.key(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.key(tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.input.Value() != "" || m.sugg.text != "commit this" || m.sugg.ignored != 0 || !strings.Contains(m.input.Placeholder, "commit this   (tab to use)") {
+		t.Fatalf("after deleting: %+v %q", m.sugg, m.input.Placeholder)
+	}
+	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	if m.input.Value() != "commit this" {
+		t.Errorf("tab filled %q", m.input.Value())
+	}
+}
+
+// Sending something else counts the suggestion as ignored and drops it.
+func TestSendingOverSuggestionDropsIt(t *testing.T) {
+	m := suggModel()
+	keyRunes(m, "other")
+	if m.sugg.text == "" || m.sugg.ignored != 0 {
+		t.Fatalf("typing changed it: %+v", m.sugg)
+	}
+	m.send("other")
+	if m.sugg.text != "" || m.sugg.ignored != 1 {
+		t.Errorf("after send: %+v", m.sugg)
+	}
+	m.input.Reset()
+	if strings.Contains(m.input.Placeholder, "commit this") {
+		t.Errorf("placeholder %q", m.input.Placeholder)
+	}
+}
+
+// A turn the person did not send drops the suggestion without counting it.
+func TestUnpromptedTurnDropsSuggestion(t *testing.T) {
+	m := suggModel()
+	keyRunes(m, "x")
+	m.Update(wokenMsg{sid: "s", running: true})
+	m.input.Reset()
+	if m.sugg.text != "" || m.sugg.ignored != 0 || strings.Contains(m.input.Placeholder, "commit this") {
+		t.Errorf("after turn: %+v %q", m.sugg, m.input.Placeholder)
 	}
 	// An answer for an older request is not shown.
-	m.input.Reset()
 	m.showSuggestion(suggestMsg{gen: 1, sid: "s", text: "late"})
 	if m.sugg.text != "" {
 		t.Errorf("a stale answer was shown")
