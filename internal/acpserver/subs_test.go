@@ -496,6 +496,9 @@ func TestRestoredForkCloseSticks(t *testing.T) {
 	if _, err := conn2.CloseSession(ctx, acp.CloseSessionRequest{SessionId: r.SessionId}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn2.Prompt(ctx, acp.PromptRequest{SessionId: r.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("more")}}); err == nil {
+		t.Error("a closed restored fork still takes a prompt")
+	}
 	conn3 := connectCaps(t, cfg, &idRecorder{}, caps)
 	if _, err := conn3.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
 		t.Fatal(err)

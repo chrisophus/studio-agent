@@ -357,6 +357,17 @@ func sessionDir(id acp.SessionId) (string, error) {
 
 func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	s.mu.Lock()
+	sess, open := s.sessions[id]
+	s.mu.Unlock()
+	if open {
+		return sess, nil
+	}
+	// The disk scan for forks runs before the server-wide lock is taken.
+	var forks []agent.SideThread
+	if s.subSessions {
+		forks = agent.OpenSideThreads(string(id))
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sess, ok := s.sessions[id]; ok {
 		return sess, nil
@@ -368,7 +379,7 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	if h, ok := agent.ReadHolder(dir); ok && h.PID != os.Getpid() {
 		return nil, invalid("session %s is held by an agent still running (pid %d); attach to it: studio-agent attach %s", id, h.PID, id)
 	}
-	sess, err := agent.Load(s.cfg, dir)
+	sess, err = agent.Load(s.cfg, dir)
 	if err != nil {
 		return nil, invalid("no session %s: %v", id, err)
 	}
@@ -377,7 +388,7 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	go s.wakeOnJobs(id, sess)
 	if s.subSessions {
 		sess.SetSubHost(subHost{s})
-		s.restoreForks(id, dir)
+		s.restoreForks(id, dir, forks)
 		if info := s.subOf[id]; info != nil && info.fork {
 			// A fork listed again after a restart, loaded to be driven.
 			sess.RefuseUnasked()
@@ -675,7 +686,10 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 	s.mu.Unlock()
 	if sess == nil && listed != nil && listed.fork {
 		// Listed again after a restart and never opened: load it to record the close.
-		sess, _ = s.get(p.SessionId)
+		var err error
+		if sess, err = s.get(p.SessionId); err != nil {
+			return acp.CloseSessionResponse{}, err
+		}
 	}
 	if sess != nil {
 		if listed != nil && listed.fork {
@@ -683,6 +697,11 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 			_ = sess.EndSide(agent.SideClosed)
 		}
 		sess.Close()
+		s.mu.Lock()
+		if s.sessions[p.SessionId] == sess {
+			delete(s.sessions, p.SessionId)
+		}
+		s.mu.Unlock()
 	}
 	s.dropSubs(ctx, p.SessionId)
 	s.forgetSub(p.SessionId)

@@ -236,13 +236,13 @@ func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agen
 // restoreForks lists again, as sub-agents of the session id read from dir, the
 // side threads on disk forked from it that were neither joined nor closed, as
 // idle forks (state "done") the driver can join. s.mu is held. The forks stay
-// on disk until the driver opens one.
-func (s *server) restoreForks(id acp.SessionId, dir string) {
+// on disk until the driver opens one. threads were read before s.mu was taken.
+func (s *server) restoreForks(id acp.SessionId, dir string, threads []agent.SideThread) {
 	known := map[acp.SessionId]bool{}
 	for _, i := range s.subs[id] {
 		known[i.id] = true
 	}
-	for _, t := range agent.OpenSideThreads(string(id)) {
+	for _, t := range threads {
 		fid := acp.SessionId(t.Meta.ID)
 		if known[fid] || s.subOf[fid] != nil {
 			continue
