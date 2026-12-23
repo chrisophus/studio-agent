@@ -535,3 +535,26 @@ func TestAJoinedForkLeavesTheList(t *testing.T) {
 		t.Errorf("/agents 2 opened %+v", m.viewing)
 	}
 }
+
+// TestDoneJobsLeaveTheAgentsList: jobs the agent says are done are not listed,
+// a line counts them, and /jobs all brings them back.
+func TestDoneJobsLeaveTheAgentsList(t *testing.T) {
+	m, _ := forkModel(t)
+	m.setJobs([]jobDetail{
+		{ID: 1, State: "exited", Command: "go test", Done: true},
+		{ID: 2, State: "running", Command: "sleep 60"},
+		{ID: 3, State: "exited", Command: "waiting for its turn"},
+	})
+	m.agentsOpen = true
+	v := m.agentsListView()
+	if strings.Contains(v, "go test") || !strings.Contains(v, "sleep 60") || !strings.Contains(v, "waiting for its turn") || !strings.Contains(v, "1 finished job") {
+		t.Errorf("list: %s", v)
+	}
+	if h := m.agentsListHeight(); h != 4 {
+		t.Errorf("height %d", h)
+	}
+	m.jobsCommand("all")
+	if v := m.agentsListView(); !strings.Contains(v, "go test") || strings.Contains(v, "finished job") {
+		t.Errorf("all: %s", v)
+	}
+}

@@ -591,6 +591,8 @@ and sub-agents started outside a session are unchanged.
   disk whose `forked_from` is that session and that were neither joined nor
   closed (`side_ended` in its `meta.json`), as `state: done` with `fork: true`, so a restart of
   the agent does not lose them; `_studio-agent/join` opens such a fork itself.
+  A fork whose `meta.json` is more than a day old is left out: it stays on disk,
+  not ended, and `/resume <id>` opens it.
 - **Steered.** `session/prompt` with `_meta.steer` on a running sub-agent steers
   it, as for a main session. `session/cancel` on its id stops it; the command
   that started it fails with "the sub-agent did not finish".
@@ -1590,6 +1592,7 @@ rejects it (or press the option's number).
 | `pgup` / `pgdn` | scroll |
 | `up` / `down` | with something queued here, `up` on the input's first row takes it back, as in Claude Code: every message the model has not read yet comes back into the input together, one a line, above what is typed there, to edit and send again as one message, or clear (a message the model has read already is too late, and a note says so); with no message waiting, a `/join` waiting for a fork's turn or a `/fork` waiting for the turn to end comes back instead. esc (or `ctrl+c`) stopping a turn also brings its queued messages back into the input. Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
 | `/agents` | list the sub-agents and switch to one (below) |
+| `/jobs` | open the agents and jobs list; `/jobs all` includes the finished jobs |
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
 | `/effort [value]` | the same for the `effort` option |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
@@ -1620,17 +1623,25 @@ While background jobs run, a dim line under the input box names them
 (`job 1: sleep 120`, or `jobs: 1: sleep 120 · 2: make test` for several); it is gone when none run. The
 TUI asks the agent every 2 seconds (`_studio-agent/jobs`, below).
 
-The agents and jobs list (`down` from an empty input) also lists every job of
-the session, finished ones too: `job 1 · running · 1m5s · make test`. Enter
+The agents and jobs list (`down` from an empty input) also lists the session's jobs:
+`job 1 · running · 1m5s · make test`. Enter
 on one opens its details: state, runtime, command, watch, log path and the
 end of its output in a box (as many lines as fit, up to 20; the whole output
 is in the log), refreshed each second. `x` stops a running job, `←` goes back
-to the list, and `esc`, `enter` or `space` close both. A job the user stops
+to the list, and `esc`, `enter` or `space` close both. A job leaves the list
+once it has ended, the agent has been given its end (no notice of it waits) and
+the turn that got the news has ended, as a finished sub-agent does; a job the
+user stops leaves as soon as it stops. A running job, and one whose end the
+agent has not heard, stay. A line `… 2 finished jobs (/jobs all)` counts the
+others, and `/jobs all` lists them again (`/jobs` hides them). Nothing is lost:
+the log stays, and `studio-agent job wait <id>` works. A job the user stops
 does not start a turn; the agent is told with the next message
 (`job 1 ...: stopped by the user`). The TUI gets the jobs from
 `_studio-agent/jobs` with `"details": true` (and `"output": true` for the open
 job), which adds `"details"`: a list of `{id, name, command, watch, state`
-(`running`, `exited` or `stopped`)`, exit, seconds, draining, log, output}`;
+(`running`, `exited` or `stopped`)`, exit, seconds, draining, done, log, output}`, `done` being what the
+list above hides (every client gets the agent's answer; the web client keeps
+such jobs behind its `jobs` chip);
 it stops one with `_studio-agent/job_stop` `{"sessionId", "id"}`. With an
 agent that has no details, jobs are listed but cannot be opened.
 

@@ -98,8 +98,14 @@ type subState struct {
 	agentsPick int
 	// jobs is every job of the session, from an agent that describes them;
 	// they follow the sub-agents in the list and enter opens jobView.
-	jobs    []jobDetail
-	jobView *jobView
+	jobs []jobDetail
+	// jobsRaw is what the agent described; jobs is it without the done jobs
+	// (the agent has dealt with them), unless allJobs (/jobs all). finished
+	// counts the ones left out.
+	jobsRaw  []jobDetail
+	allJobs  bool
+	finished int
+	jobView  *jobView
 	// mainReady is set when main's turn ended while a sub-agent was on screen.
 	mainReady bool
 }
@@ -382,9 +388,47 @@ func (m *model) agentsListHeight() int {
 		return 0
 	}
 	if m.jobs != nil {
-		return len(m.listed()) + 1 + len(m.jobs)
+		return len(m.listed()) + 1 + len(m.jobs) + m.finishedLine()
 	}
 	return len(m.listed()) + 1 + len(m.running)
+}
+
+// finishedLine is 1 when the list ends with the "finished jobs" line.
+func (m *model) finishedLine() int {
+	if m.finished > 0 {
+		return 1
+	}
+	return 0
+}
+
+// setJobs takes the agent's description of its jobs and keeps the ones to
+// list. A nil description (an older agent) stays nil.
+func (m *model) setJobs(details []jobDetail) {
+	m.jobsRaw = details
+	m.jobs, m.finished = details, 0
+	if details == nil || m.allJobs {
+		return
+	}
+	m.jobs = []jobDetail{}
+	for _, d := range details {
+		if d.Done {
+			m.finished++
+		} else {
+			m.jobs = append(m.jobs, d)
+		}
+	}
+}
+
+// jobsCommand handles /jobs all and /jobs: show every job, or only those the
+// agent has not dealt with.
+func (m *model) jobsCommand(arg string) {
+	m.allJobs = arg == "all"
+	m.setJobs(m.jobsRaw)
+	m.agentsPick = min(m.agentsPick, max(m.agentsPicks()-1, 0))
+	if !m.agentsOpen && (len(m.jobs) > 0 || m.finished > 0) {
+		m.agentsOpen, m.agentsPick = true, 0
+	}
+	m.layout()
 }
 
 // listed is the sub-agents the agents list shows: a fork that /join or /quit
@@ -447,6 +491,9 @@ func (m *model) agentsListView() string {
 		lines = append(lines, j.listLine())
 	}
 	picks := len(lines)
+	if m.finished > 0 {
+		lines = append(lines, fmt.Sprintf("… %d finished %s (/jobs all)", m.finished, plural(m.finished, "job", "jobs")))
+	}
 	if m.jobs == nil {
 		lines = append(lines, m.running...) // an older agent: jobs are listed, not chosen
 	}
@@ -479,7 +526,7 @@ func (m *model) switchTo(s *sub) {
 // openAgents opens the list of agents and jobs, if there is anything but main
 // to show. It says whether it did.
 func (m *model) openAgents() bool {
-	if (!m.subsOn || len(m.listed()) == 0) && len(m.running) == 0 && len(m.jobs) == 0 {
+	if (!m.subsOn || len(m.listed()) == 0) && len(m.running) == 0 && len(m.jobs) == 0 && m.finished == 0 {
 		return false
 	}
 	m.agentsOpen, m.agentsPick = true, 0

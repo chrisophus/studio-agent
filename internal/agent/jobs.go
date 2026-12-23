@@ -96,6 +96,9 @@ type job struct {
 	ended   time.Time
 	// stopped is set when the model stopped the job: its exit is no news.
 	stopped bool
+	// endSeq is the job set's turn count when the job ended (guarded by the
+	// job set's mutex).
+	endSeq int
 }
 
 // notice is one thing a job's watcher wants the model to know.
@@ -103,6 +106,8 @@ type notice struct {
 	job       int
 	text      string
 	delivered bool
+	// seq is the number of turns that had ended when it was delivered.
+	seq int
 	// quiet: news the user made (a stop), which rides with the next prompt
 	// but does not wake the agent.
 	quiet bool
@@ -116,6 +121,9 @@ type jobSet struct {
 	// starting is jobs whose slot is reserved and whose Start is not done.
 	starting int
 	notices  []notice
+	// turns counts the turns that have ended; a job is done once one has
+	// ended after the model heard of its end.
+	turns int
 	// changed is closed, and replaced, when a notice is added.
 	changed chan struct{}
 }
@@ -266,7 +274,7 @@ func (s *Session) takeNotices(id int) []string {
 		if n.delivered || (id != 0 && n.job != id) {
 			continue
 		}
-		n.delivered = true
+		n.delivered, n.seq = true, js.turns
 		out = append(out, n.text)
 	}
 	return out
@@ -416,6 +424,10 @@ func (s *Session) reapJob(j *job, wait func() error) {
 	j.ended = time.Now()
 	stopped := j.stopped
 	j.mu.Unlock()
+	js := s.jobSet()
+	js.mu.Lock()
+	j.endSeq = js.turns
+	js.mu.Unlock()
 	if !stopped {
 		// What the watcher had not judged yet (a failure halfway through
 		// a test run) comes before the exit, which shows only the end.
@@ -856,6 +868,10 @@ type JobDetail struct {
 	// Draining: bash has exited but a process it started still holds the output.
 	Draining bool   `json:"draining,omitempty"`
 	Log      string `json:"log"`
+	// Done: the job has ended, the model has been given its end and the turn
+	// that got the news has ended, or the user stopped it. Clients leave a
+	// done job out of their lists; the job and its log remain.
+	Done bool `json:"done,omitempty"`
 	// Output is the end of the job's log, at most jobDetailBytes, from a line start.
 	Output string `json:"output"`
 }
@@ -885,12 +901,45 @@ func (s *Session) JobDetails(output bool) []JobDetail {
 			d.Draining = j.draining()
 		}
 		d.Seconds = end.Sub(j.started).Seconds()
+		d.Done = d.State != "running" && !d.Draining && s.jobHeard(j)
 		if output {
 			d.Output = tailOfFile(j.log, jobDetailBytes)
 		}
 		out = append(out, d)
 	}
 	return out
+}
+
+// jobHeard says whether an ended job's news is dealt with: none of its
+// notices wait for the model, and a turn has ended since the model got the
+// last one (or since the job ended, when there was none). A stop by the user
+// is no news to wait for.
+func (s *Session) jobHeard(j *job) bool {
+	js := s.jobSet()
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	after := j.endSeq
+	for _, n := range js.notices {
+		if n.job != j.id {
+			continue
+		}
+		if n.quiet {
+			return true
+		}
+		if !n.delivered {
+			return false
+		}
+		after = max(after, n.seq)
+	}
+	return js.turns > after
+}
+
+// turnEnded counts a finished turn, for jobHeard.
+func (s *Session) turnEnded() {
+	js := s.jobSet()
+	js.mu.Lock()
+	js.turns++
+	js.mu.Unlock()
 }
 
 // tailOfFile is the last max bytes of the file, from a line start where

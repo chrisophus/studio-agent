@@ -274,6 +274,13 @@ a job running gets one harness note naming the jobs, so the model waits, stops
 them, or says they run. The note costs one more model call, and only on a turn
 that leaves a job running.
 
+Whether a client still lists a job is the agent's call, so every client agrees:
+`JobDetail.done` is set once the job has ended, none of its notices wait for
+the model, and a turn has ended since the model was given the last one (the
+turn counter in the job set; a stop by the user is done at once, its notice
+being quiet). Clients hide done jobs behind a count, as they hide a finished
+sub-agent; the job, its log and `job wait` stay.
+
 ## Approach and self-knowledge are in the prompt
 
 Kept sessions showed the agent opening every task the same way (it never
