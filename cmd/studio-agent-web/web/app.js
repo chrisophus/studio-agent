@@ -70,11 +70,31 @@ function connect(session) {
     try { msg = JSON.parse(e.data); } catch { return; }
     receive(msg);
   };
+  es.addEventListener('ping', () => { if (my === gen) heard = Date.now(); });
   es.onerror = () => {
     if (my !== gen) return;
+    if (es.readyState === EventSource.CLOSED) {
+      // The browser gave up: the server answered with an HTTP error, whose
+      // text EventSource does not show. Do not retry forever; offer the
+      // sessions sheet so another session or a new one can be chosen.
+      lost('The server refused the connection (is the session id in the address valid?).', false);
+      st.sid = '';
+      openSheet();
+      return;
+    }
     lost('', true);
   };
+  heard = Date.now();
 }
+
+// The server writes a ping event every 15 seconds. A stream that has said
+// nothing for far longer is dead (a phone that slept leaves sockets that never
+// report it), so it is opened anew.
+let heard = 0;
+const quietLimit = 45000;
+setInterval(() => {
+  if (es && wantOpen && Date.now() - heard > quietLimit) { retry = 0; lost('', true); }
+}, 5000);
 
 // lost ends the connection. With again it is opened anew, after a wait that
 // grows; without, a banner offers to.
@@ -733,7 +753,9 @@ if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit)
 
 // A phone ends a sleeping page's connection; coming back opens it again.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !es && wantOpen) { retry = 0; connect(st.sid); }
+  if (document.hidden || !wantOpen) return;
+  if (!es) { retry = 0; connect(st.sid); }
+  else if (Date.now() - heard > quietLimit) { retry = 0; lost('', true); }
 });
 
 // ---- the sessions sheet ----------------------------------------------------

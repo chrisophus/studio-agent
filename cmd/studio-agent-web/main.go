@@ -373,15 +373,26 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-tick.C:
-			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+			if _, err := io.WriteString(w, "event: ping\ndata: {}\n\n"); err != nil {
 				return
 			}
 			fl.Flush()
 		case line, ok := <-lines:
 			if !ok {
-				// The agent ended. Its input is closed so that wait returns.
+				// The agent's output ended. Its input is closed so that wait
+				// returns, but a kept agent may close its output (another client
+				// took it over) and go on running: wait only briefly then.
 				_ = p.in.Close()
-				detail, _ := json.Marshal(map[string]string{"error": p.wait()})
+				done := make(chan string, 1)
+				go func() { done <- p.wait() }()
+				var stderr string
+				select {
+				case stderr = <-done:
+				case <-time.After(2 * time.Second):
+				case <-r.Context().Done():
+					return
+				}
+				detail, _ := json.Marshal(map[string]string{"error": stderr})
 				fmt.Fprintf(w, "event: closed\ndata: %s\n\n", detail)
 				fl.Flush()
 				return
