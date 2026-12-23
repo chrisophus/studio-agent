@@ -17,6 +17,7 @@ import (
 
 func TestFlagBuiltin(t *testing.T) {
 	cwd := t.TempDir() // not a git repository
+	t.Setenv("HOME", nonTempDir(t))
 	for _, tc := range []struct {
 		command string
 		flagged bool
@@ -122,6 +123,22 @@ func TestFlagBuiltin(t *testing.T) {
 		{"setsid rm -rf x", true},
 		{"watch -n 2 rm -rf x", true},
 		{"stdbuf -o0 rm -rf x", true},
+		// Issue 292: the system temp folder.
+		{"rm -rf /tmp/foo /tmp/bar.out", false},
+		{"rm -rf /private/tmp/x", false},
+		{"rm -rf /var/tmp/x", false},
+		{`rm -rf "$TMPDIR"`, true},
+		{"rm -rf /tmp", true},
+		{"rm -rf /tmp/", true},
+		{"rm -rf /tmp/.", true},
+		{"rm -rf /tmp/*", true},
+		{"rm -rf /tmp/../etc", true},
+		{"rm -rf /tmp/$X", true},
+		{"rm -rf /tmp/foo /etc/x", true},
+		{"rm -rf ~/scratch", true},
+		{"rm -rf /var/log/x", true},
+		{"sh -c 'rm -rf /tmp/foo'", false},
+		{"ls /tmp/foo | xargs rm -rf", true},
 		{"git push --mirror", true},
 		{"git filter-branch --all", true},
 		{"rsync -a --delete a/ b/", true},
@@ -172,6 +189,50 @@ func TestFlagBuiltin(t *testing.T) {
 	}
 }
 
+func TestFlagBuiltinTempFolder(t *testing.T) {
+	cwd := "/"
+	tmp := t.TempDir()
+	plain := filepath.Join(tmp, "plain")
+	wt := filepath.Join(tmp, "wt")
+	repo := filepath.Join(tmp, "repo")
+	for _, d := range []string{plain, wt, filepath.Join(repo, ".git")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A linked worktree has a .git file.
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(tmp, "existing.log")
+	if err := os.WriteFile(log, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command string
+		flagged bool
+	}{
+		{"rm -rf " + plain, false},
+		{"rm -rf " + wt, true},
+		{"rm -rf " + repo, true},
+		{"rm -rf " + link, true},
+		{"echo hi > " + log, false},
+		{"bash -c 'echo hi > " + log + "'", false},
+	} {
+		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
+			t.Errorf("flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
+		}
+	}
+	t.Setenv("TMPDIR", tmp)
+	if flagBuiltin("rm -rf "+plain, cwd) != "" {
+		t.Error("TMPDIR root should be exempt")
+	}
+}
+
 // git reset --hard is flagged only when it would drop work that is not pushed.
 func TestFlagGitResetHard(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -218,7 +279,7 @@ func TestFlagGitResetHard(t *testing.T) {
 
 // A session with nobody to ask (a sub-agent) declines a flagged command.
 func TestUnaskedSessionRefusesFlaggedCommand(t *testing.T) {
-	victim := filepath.Join(t.TempDir(), "keep")
+	victim := filepath.Join(nonTempDir(t), "keep")
 	if err := os.Mkdir(victim, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -290,4 +351,23 @@ func TestDecisionModelFailureAsksTheUser(t *testing.T) {
 	if n := len(ledgerLines(t, s)); n != 4 {
 		t.Errorf("ledger has %d lines, want 4 (two tries per command)", n)
 	}
+}
+
+// nonTempDir makes a directory outside the system temp folder, where the
+// confirm gate still asks about rm -r. It lies in the package directory.
+func nonTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp(".", "victim-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = filepath.Abs(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	if inTemp(filepath.Join(d, "x")) {
+		t.Skip("the package directory is in the system temp folder")
+	}
+	return d
 }

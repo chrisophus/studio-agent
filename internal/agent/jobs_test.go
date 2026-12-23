@@ -386,7 +386,7 @@ func confirmJobSession(t *testing.T, answer *ConfirmAnswer, asked *int) *Session
 }
 
 func TestJobStartIsGated(t *testing.T) {
-	dir := t.TempDir()
+	dir := nonTempDir(t)
 	target := filepath.Join(dir, "x")
 	mk := func() {
 		if err := os.Mkdir(target, 0o755); err != nil {
@@ -438,7 +438,7 @@ func TestJobStartGateUsesTheJobsCwd(t *testing.T) {
 	reject := ConfirmReject
 	s.promptEv = &Events{Confirm: func(_ context.Context, r ConfirmRequest) ConfirmAnswer { got = r; return reject }}
 	other := t.TempDir()
-	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "rm -rf /tmp/x", Cwd: other})
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "rm -rf /var/log/x", Cwd: other})
 	if got.Cwd != other {
 		t.Errorf("confirm cwd = %q, want %q", got.Cwd, other)
 	}
