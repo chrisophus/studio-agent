@@ -886,6 +886,15 @@ summary as what to keep, the compact event has `reason` `topic` or `idle`,
 and the conversation is saved first like any compaction. Set
 `"no_idle_compact": true` to turn it off.
 
+**Saying what it does between model calls.** Neither the decision model's
+question nor the summary streams anything, so a prompt that starts with an
+idle compaction, or a turn that compacts near the limit, could look stalled
+for tens of seconds. The agent sends the client `_studio-agent/status`
+(`{"sessionId", "status"}`, a notification): `checking context` while the
+question is asked, `compacting context` while a summary is written, and `""`
+when that ends. The terminal client shows it in place of `Working…` and
+`working`.
+
 `compact_warn` must be above 0 and below `compact_at`, which is at most 1.
 Each warning and compaction is an event in the event log (below), and the cost
 of the summary is in the ledger like any helper's.
@@ -1469,6 +1478,7 @@ rejects it (or press the option's number).
 | `/effort [value]` | the same for the `effort` option |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
+| (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
 | `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
 | (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>` (between turns `idle, /join brings it back, /quit drops it`, with no turn count, since its turns would include its parent's), the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it leaves the agents list at once, keeping the other agents' numbers, and `/agents <n>` then only says it has ended and how to `-resume` it) and returns to main. `/join` while the fork works waits for its turn to end (`up` takes it back; esc stopping the fork puts it back in the input instead of running it). `/quit` in a fork ends the fork without a note, takes it off the list the same way and returns to main (in another sub-agent it only says `/main` goes back); `/quit` in main quits |

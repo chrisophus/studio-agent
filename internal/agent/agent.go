@@ -51,6 +51,12 @@ type Events struct {
 	// Checks is called when the decision model has answered the finish
 	// checks, whether or not any was flagged.
 	Checks func(answers []CheckAnswer)
+	// Status is called when the agent does something between model calls
+	// that the person would otherwise see as a stall: "checking context"
+	// while the decision model is asked whether to compact at the start of a
+	// prompt, "compacting context" while a summary is written, and "" when
+	// that ends.
+	Status func(status string)
 	// Tier is called when a session started with tier "auto" picks its tier,
 	// and when it moves to the strong tier.
 	Tier func(choice TierChoice)

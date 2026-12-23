@@ -154,6 +154,9 @@ type model struct {
 	// so it is shown once whichever of the start error and the death is first.
 	stderrAsked bool
 	busy        bool
+	// agentStatus is what the agent says it is doing between model calls
+	// (_studio-agent/status: "compacting context"), shown while busy.
+	agentStatus string
 	// unprompted is work the agent began on its own (a background job woke
 	// it); the usage update that ends such a turn clears it. turnFailed is
 	// whether the last turn ended in an error. reporter tells the terminal.
@@ -271,7 +274,7 @@ func workTick(gen int) tea.Cmd {
 // startWork begins the readout of a turn that has just started and returns
 // the command that keeps it ticking.
 func (m *model) startWork() tea.Cmd {
-	m.busySince, m.streamed = time.Now(), 0
+	m.busySince, m.streamed, m.agentStatus = time.Now(), 0, ""
 	return m.workTicker()
 }
 
@@ -580,6 +583,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case steeredMsg:
 		m.steered(msg)
+		return m, nil
+
+	case statusMsg:
+		if msg.sid == m.sid {
+			m.agentStatus = msg.status
+		}
 		return m, nil
 
 	case takeBackMsg:
@@ -1544,6 +1553,8 @@ func (m *model) statusLine() string {
 			parts = append(parts, "stopping…")
 		case m.perm != nil:
 			parts = append(parts, "waiting for you")
+		case m.busy && m.agentStatus != "":
+			parts = append(parts, m.agentStatus)
 		case m.busy:
 			parts = append(parts, "working")
 		default:
@@ -1636,7 +1647,11 @@ func (m *model) activityText() string {
 	case m.sess.working != "":
 		return workSty.Render(frame(m.busySince) + " " + m.sess.working)
 	case m.busy:
-		return workSty.Render(frame(m.busySince) + " Working… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
+		verb := "Working"
+		if m.agentStatus != "" {
+			verb = strings.ToUpper(m.agentStatus[:1]) + m.agentStatus[1:]
+		}
+		return workSty.Render(frame(m.busySince) + " " + verb + "… (" + workText(time.Since(m.busySince), m.streamed) + keys + ")")
 	case !m.lastDone.IsZero():
 		verb := "Worked"
 		if m.turnFailed {
