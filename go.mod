@@ -9,6 +9,7 @@ require (
 	github.com/charmbracelet/glamour v1.0.1
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/coder/acp-go-sdk v0.20.0
+	golang.org/x/image v0.38.0
 	mvdan.cc/sh/v3 v3.15.0
 )
 
@@ -26,7 +27,6 @@ require (
 	github.com/stretchr/testify v1.9.0 // indirect
 	github.com/yuin/goldmark v1.7.13 // indirect
 	github.com/yuin/goldmark-emoji v1.0.6 // indirect
-	golang.org/x/image v0.38.0 // indirect
 	golang.org/x/net v0.38.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 )

@@ -310,6 +310,14 @@ returns with a short note. Three choices:
   `forked_mark` in `meta.json`. A count alone would go stale when a compaction
   or an edit moves the messages, so the last message before the fork is
   identified by a hash and looked for again.
+- **A fork outlives the agent process.** The sub-agent list is memory only, so
+  loading a session with sub-sessions on lists again the side threads on disk
+  forked from it that were not joined or closed. Joining and closing write
+  `side_ended` to the fork's `meta.json`, which makes that a read of meta files. A fork without `side_tracked` (made
+  before `side_ended` existed) counts as joined when its ledger has a join with no
+  error that is not `usable: false`; a tracked fork never uses the ledger, since a
+  charged join may not have been delivered. A listed fork keeps the agent number
+  recorded for it in the parent's event log; one with none gets a new number.
 
 The terminal client keeps the session a fork came from parked: its updates and
 the end of its turn go to its own transcript while the side thread is on

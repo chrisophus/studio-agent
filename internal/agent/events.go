@@ -394,3 +394,24 @@ func LastSubNumber(dir string) int {
 	}
 	return last
 }
+
+// SubNumbers is the number RecordSubNumber gave to each sub-agent or fork
+// session id in the session in dir (the last one, if an id got several).
+func SubNumbers(dir string) map[string]int {
+	out := map[string]int{}
+	data, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		var e struct {
+			Type    string `json:"type"`
+			Session string `json:"session"`
+			N       int    `json:"n"`
+		}
+		if json.Unmarshal([]byte(line), &e) == nil && e.Type == "sub_number" && e.Session != "" {
+			out[e.Session] = e.N
+		}
+	}
+	return out
+}

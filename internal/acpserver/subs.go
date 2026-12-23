@@ -2,6 +2,7 @@ package acpserver
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -255,4 +256,37 @@ func (s *server) registerFork(parent acp.SessionId, parentDir string, fork *agen
 	s.subs[parent] = append(s.subs[parent], info)
 	s.prompted[id] = true
 	return info.number, true
+}
+
+// restoreForks lists again, as sub-agents of the session id read from dir, the
+// side threads on disk forked from it that were neither joined nor closed, as
+// idle forks (state "done") the driver can join. s.mu is held. The forks stay
+// on disk until the driver opens one. threads were read before s.mu was taken.
+func (s *server) restoreForks(id acp.SessionId, dir string, threads []agent.SideThread) {
+	known := map[acp.SessionId]bool{}
+	for _, i := range s.subs[id] {
+		known[i.id] = true
+	}
+	var numbers map[string]int
+	if len(threads) > 0 {
+		numbers = agent.SubNumbers(dir)
+	}
+	for _, t := range threads {
+		fid := acp.SessionId(t.Meta.ID)
+		if known[fid] || s.subOf[fid] != nil {
+			continue
+		}
+		task := t.Meta.Title
+		if !strings.HasPrefix(task, agent.ForkTitle) {
+			task = "fork: " + task
+		}
+		info := &subInfo{id: fid, parent: id, parentDir: dir, task: agent.CutBytes(task, 200), tier: t.Meta.Tier, started: t.Meta.Created, state: "done", fork: true}
+		// The number it had; one made before numbers were recorded gets a new one.
+		if info.number = numbers[t.Meta.ID]; info.number == 0 {
+			info.number = s.nextSubNumber(id, dir, t.Meta.ID)
+		}
+		s.subOf[fid] = info
+		s.subs[id] = append(s.subs[id], info)
+		s.prompted[fid] = true
+	}
 }

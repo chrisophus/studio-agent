@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -253,4 +257,77 @@ func (s *Session) setUnsaved(p *llm.Part) {
 	s.savedMu.Lock()
 	s.unsaved = p
 	s.savedMu.Unlock()
+}
+
+// Side thread endings, recorded in the fork's meta.json (Meta.SideEnded).
+const (
+	// SideJoined says the fork's note was brought back to its parent.
+	SideJoined = "joined"
+	// SideClosed says the driver closed or deleted the fork's session.
+	SideClosed = "closed"
+)
+
+// EndSide records in meta.json that the side thread was joined or closed, so
+// that a restarted agent does not list it again (see OpenSideThreads). The
+// caller makes sure no prompt runs on the session.
+func (s *Session) EndSide(how string) error {
+	if s.Meta.ForkedFrom == "" || s.Meta.SideEnded != "" {
+		return nil
+	}
+	s.Meta.SideEnded = how
+	return s.save()
+}
+
+// SideThread is a side thread kept on disk.
+type SideThread struct {
+	Meta Meta
+	Dir  string
+}
+
+// OpenSideThreads lists the side threads on disk forked from the session
+// parent that were neither joined nor closed, oldest first. A fork joined
+// before meta.json recorded the ending (no SideTracked) counts as joined when
+// its ledger has a join that did not fail and is usable; for the others the
+// ledger is not used, as a join charge does not show the note was delivered.
+func OpenSideThreads(parent string) []SideThread {
+	root := filepath.Join(Home(), "sessions")
+	entries, _ := os.ReadDir(root)
+	var out []SideThread
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		sum, err := Peek(dir)
+		m := sum.Meta
+		if err != nil || m.ForkedFrom != parent || m.ID != e.Name() || !strings.HasPrefix(m.Title, ForkTitle) || m.SideEnded != "" {
+			continue
+		}
+		if !m.SideTracked && ledgerJoined(dir) {
+			continue
+		}
+		out = append(out, SideThread{Meta: m, Dir: dir})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Meta.Created.Before(out[j].Meta.Created) })
+	return out
+}
+
+// ledgerJoined reports whether the ledger in dir has a join that did not fail
+// and was not marked unusable.
+func ledgerJoined(dir string) bool {
+	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var e struct {
+			Kind   string `json:"kind"`
+			Error  string `json:"error"`
+			Usable *bool  `json:"usable"`
+		}
+		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Kind == "join" && e.Error == "" && (e.Usable == nil || *e.Usable) {
+			return true
+		}
+	}
+	return false
 }

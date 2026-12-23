@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -406,6 +407,127 @@ func TestForkAsSubIsListed(t *testing.T) {
 	}
 }
 
+// A fork that was neither joined nor closed is listed again, and can be
+// joined, after the agent restarts and the parent is resumed; one that was
+// joined or closed is not.
+func TestForksSurviveARestart(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "the parent answers"},
+		fakellm.Step{Text: "the fork found the cause"},
+		fakellm.Step{Text: "NOTE: the cause is in parse.go"},
+	)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	var caps acp.ClientCapabilities
+	caps.Meta = meta(map[string]any{"subSessions": true})
+	conn := connectCaps(t, cfg, &idRecorder{}, caps)
+	cwd := t.TempDir()
+	parent := newSession(t, conn, cwd, nil).SessionId
+	send(t, conn, parent, "main work")
+	ctx := context.Background()
+	asSub := func(task string) acp.SessionId {
+		r, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{},
+			Meta: acp.Meta{"asSub": json.RawMessage("true"), "sideThread": json.RawMessage("true"), "task": json.RawMessage(strconv.Quote(task))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.SessionId
+	}
+	open, closed := asSub("open one"), asSub("closed one")
+	send(t, conn, open, "why does it fail?")
+	if _, err := conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: closed}); err != nil {
+		t.Fatal(err)
+	}
+	before := listSubs(t, conn, parent)
+	if len(before) != 1 || before[0].Number == 0 {
+		t.Fatalf("subs before the restart: %+v", before)
+	}
+
+	// The agent restarts: a new server over the same sessions on disk.
+	conn2 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn2.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	got := listSubs(t, conn2, parent)
+	if len(got) != 1 || got[0].SessionId != string(open) || got[0].State != "done" || !got[0].Fork || !strings.HasPrefix(got[0].Task, "fork: ") {
+		t.Fatalf("subs after the restart: %+v", got)
+	}
+	if got[0].Number != before[0].Number {
+		t.Errorf("restored fork is agent %d, was %d", got[0].Number, before[0].Number)
+	}
+	later, err := conn2.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}, Meta: acp.Meta{"asSub": json.RawMessage("true"), "task": json.RawMessage(`"later"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var laterN int
+	if err := json.Unmarshal(later.Meta["agentNumber"], &laterN); err != nil || laterN <= before[0].Number {
+		t.Errorf("a fork after the restart is agent %d (%v), want above %d", laterN, err, before[0].Number)
+	}
+	// Closed again, so the joined-fork check below sees only the joined one.
+	if _, err := conn2.CloseSession(ctx, acp.CloseSessionRequest{SessionId: later.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := join(t, conn2, map[string]any{"sessionId": open, "parentSessionId": parent})
+	if err != nil || r.Delivered != "conversation" || !strings.Contains(r.Summary, "NOTE: the cause is in parse.go") {
+		t.Fatalf("join after the restart: %+v (%v)", r, err)
+	}
+
+	// A joined fork is not listed by yet another restart.
+	conn3 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn3.LoadSession(ctx, acp.LoadSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn3, parent); len(got) != 0 {
+		t.Errorf("a joined fork is listed again: %+v", got)
+	}
+}
+
+func TestRestoredForkCloseSticks(t *testing.T) {
+	llm.Retries = 0
+	f := fakellm.New(t, fakellm.Step{Text: "the parent answers"})
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	var caps acp.ClientCapabilities
+	caps.Meta = meta(map[string]any{"subSessions": true})
+	conn := connectCaps(t, cfg, &idRecorder{}, caps)
+	cwd := t.TempDir()
+	parent := newSession(t, conn, cwd, nil).SessionId
+	send(t, conn, parent, "main work")
+	ctx := context.Background()
+	r, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"asSub": json.RawMessage("true"), "sideThread": json.RawMessage("true"), "task": json.RawMessage(`"x"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn2 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn2.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn2, parent); len(got) != 1 {
+		t.Fatalf("restored forks: %+v", got)
+	}
+	if _, err := conn2.CloseSession(ctx, acp.CloseSessionRequest{SessionId: r.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn2.Prompt(ctx, acp.PromptRequest{SessionId: r.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("more")}}); err == nil {
+		t.Error("a closed restored fork still takes a prompt")
+	}
+	conn3 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn3.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSubs(t, conn3, parent); len(got) != 0 {
+		t.Errorf("a closed fork is listed again: %+v", got)
+	}
+}
+
 // An agent number is never reused in a session: not after the fork ended, and
 // not after the agent restarted (a new server on the same home).
 func TestAgentNumbersSurviveARestart(t *testing.T) {
@@ -447,10 +569,66 @@ func TestAgentNumbersSurviveARestart(t *testing.T) {
 	if _, err := conn2.LoadSession(ctx, acp.LoadSessionRequest{SessionId: parent.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := listSubs(t, conn2, parent.SessionId); len(got) != 0 {
+	// The forks were never joined or closed: listed again, with their numbers.
+	if got := listSubs(t, conn2, parent.SessionId); len(got) != 2 || got[0].Number != 1 || got[1].Number != 2 {
 		t.Fatalf("a restarted agent lists %v", got)
 	}
 	if got := asSub(conn2, parent.SessionId, "three"); got.Number != 3 {
 		t.Errorf("the fork after a restart is agent %d, want 3", got.Number)
+	}
+}
+
+// A fork made before agent numbers were recorded is listed again with a number
+// of its own, which no fork made afterwards shares.
+func TestRestoredForkWithoutANumberGetsOne(t *testing.T) {
+	llm.Retries = 0
+	f := fakellm.New(t, fakellm.Step{Text: "the parent answers"})
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	var caps acp.ClientCapabilities
+	caps.Meta = meta(map[string]any{"subSessions": true})
+	conn := connectCaps(t, cfg, &idRecorder{}, caps)
+	cwd := t.TempDir()
+	parent := newSession(t, conn, cwd, nil).SessionId
+	send(t, conn, parent, "main work")
+	ctx := context.Background()
+	r, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{},
+		Meta: acp.Meta{"asSub": json.RawMessage("true"), "sideThread": json.RawMessage("true"), "task": json.RawMessage(`"x"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The parent's log as an older build left it: no sub_number events.
+	log := filepath.Join(agent.Home(), "sessions", string(parent), agent.EventsFile)
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if l != "" && !strings.Contains(l, `"sub_number"`) {
+			kept = append(kept, l)
+		}
+	}
+	if err := os.WriteFile(log, []byte(strings.Join(kept, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn2 := connectCaps(t, cfg, &idRecorder{}, caps)
+	if _, err := conn2.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	got := listSubs(t, conn2, parent)
+	if len(got) != 1 || got[0].SessionId != string(r.SessionId) || got[0].Number <= 0 {
+		t.Fatalf("restored forks: %+v", got)
+	}
+	later, err := conn2.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: parent, Cwd: cwd, McpServers: []acp.McpServer{}, Meta: acp.Meta{"asSub": json.RawMessage("true"), "task": json.RawMessage(`"later"`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := json.Unmarshal(later.Meta["agentNumber"], &n); err != nil || n == got[0].Number || n <= 0 {
+		t.Errorf("a fork after the restore is agent %d (%v), the restored one is %d", n, err, got[0].Number)
 	}
 }

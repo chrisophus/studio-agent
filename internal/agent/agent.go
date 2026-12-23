@@ -163,6 +163,12 @@ type Meta struct {
 	ForkedFrom string `json:"forked_from,omitempty"`
 	ForkedAt   int    `json:"forked_at,omitempty"`
 	ForkedMark string `json:"forked_mark,omitempty"`
+	// SideEnded is how a side thread ended (SideJoined, SideClosed), "" while
+	// it is open: a restarted agent lists only the open ones.
+	SideEnded string `json:"side_ended,omitempty"`
+	// SideTracked says the fork is a side thread made by a build that records
+	// SideEnded; without it a join in the ledger counts (see OpenSideThreads).
+	SideTracked bool `json:"side_tracked,omitempty"`
 	// Queued are the steers no model call has read yet. They are saved with the
 	// session so a stopped process does not lose them; Load queues them again.
 	Queued []QueuedSteer `json:"queued,omitempty"`
@@ -494,7 +500,9 @@ func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), Meta: src.Meta, cfg: cfg, client: src.client, messages: src.messages, mcpServers: src.mcpServers}
 	s.Meta.ID = id
 	s.Meta.Labels = maps.Clone(src.Meta.Labels)
+	s.Meta.SideEnded, s.Meta.SideTracked = "", false
 	if side {
+		s.Meta.SideTracked = true
 		s.Meta.Created = time.Now().UTC()
 		s.Meta.Usage, s.Meta.Cost, s.Meta.CostUnknown, s.Meta.ActiveMS = llm.Usage{}, 0, false, 0
 		title := src.Meta.Title

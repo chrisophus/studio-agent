@@ -508,7 +508,10 @@ original's files, so the original can be deleted (the rewrite costs the fork one
 prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
 A fork's `meta.json` names the session it came from and where it started:
 `forked_from`, `forked_at` (how many messages it started with) and
-`forked_mark` (which identifies the last of them).
+`forked_mark` (which identifies the last of them). Joining the side thread or
+closing its session adds `side_ended` (`joined` or `closed`); `side_tracked` marks a
+side thread made by a build that does this. For one without it (made before),
+a successful `join` in its `ledger.jsonl` counts as joined.
 
 **Forking a session that is working.** `session/fork` of a session that is
 working on a prompt is not refused: the fork is made from what the session
@@ -581,6 +584,10 @@ and sub-agents started outside a session are unchanged.
   highest one and a fork's number is never reused. A fork made `asSub` says its
   number in the reply's `_meta.agentNumber`. `state`
   is `running`, `done`, `failed` or `cancelled`; `task` is the first 200 characters.
+  A session loaded or resumed from disk lists again the side-thread forks on
+  disk whose `forked_from` is that session and that were neither joined nor
+  closed (`side_ended` in its `meta.json`), as `state: done` with `fork: true`, so a restart of
+  the agent does not lose them; `_studio-agent/join` opens such a fork itself.
 - **Steered.** `session/prompt` with `_meta.steer` on a running sub-agent steers
   it, as for a main session. `session/cancel` on its id stops it; the command
   that started it fails with "the sub-agent did not finish".
