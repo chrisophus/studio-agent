@@ -59,6 +59,9 @@ type server struct {
 
 	mu   sync.Mutex
 	hubs map[string]*hubRef
+	// opening has a lock for each session a page is opening, so that two
+	// pages that open one session at once get one agent (see stream).
+	opening map[string]*sync.Mutex
 }
 
 func main() {
@@ -131,7 +134,7 @@ func run() error {
 }
 
 func newServer(cwd string, allow []string) *server {
-	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, hubs: map[string]*hubRef{}, token: newID()}
+	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, hubs: map[string]*hubRef{}, opening: map[string]*sync.Mutex{}, token: newID()}
 	s.tell = s.notify
 	if h, err := os.Hostname(); err == nil {
 		s.hosts[strings.ToLower(h)] = true
@@ -253,19 +256,33 @@ func startShare(path, session string, acpFlags []string) (*shareConn, error) {
 	}
 	tail := &tailBuf{}
 	cmd.Stderr = tail
+	// The agent outlives this server: in a session of its own, an interrupt
+	// typed at the server's terminal does not reach it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	// The agent outlives its page; it is not killed, only waited for.
 	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
-	return newShareConn(in, out, func() { _ = in.Close() }, func() string {
+	hung := make(chan struct{})
+	c := newShareConn(in, out, func() { _ = in.Close(); close(hung) }, func() string {
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
 		}
 		return tail.String()
-	}), nil
+	})
+	// It is not killed, only waited for, and only once its output has been
+	// read to the end or given up: Wait closes the pipe, and what was still
+	// unread in it (the hub's last line) would be lost.
+	go func() {
+		select {
+		case <-c.eof:
+		case <-hung:
+		}
+		_ = cmd.Wait()
+		close(done)
+	}()
+	return c, nil
 }
 
 // dialShare connects to an agent's sharing socket.

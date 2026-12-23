@@ -1760,7 +1760,10 @@ says so and offers to take it back. The agent exits when no page has shown
 it for 10 minutes and no turn is running (24 hours at most; a minute for one
 with no session); the next page starts one and loads the session. The log
 is the agent's, kept in memory, up to 32 MB a session: a restart of this
-server loses nothing, and the pages read on when it is back.
+server loses nothing, and the pages read on when it is back. That needs the
+agents to survive the server: each runs in a session of its own, so an
+interrupt typed at the server does not reach them, but a systemd unit kills
+its whole control group by default. Give the unit `KillMode=process`.
 
 **Notifications.** While no page is open on a session, the server sends a
 push notice when its turn ends or fails, or a command waits for your answer;

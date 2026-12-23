@@ -36,10 +36,12 @@ import (
 // goes on when that client leaves, like one asked to with DetachMethod.
 func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.WriteCloser) error {
 	s := newServer(ctx, cfg)
-	OnDetach()
+	// Before OnDetach, which takes stderr away from the client that
+	// started the agent: it should see why there is no socket.
 	if err := s.listen(); err != nil {
 		return err
 	}
+	OnDetach()
 	go func() {
 		s.serveShared(in, out)
 		_ = out.Close()

@@ -249,3 +249,27 @@ func TestReplacedHubIsGone(t *testing.T) {
 		t.Error("a new page got the old hub")
 	}
 }
+
+// Pages that open one session together get one agent: the server starts
+// `studio-agent share` for the first, and the others reach the hub it found.
+func TestPagesOpeningOneSessionTogetherShareAnAgent(t *testing.T) {
+	_, srv, h := rigWith(t, silent)
+	conns := make(chan string, 6)
+	for i := 0; i < 6; i++ {
+		go func() {
+			_, _, conn := open(t, srv, "?session="+sess)
+			conns <- conn
+		}()
+	}
+	first := <-conns
+	for i := 1; i < 6; i++ {
+		if c := <-conns; c != first {
+			t.Errorf("a page got hub %q, the first %q", c, first)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.starts != 1 {
+		t.Errorf("studio-agent share was run %d times, want once", h.starts)
+	}
+}

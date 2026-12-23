@@ -39,11 +39,14 @@ type shareConn struct {
 	// started for the connection wrote there, once it has ended.
 	close  func()
 	stderr func() string
+	// eof is closed when a read has failed: the hub's lines are at an end.
+	eof     chan struct{}
+	eofOnce sync.Once
 }
 
 func newShareConn(in io.Writer, out io.Reader, hangUp func(), stderr func() string) *shareConn {
 	var once sync.Once
-	return &shareConn{in: in, out: bufio.NewReaderSize(out, 64<<10), close: func() { once.Do(hangUp) }, stderr: stderr}
+	return &shareConn{in: in, out: bufio.NewReaderSize(out, 64<<10), close: func() { once.Do(hangUp) }, stderr: stderr, eof: make(chan struct{})}
 }
 
 func (c *shareConn) write(v any) error {
@@ -87,6 +90,7 @@ func (c *shareConn) read() (hubLine, error) {
 		for {
 			part, more, err := c.out.ReadLine()
 			if err != nil {
+				c.eofOnce.Do(func() { close(c.eof) })
 				return l, err
 			}
 			line = append(line, part...)
@@ -109,38 +113,82 @@ func (c *shareConn) read() (hubLine, error) {
 type hubRef struct {
 	id     string
 	socket string
-	w      *shareConn
-	gone   chan struct{} // closed when the watcher's connection ended
+	// session is the session a page asked for when it reached the hub, ""
+	// for a hub reached for a new session.
+	session string
+	w       *shareConn
+	gone    chan struct{} // closed when the watcher's connection ended
 
 	mu      sync.Mutex
 	calls   map[string]chan hubLine
 	callSeq int
 }
 
+// helloWait is how long a hub is given to answer a connection's first line.
+var helloWait = 10 * time.Second
+
 // watch is the server's connection to a hub, made when the first page
-// reaches the hub.
-func (s *server) watch(id, socket string) (*hubRef, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ref := s.hubs[id]; ref != nil {
+// reaches the hub. session is the session that page asked for.
+func (s *server) watch(id, socket, session string) (*hubRef, error) {
+	if ref := s.hub(id); ref != nil {
 		return ref, nil
 	}
+	// Not under s.mu: an agent that does not answer must not hold up the
+	// pages of the others.
 	c, err := s.dial(socket)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.write(map[string]any{"hub": id, "watch": true}); err != nil {
-		c.close()
-		return nil, err
+	t := time.AfterFunc(helloWait, c.close)
+	err = c.write(map[string]any{"hub": id, "watch": true})
+	var l hubLine
+	if err == nil {
+		l, err = c.read()
 	}
-	if l, err := c.read(); err != nil || l.Hello == nil {
+	if !t.Stop() || err != nil || l.Hello == nil {
 		c.close()
 		return nil, errors.New("the agent's hub has gone")
 	}
-	ref := &hubRef{id: id, socket: socket, w: c, gone: make(chan struct{}), calls: map[string]chan hubLine{}}
+	ref := &hubRef{id: id, socket: socket, session: session, w: c, gone: make(chan struct{}), calls: map[string]chan hubLine{}}
+	s.mu.Lock()
+	if have := s.hubs[id]; have != nil {
+		s.mu.Unlock()
+		c.close() // another page reached the hub meanwhile
+		return have, nil
+	}
 	s.hubs[id] = ref
+	s.mu.Unlock()
 	go s.watching(ref)
 	return ref, nil
+}
+
+// lockOpening makes the pages that open one session take turns, from the
+// start of its agent until the server knows the agent's hub. The session's
+// own record of its agent is written only once the session has loaded, so
+// without this two pages that open it together would each start an agent.
+func (s *server) lockOpening(session string) (unlock func()) {
+	s.mu.Lock()
+	m := s.opening[session]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.opening[session] = m
+	}
+	s.mu.Unlock()
+	m.Lock()
+	var once sync.Once
+	return func() { once.Do(m.Unlock) }
+}
+
+// hubOf is a hub a page reached by asking for the session, or nil.
+func (s *server) hubOf(session string) *hubRef {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ref := range s.hubs {
+		if ref.session == session {
+			return ref
+		}
+	}
+	return nil
 }
 
 // watching reads a watcher's connection until it ends: the answers to the
@@ -240,6 +288,7 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	again := q.Get("conn")
 	hello := map[string]any{"hub": "", "after": -1}
+	opened := func() {} // lets the next page that opens this session go on
 	var c *shareConn
 	var err error
 	if again != "" {
@@ -262,11 +311,25 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "that connection has gone", http.StatusGone)
 			return
 		}
-	} else if c, err = s.start(session); err != nil {
-		http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
-		return
+	} else {
+		if session != "" {
+			// One page at a time, until the hub is known (see lockOpening).
+			opened = s.lockOpening(session)
+			if ref := s.hubOf(session); ref != nil {
+				c, err = s.dial(ref.socket)
+			}
+		}
+		if c == nil || err != nil {
+			c, err = s.start(session)
+		}
+		if err != nil {
+			opened()
+			http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	defer c.close()
+	defer opened() // if the stream ends before its hub was known
 
 	sse := func() {
 		hd := w.Header()
@@ -299,11 +362,23 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		closed()
 		return
 	}
-	if _, err := s.watch(first.Hello.Hub, first.Hello.Socket); err != nil {
-		http.Error(w, "could not reach the agent again: "+err.Error(), http.StatusInternalServerError)
+	asked := ""
+	if again == "" {
+		asked = session
+	}
+	_, err = s.watch(first.Hello.Hub, first.Hello.Socket, asked)
+	opened()
+	if again != "" && err != nil {
+		http.Error(w, "that connection has gone", http.StatusGone)
 		return
 	}
 	sse()
+	if err != nil {
+		// The hub was replaced between the two connections: start over.
+		io.WriteString(w, "event: gap\ndata: {}\n\n")
+		fl.Flush()
+		return
+	}
 	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"upto\":%d}\n\n", first.Hello.Hub, first.Hello.Upto)
 	fl.Flush()
 

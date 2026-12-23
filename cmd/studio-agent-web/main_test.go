@@ -78,6 +78,7 @@ type host struct {
 	agents   map[string]*hostAgent // by socket
 	sessions map[string]*hostAgent
 	conns    int
+	starts   int // how often `studio-agent share` was run
 }
 
 type hostAgent struct {
@@ -137,6 +138,7 @@ func (a *hostAgent) connect() *shareConn {
 
 func (h *host) start(session string) (*shareConn, error) {
 	h.mu.Lock()
+	h.starts++
 	a := h.sessions[session]
 	fail := h.fail
 	h.fail = false
