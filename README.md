@@ -700,6 +700,20 @@ With the gate on, each command is checked before it runs:
    reason "the decision model could not judge it (...)", so a slow or broken
    decision model does not open the gate.
 
+4. With a decision model, a flagged command is first checked against what the
+   person asked for: the decision model gets the person's latest message (the
+   prompt that started the turn, or a later steer), the agent's reply just
+   before it (so "yes, delete it" makes sense), the command and why it was
+   flagged, and is asked "Did the person's latest message explicitly ask for
+   what this command does, to these targets? ..." At 0.9 or above the command
+   runs without asking, its output starts with
+   `[confirm] Run without asking: your latest message asked for it (...)`,
+   and the event log has a `confirm` event with `answer: "asked"`. Only text a
+   person wrote counts: a `[harness]` prompt (a job's news) clears it, a
+   sub-agent's task never counts, and a turn with no client to ask refuses as
+   before. If the check fails, the person is asked. It costs one more
+   decision-model call, only for a flagged command.
+
 A flagged command is put to the client with `session/request_permission`
 (allow once, allow for this session, reject). Allow for this session covers
 that exact command text only, until the agent restarts. When it is rejected,
@@ -1582,8 +1596,11 @@ the replies stand out; the latest turn shows in full. A command that starts with
 command, dim (`in <dir>`), only when it is not where the command before ran;
 `ctrl+o` shows commands as they were run. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
-box: `y` allows it once, `a` allows that command for the session, `n` or `esc`
-rejects it (or press the option's number).
+box: `y` or `enter` allows it once, `a` allows that command for the session,
+`n` or `esc` rejects it (or press the option's number). `enter` answers only
+once the box has been up for 0.7 seconds with no other key pressed, so an
+enter meant to send the message you were typing does not allow a command you
+did not read.
 
 | key | does |
 | --- | --- |
