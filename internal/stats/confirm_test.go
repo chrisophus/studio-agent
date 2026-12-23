@@ -42,6 +42,7 @@ func TestConfirmReport(t *testing.T) {
 	})
 	b := writeSession(t, "b", []string{
 		`{"type":"confirm","command":"cat","flagged":false,"by":"model","p":0.3,"threshold":0.5}`,
+		`{"type":"confirm","command":"rm -rf q","flagged":true,"by":"list","reason":"rm","answer":"no_prompt"}`,
 		`{"type":"confirm","command":"git branch -D q","flagged":true,"by":"list","reason":"git branch -D deletes a branch that may not be merged","answer":"allow_session"}`,
 	})
 	c := writeSession(t, "c", []string{`{"type":"prompt","phase":"start"}`})
@@ -49,20 +50,29 @@ func TestConfirmReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Sessions[0].Confirm != nil && rep.Sessions[0].ID == "c" {
-		t.Error("a session without confirm events has a confirm summary")
+	found := false
+	for _, s := range rep.Sessions {
+		if s.ID == "c" {
+			found = true
+			if s.Confirm != nil {
+				t.Error("a session without confirm events has a confirm summary")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("session c missing from the report")
 	}
 	cf := rep.Totals.Confirm
 	if cf == nil {
 		t.Fatal("no confirm totals")
 	}
-	if cf.Prompts != 7 || cf.By["list"] != 4 || cf.By["model"] != 2 || cf.By["model_error"] != 1 {
+	if cf.Prompts != 8 || cf.By["list"] != 5 || cf.By["model"] != 2 || cf.By["model_error"] != 1 {
 		t.Errorf("prompts %d by %v", cf.Prompts, cf.By)
 	}
-	if cf.Answers["allow_once"] != 2 || cf.Answers["allow_session"] != 2 || cf.Answers["reject"] != 2 || cf.Answers["asked"] != 1 {
+	if cf.Answers["allow_once"] != 2 || cf.Answers["allow_session"] != 2 || cf.Answers["reject"] != 2 || cf.Answers["asked"] != 1 || cf.Answers["no_prompt"] != 1 {
 		t.Errorf("answers %v", cf.Answers)
 	}
-	if want := 2.0 / 7; cf.RejectRate < want-1e-9 || cf.RejectRate > want+1e-9 {
+	if want := 2.0 / 6; cf.RejectRate < want-1e-9 || cf.RejectRate > want+1e-9 {
 		t.Errorf("reject rate %v", cf.RejectRate)
 	}
 	if cf.Reasons["git branch -D deletes a branch that may not be merged"] != 3 || cf.Reasons["worktree"] != 1 {
@@ -86,8 +96,8 @@ func TestConfirmReport(t *testing.T) {
 	if err := WriteText(&out, rep); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"Confirm gate: 7 prompts, reject rate 29% (2 of 7)", "by: list 4, model 2, model_error 1",
-		"answers: allow_once 2, allow_session 2, reject 2, asked 1", "3  git branch -D deletes", "-0.10 to limit", "limit to +0.10"} {
+	for _, s := range []string{"Confirm gate: 8 flagged, reject rate 33% (2 of 6 put to a person)", "by: list 5, model 2, model_error 1",
+		"answers: allow_once 2, allow_session 2, reject 2, asked 1, no_prompt 1", "3  git branch -D deletes", "-0.10 to limit", "limit to +0.10"} {
 		if !strings.Contains(out.String(), s) {
 			t.Errorf("text lacks %q:\n%s", s, out.String())
 		}

@@ -259,7 +259,12 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if ctx.Err() != nil {
 		answer = ConfirmReject
 	}
-	f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": string(answer)}
+	logged := string(answer)
+	if ev.Confirm == nil {
+		// No one was asked: stats must not count this as the person's refusal.
+		logged = "no_prompt"
+	}
+	f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": logged}
 	if by == "model" {
 		f["p"], f["threshold"] = p, s.confirmThreshold()
 	}

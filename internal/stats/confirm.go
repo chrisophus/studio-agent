@@ -21,10 +21,12 @@ type Confirm struct {
 	// "model_error".
 	By map[string]int `json:"by"`
 	// Answers counts them by answer: "allow_once", "allow_session", "reject",
-	// "asked" (the person's own message asked for it), "unattended". An event
-	// without an answer counts as "none".
+	// "asked" (the person's own message asked for it), "unattended",
+	// "no_prompt" (refused, no one to ask). An event without an answer counts
+	// as "none".
 	Answers map[string]int `json:"answers"`
-	// RejectRate is the share of the flagged commands that were rejected.
+	// RejectRate is the share of rejects among the commands a person
+	// answered at a prompt (allow_once, allow_session, reject).
 	RejectRate float64 `json:"reject_rate"`
 	// Reasons counts the commands the built-in list flagged by its reason.
 	Reasons map[string]int `json:"list_reasons,omitempty"`
@@ -105,9 +107,15 @@ func (c *Confirm) add(e agent.Event) {
 }
 
 func (c *Confirm) finish() {
-	if c.Prompts > 0 {
-		c.RejectRate = float64(c.Answers["reject"]) / float64(c.Prompts)
+	if n := c.decided(); n > 0 {
+		c.RejectRate = float64(c.Answers["reject"]) / float64(n)
 	}
+}
+
+// decided counts the commands a person answered at a prompt: the rest ran
+// because they asked for it, or were refused with no one to ask.
+func (c *Confirm) decided() int {
+	return c.Answers["allow_once"] + c.Answers["allow_session"] + c.Answers["reject"]
 }
 
 // merge adds o to c.
@@ -142,7 +150,7 @@ func (c *Confirm) merge(o *Confirm) {
 // maxReasons is how many list reasons the text report shows.
 const maxReasons = 15
 
-var answerOrder = []string{"allow_once", "allow_session", "reject", "asked", "unattended", "none"}
+var answerOrder = []string{"allow_once", "allow_session", "reject", "asked", "unattended", "no_prompt", "none"}
 
 // countsText prints m in the given key order, then any other keys sorted.
 func countsText(m map[string]int, order []string) string {
@@ -176,7 +184,7 @@ func writeConfirm(w io.Writer, c *Confirm) error {
 	if c == nil || (c.Prompts == 0 && c.Scored == 0) {
 		return nil
 	}
-	fmt.Fprintf(w, "\nConfirm gate: %d prompts, reject rate %.0f%% (%d of %d)\n", c.Prompts, 100*c.RejectRate, c.Answers["reject"], c.Prompts)
+	fmt.Fprintf(w, "\nConfirm gate: %d flagged, reject rate %.0f%% (%d of %d put to a person)\n", c.Prompts, 100*c.RejectRate, c.Answers["reject"], c.decided())
 	fmt.Fprintf(w, "  by: %s\n", countsText(c.By, []string{"list", "model", "model_error"}))
 	fmt.Fprintf(w, "  answers: %s\n", countsText(c.Answers, answerOrder))
 	if len(c.Reasons) > 0 {

@@ -127,7 +127,7 @@ type Event struct {
 	// A confirm event's: Flagged says the command was put to the gate's
 	// answer (false: the decision model scored it below the limit, and there
 	// is no Answer); By is "list", "model" or "model_error"; Answer is
-	// "allow_once", "allow_session", "reject", "asked" or "unattended"; AskedP
+	// "allow_once", "allow_session", "reject", "asked", "unattended" or "no_prompt" (refused, no one to ask); AskedP
 	// is the decision model's probability that the person asked for it. P,
 	// Threshold and Reason are shared with the tier event. Sessions from before
 	// these were written have some of them missing.
