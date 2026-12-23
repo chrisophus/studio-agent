@@ -50,6 +50,13 @@ type sub struct {
 	settling bool
 	// fork is set for a sub-agent made with /fork.
 	fork bool
+	// talked is set once the person sends it a message: it is their
+	// conversation then, and stays listed, as a fork does.
+	talked bool
+	// hidden is set once it has finished and main's turn has ended: main has
+	// its result, so the agents list leaves it out (tidySubs). /agents <n>
+	// still opens it, and it is listed again if it runs again.
+	hidden bool
 	// since and streamed drive its "13s · ↓ 411 tokens" readout, as
 	// busySince and streamed do main's: when its turn began (zero when not
 	// seen) and the bytes of reply and reasoning streamed in since.
@@ -193,6 +200,12 @@ func (m *model) applySubs(list []subJSON) tea.Cmd {
 			s = &sub{n: len(m.subs) + 1, id: acp.SessionId(j.SessionId), state: "running", since: time.Now()}
 			m.subs = append(m.subs, s)
 			tick = m.workTicker()
+			// One that had finished before this program saw it (an agent
+			// kept from an earlier client) is not listed while main is idle.
+			s.hidden = j.State != "running" && !m.busy && !j.Fork && !strings.HasPrefix(j.Task, "fork: ")
+		}
+		if j.State == "running" {
+			s.hidden = false
 		}
 		if j.Task != "" {
 			s.task = j.Task
@@ -342,16 +355,35 @@ func (m *model) agentsListHeight() int {
 
 // listed is the sub-agents the agents list shows: a fork that /join or /quit
 // ended leaves it at once (main's transcript keeps the note, and -resume its
-// session). Each keeps its number, so agent 2 is still agent 2 when agent 1
+// session), and a finished sub-agent once main's turn ends (tidySubs). Each keeps its number, so agent 2 is still agent 2 when agent 1
 // leaves.
 func (m *model) listed() []*sub {
 	var out []*sub
 	for _, s := range m.subs {
-		if !s.over() {
+		if !s.over() && !s.hidden {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// tidySubs hides the sub-agents that have finished, at the end of main's
+// turn: main has their results, and the list keeps to what is at work. Forks
+// and sub-agents the person has messaged stay until they say otherwise; the
+// one on screen stays until a later turn's end.
+func (m *model) tidySubs() {
+	for _, s := range m.subs {
+		if s.fork || s.talked || s == m.viewing || s.pending > 0 || s.over() {
+			continue
+		}
+		switch s.state {
+		case "done", "failed", "cancelled":
+			s.hidden = true
+		}
+	}
+	if m.agentsOpen {
+		m.agentsPick = min(m.agentsPick, m.agentsPicks()-1)
+	}
 }
 
 // pickOf is the line of the agents list a sub-agent is on, main being 0; 0
@@ -431,6 +463,10 @@ func (m *model) agentsCommand(arg string, isMain bool) {
 	for _, s := range m.subs {
 		if nerr == nil && s.n == n && s.over() {
 			m.note(fmt.Sprintf("agent %d has ended (-resume %s continues it)", s.n, s.id))
+			return
+		}
+		if nerr == nil && s.n == n && s.hidden && m.subsOn {
+			m.switchTo(s) // finished and left out of the list, but still there
 			return
 		}
 	}
