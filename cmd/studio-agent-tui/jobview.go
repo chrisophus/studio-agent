@@ -20,6 +20,7 @@ type jobDetail struct {
 	Exit     int     `json:"exit"`
 	Seconds  float64 `json:"seconds"`
 	Draining bool    `json:"draining"`
+	Done     bool    `json:"done"`
 	Log      string  `json:"log"`
 	Output   string  `json:"output"`
 }

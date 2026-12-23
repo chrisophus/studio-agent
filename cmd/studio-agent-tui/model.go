@@ -677,8 +677,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.turnEnded(msg)
 
 	case jobsInfoMsg:
-		if !slices.Equal(m.jobs, msg.details) {
-			m.jobs = msg.details
+		if !slices.Equal(m.jobsRaw, msg.details) {
+			m.setJobs(msg.details)
 			m.agentsPick = min(m.agentsPick, max(m.agentsPicks()-1, 0))
 			m.layout()
 		}
@@ -1262,6 +1262,11 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.cur().add(entry{kind: kindHelp})
 		m.refresh()
 		m.vp.GotoBottom()
+		return m, nil
+	}
+	if text == "/jobs" || text == "/jobs all" {
+		m.input.Reset()
+		m.jobsCommand(strings.TrimSpace(strings.TrimPrefix(text, "/jobs")))
 		return m, nil
 	}
 	if text == "/main" || text == "/agents" || strings.HasPrefix(text, "/agents ") {
