@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"strings"
 	"sync"
 )
@@ -30,12 +32,15 @@ type Hub struct {
 	inMu sync.Mutex // one message at a time to the agent, in log order
 
 	mu sync.Mutex
-	// log[i] has sequence number first+i. An entry with no line was
-	// replaced by a later one (a command's output so far).
+	// log[i] has sequence number i. The lines are in file, one after the
+	// other, so that a long session's log does not fill the memory and no
+	// part of it is ever given up: a client can always read it from the
+	// start. Without a file (it could not be made, or written) a line is
+	// kept in its entry.
 	log     []entry
-	first   int64
-	size    int
-	trimmed bool          // the start of the log was dropped: no client can read it from the start
+	file    *os.File
+	end     int64         // where the next line goes in file
+	inMem   bool          // no file, or it took no more: lines are kept in memory
 	changed chan struct{} // closed, and made anew, at each change
 	viewers int
 	ended   bool // the agent's output ended
@@ -49,6 +54,10 @@ type Hub struct {
 	woken    bool             // a turn the agent started itself is running
 	progress map[string]int64 // tool call id -> its last output-so-far update
 	reply    []byte           // the start of the reply being written
+	// asks are the ids of the agent's requests no client has answered yet,
+	// and reqs those of the clients' requests the agent has not answered.
+	asks map[string]bool
+	reqs map[string]bool
 	// calls are the requests a client made for itself alone (see Call):
 	// their answers go back to it and stay out of the log.
 	calls   map[string]chan []byte
@@ -68,8 +77,12 @@ type Hub struct {
 }
 
 type entry struct {
-	line []byte
-	sent bool // from a client to the agent
+	off  int64  // where the line is in the hub's file,
+	n    int    // and its length;
+	mem  []byte // or the line itself, when it is not in the file
+	sent bool   // from a client to the agent
+	// dropped: a later entry replaced this one (a command's output so far).
+	dropped bool
 }
 
 // Entry is one message of the log.
@@ -90,24 +103,45 @@ type Notice struct {
 	Session string `json:"session"`
 }
 
-// MaxLog bounds a hub's log, in bytes. Past it the oldest entries go; a
-// client that needs them asks for a hub of its own.
-var MaxLog = 32 << 20
+// batch is about how many bytes of the log Next reads at once.
+const batch = 1 << 20
+
+// ErrGone says the agent's connection to the hub has ended.
+var ErrGone = errors.New("the agent has gone")
+
+// ErrID says a client's request has the id of one still waiting for its
+// answer: the clients read every answer, and could not tell whose it is.
+var ErrID = errors.New("a request with this id is waiting for its answer: ids must differ between the clients")
 
 // maxKeys is how many message keys a hub remembers.
 const maxKeys = 4096
 
 // New makes a hub that writes the clients' messages to in and reads the
-// agent's from out, one JSON-RPC message a line, until out ends. onViewers,
-// if not nil, hears each change in the count of viewers.
-func New(in io.WriteCloser, out io.Reader, onViewers func(int)) *Hub {
+// agent's from out, one JSON-RPC message a line, until out ends. Its log is
+// a file in dir that has no name, so it goes with the process; with no dir
+// the log is kept in memory. onViewers, if not nil, hears each change in the
+// count of viewers.
+func New(dir string, in io.WriteCloser, out io.Reader, onViewers func(int)) *Hub {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
 	}
 	h := &Hub{id: hex.EncodeToString(b), in: in, changed: make(chan struct{}), prompts: map[string]bool{},
 		progress: map[string]int64{}, calls: map[string]chan []byte{}, keys: map[string]bool{},
-		opening: map[string]string{}, watchers: map[chan Notice]bool{}, onViewers: onViewers}
+		opening: map[string]string{}, watchers: map[chan Notice]bool{}, onViewers: onViewers,
+		asks: map[string]bool{}, reqs: map[string]bool{}}
+	if dir != "" {
+		// The file is closed when the hub is no longer used (os.File does
+		// it), since a client may still be reading the log of a hub that
+		// has ended.
+		if f, err := os.CreateTemp(dir, "hub-*.log"); err != nil {
+			slog.Warn("the shared log is kept in memory", "err", err)
+		} else {
+			_ = os.Remove(f.Name())
+			h.file = f
+		}
+	}
+	h.inMem = h.file == nil
 	go h.read(out)
 	return h
 }
@@ -145,24 +179,38 @@ func (h *Hub) wake() {
 
 // add appends a message to the log. The lock is held.
 func (h *Hub) add(line []byte, sent bool) int64 {
-	h.log = append(h.log, entry{line, sent})
-	h.size += len(line)
-	for h.size > MaxLog && len(h.log) > 1 {
-		h.size -= len(h.log[0].line)
-		h.log = h.log[1:]
-		h.first++
-		h.trimmed = true
+	e := entry{n: len(line), sent: sent}
+	if !h.inMem {
+		if _, err := h.file.WriteAt(line, h.end); err != nil {
+			// What is in the file stays there; the rest is kept in memory.
+			slog.Warn("the shared log goes on in memory", "err", err)
+			h.inMem = true
+		} else {
+			e.off = h.end
+			h.end += int64(len(line))
+		}
 	}
+	if h.inMem {
+		e.mem = line
+	}
+	h.log = append(h.log, e)
 	h.wake()
-	return h.first + int64(len(h.log)) - 1
+	return int64(len(h.log)) - 1
 }
 
-// drop empties an entry a later one replaces. The lock is held.
+// drop gives up an entry a later one replaces. The lock is held.
 func (h *Hub) drop(seq int64) {
-	if i := seq - h.first; i >= 0 && i < int64(len(h.log)) {
-		h.size -= len(h.log[i].line)
-		h.log[i].line = nil
+	if seq < 0 || seq >= int64(len(h.log)) {
+		return
 	}
+	e := &h.log[seq]
+	if e.mem == nil && !e.dropped && e.off+int64(e.n) == h.end {
+		// The last line of the file: the next one is written over it. A
+		// command's output so far, once a second, would otherwise fill the
+		// file with copies of itself.
+		h.end = e.off
+	}
+	e.dropped, e.mem = true, nil
 }
 
 // message is the parts of a JSON-RPC message the hub looks at.
@@ -206,18 +254,28 @@ func (h *Hub) fromAgent(line []byte) {
 			return
 		}
 	}
+	if u := m.Params.Update; m.Method == "session/update" && u.Kind == "tool_call_update" {
+		// A running command's update holds all its output so far, once a
+		// second: only the last one is worth keeping. The one before is
+		// given up first, so the new one can take its place in the file.
+		if old, ok := h.progress[u.ToolCallID]; ok {
+			h.drop(old)
+			delete(h.progress, u.ToolCallID)
+		}
+	}
 	seq := h.add(line, false)
+	if len(m.ID) > 0 {
+		if m.Method != "" {
+			h.asks[string(m.ID)] = true
+		} else {
+			delete(h.reqs, string(m.ID))
+		}
+	}
 	switch {
 	case m.Method == "session/update":
 		u := m.Params.Update
 		switch u.Kind {
 		case "tool_call_update":
-			// A running command's update holds all its output so far, once
-			// a second: only the last one is worth keeping.
-			if old, ok := h.progress[u.ToolCallID]; ok {
-				h.drop(old)
-				delete(h.progress, u.ToolCallID)
-			}
 			if u.Status == "" || u.Status == "in_progress" || u.Status == "pending" {
 				h.progress[u.ToolCallID] = seq
 			}
@@ -298,41 +356,60 @@ func (h *Hub) notice(kind, what, body string) *Notice {
 	return &Notice{Kind: kind, Title: title, Body: body, Session: h.session}
 }
 
-// Send passes a client's message to the agent and logs it. It reports false
-// when the agent has gone.
+// Send passes a client's message to the agent and logs it. It returns
+// ErrGone when the agent has gone.
 //
 // A client that cannot tell whether its message arrived sends it again with
 // the same key, and clients that may both make the same request (the first
 // one to an agent, the follow-up to a fork) give it the same key: a message
 // whose key was seen is not sent again.
-func (h *Hub) Send(line []byte, key string) bool {
+//
+// The clients share the agent's one connection, so the ids of their
+// requests must differ: a request with the id of one that still waits for
+// its answer is refused with ErrID. The agent's own requests (a permission
+// question) reach every client; the first answer is passed on and logged,
+// and a later one is dropped.
+func (h *Hub) Send(line []byte, key string) error {
 	var m message
 	_ = json.Unmarshal(line, &m)
 	h.inMu.Lock()
 	defer h.inMu.Unlock()
-	if key != "" {
-		h.mu.Lock()
-		seen := h.keys[key]
-		if !seen {
-			h.keys[key] = true
-			h.keyList = append(h.keyList, key)
-			if len(h.keyList) > maxKeys {
-				delete(h.keys, h.keyList[0])
-				h.keyList = h.keyList[1:]
-			}
-		}
+	h.mu.Lock()
+	if key != "" && h.keys[key] {
 		h.mu.Unlock()
-		if seen {
-			return true
+		return nil
+	}
+	if id := string(m.ID); len(m.ID) > 0 {
+		switch {
+		case m.Method == "" && !h.asks[id]:
+			// An answer to nothing the agent asks: another client answered.
+			h.mu.Unlock()
+			return nil
+		case m.Method == "":
+			delete(h.asks, id)
+		case h.reqs[id] || h.calls[id] != nil:
+			h.mu.Unlock()
+			return ErrID
+		default:
+			h.reqs[id] = true
+		}
+	}
+	if key != "" {
+		h.keys[key] = true
+		h.keyList = append(h.keyList, key)
+		if len(h.keyList) > maxKeys {
+			delete(h.keys, h.keyList[0])
+			h.keyList = h.keyList[1:]
 		}
 	}
 	// Logged before it is written: the agent's answer must come after it
 	// in the log, and inMu keeps the log's order the order of the writes.
-	h.mu.Lock()
 	h.sent(m, line)
 	h.mu.Unlock()
-	_, err := h.in.Write(append(line, '\n'))
-	return err == nil
+	if _, err := h.in.Write(append(line, '\n')); err != nil {
+		return ErrGone
+	}
+	return nil
 }
 
 // sent logs a client's message and notes what the hub needs of it. The
@@ -407,7 +484,7 @@ func (h *Hub) Call(ctx context.Context, method string, params json.RawMessage) (
 				return answer, nil
 			default:
 			}
-			err = errors.New("the agent has gone")
+			err = ErrGone
 		}
 	}
 	h.mu.Lock()
@@ -417,11 +494,11 @@ func (h *Hub) Call(ctx context.Context, method string, params json.RawMessage) (
 }
 
 // Join adds a viewer who reads the log after entry `after` (-1: from the
-// start). It reports false when the log no longer holds what comes next, or
-// the hub has ended: the client then needs a hub of its own. Leave undoes it.
+// start). It reports false when the hub has ended: the client then needs a
+// hub of its own. Leave undoes it.
 func (h *Hub) Join(after int64) bool {
 	h.mu.Lock()
-	if after+1 < h.first || h.ended || h.closed {
+	if h.ended || h.closed {
 		h.mu.Unlock()
 		return false
 	}
@@ -463,27 +540,44 @@ func (h *Hub) Watch() (notices <-chan Notice, stop func()) {
 type State struct {
 	// Upto is the last sequence number the log holds, -1 when it is empty.
 	Upto int64
-	// Gap says the log no longer holds the entry asked for.
-	Gap bool
+	// Next is the sequence number to ask for next: past Upto once the
+	// reader has all there is.
+	Next int64
 	// Ended says the agent's output has ended: nothing more will come.
 	Ended bool
 }
 
-// Next returns the entries from sequence number next on, where the log
-// stands, and a channel that is closed at the next change. An entry a later
-// one replaced is left out.
+// Next returns entries from sequence number next on (about batch bytes of
+// them at most: State.Next says where to go on), where the log stands, and a
+// channel that is closed at the next change. An entry a later one replaced
+// is left out.
 func (h *Hub) Next(next int64) ([]Entry, State, <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st := State{Upto: h.first + int64(len(h.log)) - 1, Ended: h.ended, Gap: next < h.first}
-	var out []Entry
-	for !st.Gap && next < h.first+int64(len(h.log)) {
-		if e := h.log[next-h.first]; e.line != nil {
-			out = append(out, Entry{Seq: next, Sent: e.sent, Line: e.line})
-		}
-		next++
+	if next < 0 {
+		next = 0
 	}
-	return out, st, h.changed
+	n := int64(len(h.log))
+	var out []Entry
+	for size := 0; next < n && size < batch; next++ {
+		e := h.log[next]
+		if e.dropped {
+			continue
+		}
+		line := e.mem
+		if line == nil {
+			// Read with the lock held: drop lets the file's last line be
+			// written over.
+			line = make([]byte, e.n)
+			if _, err := h.file.ReadAt(line, e.off); err != nil {
+				slog.Warn("an entry of the shared log could not be read", "seq", next, "err", err)
+				continue
+			}
+		}
+		out = append(out, Entry{Seq: next, Sent: e.sent, Line: line})
+		size += e.n
+	}
+	return out, State{Upto: n - 1, Next: next, Ended: h.ended}, h.changed
 }
 
 // Viewers is how many clients are joined.
@@ -498,13 +592,6 @@ func (h *Hub) Session() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.session
-}
-
-// Whole says whether a client can still read the hub's log from the start.
-func (h *Hub) Whole() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return !h.trimmed && !h.ended && !h.closed
 }
 
 // Busy says whether a turn of the hub's session is running, or its session

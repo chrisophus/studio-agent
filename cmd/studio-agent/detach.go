@@ -107,7 +107,7 @@ func cmdShare(ctx context.Context, args []string) error {
 		if h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id)); ok {
 			sock := agent.SharedSocket(h.PID)
 			if _, err := os.Stat(sock); err != nil {
-				return fmt.Errorf("the agent running session %s (pid %d) is from a studio-agent that cannot be shared; `studio-agent stop %s` ends it", id, h.PID, id)
+				return fmt.Errorf("the agent running session %s (pid %d) has no socket to share it on: it is from an older studio-agent, or could not open one (its log, if it has one, is %s); `studio-agent stop %s` ends it", id, h.PID, detachLog(h.PID), id)
 			}
 			if c, err := net.Dial("unix", sock); err == nil {
 				return bridge(ctx, c, os.Stdin, os.Stdout)

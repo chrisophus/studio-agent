@@ -1113,10 +1113,13 @@ sub-agents, forks and background jobs go on. The agent's log goes to
 attached is refused, and the model is told no one was there to ask. The agent
 exits once nothing has run for 10 minutes, or 24 hours after its client left.
 
-From the detach on, the agent listens on that Unix socket
-(`<home>/agents/<pid>.sock`, for the user alone). It writes `agent.json`
+The agent listens on that Unix socket (`<home>/agents/<pid>.sock`, for the
+user alone) from its first session on, kept or not. It writes `agent.json`
 (`{"pid", "socket"}`) into the directory of each session it holds, and removes
-both when it exits. `studio-agent attach <session>` is `acp` through that
+both when it exits. So a second client of a session always finds the agent
+that has it, and no second agent is started on the session: `attach` takes
+the agent over, and one that was not asked to keep running ends when the
+client that took it leaves. `studio-agent attach <session>` is `acp` through that
 socket when an agent holds the session, and a fresh `acp` when none does
 (`-resume` in the terminal client starts it). Through it, `session/load` of a
 session mid-turn replays the conversation as last saved, then sends a
@@ -1185,13 +1188,23 @@ and two clients that would both make the same request (`initialize`) can
 give it one key. A `call` and its answer stay out of the log: it is for what
 one client asks to draw something of its own.
 
+The clients share the agent's one connection and read every answer, so the
+ids of their requests must differ: each client makes its ids with a prefix
+of its own (a random one will do). A request whose id is that of one still
+waiting for its answer is not passed on, and its sender gets `refused`. The
+agent's own requests, such as a permission question, reach every client.
+The first answer is passed on and logged; a later one is dropped.
+
 The agent's lines:
 
 ```
-{"hello": {"hub": "<id>", "upto": 41}}     first; upto is the log's last entry now
+{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>"}}
+                                           first; upto is the log's last entry now,
+                                           socket where more clients connect
 {"seq": 42, "msg": <JSON-RPC message>}     an entry: from the agent,
 {"seq": 43, "sent": true, "msg": ...}      or one a client sent
 {"answer": "<id>", "msg": <JSON-RPC answer>}   or {"answer": "<id>", "error": "..."}
+{"refused": <id>, "error": "..."}          the request with this id was not passed on
 {"notice": {"kind": "ask" | "turn", "title": ..., "body": ..., "session": ...}}
 {"gone": true}                             last: start over with {"hub": ""}
 {"closed": true}                           last: the hub's agent connection ended
@@ -1203,10 +1216,10 @@ to a watcher when a command waits for an answer, or a turn ended or failed,
 while no client was reading the log. A watcher does not count as someone
 reading, and nobody connected keeps an idle agent from exiting.
 
-The log is kept in memory, up to 32 MB. Of a running command's
-output-so-far updates only the last is kept. Past the bound the oldest
-entries go: a client that has them reads on, and one that asks for the log
-from the start gets a new hub, whose first client loads the session again.
+The log is a file with no name in `<home>/agents`, which goes with the
+agent. It is never cut, so a client that joins late reads all of it and
+the clients already there are left alone. Of a running command's
+output-so-far updates only the last is kept.
 
 The hub takes the agent over like any client, and can be taken over: a
 client attached the plain way hears `_studio-agent/detached` when the first

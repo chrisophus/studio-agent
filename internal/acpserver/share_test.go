@@ -156,7 +156,14 @@ func serveSharedPipes(t *testing.T, cfg *config.Config) (first *sharer, served <
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientR.Close(); <-done })
-	go func() { _ = ServeShared(ctx, cfg, toAgentR, toClientW); close(done) }()
+	go func() {
+		// With no socket ServeShared returns before it reads: the pipes
+		// are closed so that the test fails, and does not wait for ever.
+		err := ServeShared(ctx, cfg, toAgentR, toClientW)
+		toAgentR.CloseWithError(fmt.Errorf("the agent is gone: %v", err))
+		toClientW.Close()
+		close(done)
+	}()
 	first = newSharer(t, toClientR, toAgentW, `{"hub":"","after":-1}`)
 	if g := first.next(); g.kind != "hello" || first.hub == "" || first.upto != -1 {
 		t.Fatalf("the first line was %v", g.raw)
@@ -184,7 +191,7 @@ func sharedConfig(t *testing.T, steps ...fakellm.Step) *config.Config {
 	old := llm.Retries
 	llm.Retries = 0
 	t.Cleanup(func() { llm.Retries = old })
-	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	shortHome(t)
 	t.Setenv("TEST_KEY", "k")
 	f := fakellm.New(t, steps...)
 	return &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
@@ -253,12 +260,16 @@ func TestSharedCallIsPrivate(t *testing.T) {
 	if string(g.raw["answer"]) != `"c1"` || json.Unmarshal(g.raw["msg"], &ans) != nil || len(ans.Result.Sessions) != 1 {
 		t.Fatalf("the call's answer was %v", g.raw)
 	}
-	// Nothing of it reached the other client: the next thing a reads is
-	// what it sends now.
+	// Nothing of it reached the other client: up to what a sends now, it
+	// reads no entry with the hub's own id for the call. (The agent may say
+	// something of its own meanwhile, such as its list of commands.)
 	a.send(`{"jsonrpc":"2.0","id":"a-9","method":"session/list","params":{}}`)
-	if g := a.next(); !g.sent || string(g.msg.ID) != `"a-9"` {
-		t.Fatalf("the first client read %v", g.raw)
-	}
+	a.until("its own request", func(g sharedGot) bool {
+		if g.kind == "entry" && strings.Contains(string(g.msg.ID), "hub-") {
+			t.Fatalf("the first client read the call: %v", g.raw)
+		}
+		return g.kind == "entry" && g.sent && string(g.msg.ID) == `"a-9"`
+	})
 }
 
 // A permission question asked while no client is connected waits for one,

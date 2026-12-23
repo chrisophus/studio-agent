@@ -36,10 +36,12 @@ import (
 // goes on when that client leaves, like one asked to with DetachMethod.
 func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.WriteCloser) error {
 	s := newServer(ctx, cfg)
-	OnDetach()
-	if err := s.listen(); err != nil {
+	var err error
+	s.listenOnce.Do(func() { err = s.listen() })
+	if err != nil {
 		return err
 	}
+	s.outlive.Do(OnDetach)
 	go func() {
 		s.serveShared(in, out)
 		_ = out.Close()
@@ -109,7 +111,7 @@ func (s *server) newHub() *share.Hub {
 	l := s.newLink(s.ctx, toAgentR, fromAgentW)
 	// The agent goes on without the hub, as without a client that asked it to.
 	l.keep.Do(func() { close(l.kept) })
-	l.hub = share.New(toAgentW, fromAgentR, func(int) {
+	l.hub = share.New(agent.AgentsDir(), toAgentW, fromAgentR, func(int) {
 		select {
 		case s.changed <- struct{}{}:
 		default:
@@ -121,7 +123,7 @@ func (s *server) newHub() *share.Hub {
 
 // joinHub finds the hub for a sharing client, and joins it as a viewer
 // unless the client only watches. It reports false when the client asked
-// for a hub, or a part of its log, that is no more.
+// for a hub that is no more.
 func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	s.hmu.Lock()
 	defer s.hmu.Unlock()
@@ -139,7 +141,9 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	if hello.Watch {
 		return h, h != nil
 	}
-	// From the start: the hub there is, if its log still has its start.
+	// From the start: the hub there is, unless it has ended. Its log is
+	// whole, so a client that joins late never needs a hub of its own, which
+	// would take the agent from the clients already there.
 	if h != nil && h.Join(-1) {
 		return h, true
 	}

@@ -119,6 +119,46 @@ func dial(t *testing.T, dir string, client acp.Client) (*acp.ClientSideConnectio
 	return conn, c
 }
 
+// An agent names itself in its session from the start, kept or not: a
+// second client of the session finds it and takes it over, and no second
+// agent is started on the session. The first client is told.
+func TestAgentNotKeptIsFoundByASecondClient(t *testing.T) {
+	shortLife(t)
+	shortHome(t)
+	t.Setenv("TEST_KEY", "k")
+	f := fakellm.New(t)
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	first := newAttachRec()
+	conn, _, served := servePipes(t, cfg, first)
+	work := t.TempDir()
+	sess, err := conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: work, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(agent.Home(), "sessions", string(sess.SessionId))
+	second, c := dial(t, dir, newAttachRec())
+	if _, err := second.LoadSession(context.Background(), acp.LoadSessionRequest{SessionId: sess.SessionId, Cwd: work, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatalf("the second client could not open the session: %v", err)
+	}
+	select {
+	case <-first.detached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first client was not told that another one attached")
+	}
+	// The second client did not ask to keep the agent: it ends with it.
+	c.Close()
+	select {
+	case <-served:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent went on after its last client left")
+	}
+	if _, ok := agent.ReadHolder(dir); ok {
+		t.Error("the session still names an agent")
+	}
+}
+
 // A client that attaches to a kept agent mid-turn gets the conversation so
 // far, hears of the running turn as a woken one, and sees it end. When it
 // then leaves without asking to keep the agent, the agent exits and its
