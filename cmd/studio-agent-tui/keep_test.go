@@ -162,6 +162,9 @@ func TestResumeShowsTheSavedQueuedMessageOnceBeforeItsAnswer(t *testing.T) {
 	sid := string(first.m.sid)
 
 	second := newRigWith(t, home, options{resume: sid, cwd: first.cwd}, fakellm.Step{Text: "the queued answer"})
+	// Wide enough that the status line, with its temporary cwd (long under
+	// macOS's default TMPDIR), stays on one line: "ready" is its first word.
+	second.p.Send(tea.WindowSizeMsg{Width: 250, Height: 30})
 	second.waitFor("the queued answer")
 	second.waitForAfter("the queued answer", "ready")
 	second.type_("/quit\r")
