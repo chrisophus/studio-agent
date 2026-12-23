@@ -10,6 +10,7 @@ const log = $('log'), input = $('input'), sendBtn = $('send'), stopBtn = $('stop
 
 let es = null;          // the EventSource of the current connection
 let gen = 0;            // counts connections; what an older one delivers is dropped
+let token = '';         // the server's page token, from /api/info
 let connId = '';        // names the connection in /api/send
 let nextId = 1;
 let pending = new Map(); // request id -> {resolve, reject}
@@ -43,7 +44,20 @@ function connect(session) {
   st.busy = false;
   st.phase = '';
   setStatus();
-  es = new EventSource('/api/stream' + (session ? '?session=' + encodeURIComponent(session) : ''));
+  // The server's token (new at every server start) goes on both URLs; only
+  // this origin can read it, so no other site's page can open the stream.
+  fetch('/api/info', { cache: 'no-store' }).then((r) => r.json()).then((info) => {
+    if (my !== gen) return;
+    token = info.token || '';
+    if (info.cwd) st.defaultCwd = info.cwd;
+    openStream(session, my);
+  }, () => {
+    if (my === gen) lost('', true);
+  });
+}
+
+function openStream(session, my) {
+  es = new EventSource('/api/stream?token=' + encodeURIComponent(token) + (session ? '&session=' + encodeURIComponent(session) : ''));
   es.addEventListener('hello', (e) => {
     if (my !== gen) return;
     connId = JSON.parse(e.data).conn;
@@ -130,7 +144,7 @@ function post(msg) {
   const c = connId, my = gen;
   sendChain = sendChain.then(async () => {
     if (my !== gen) return;
-    const r = await fetch('/api/send?conn=' + c, { method: 'POST', body: JSON.stringify(msg) });
+    const r = await fetch('/api/send?token=' + encodeURIComponent(token) + '&conn=' + c, { method: 'POST', body: JSON.stringify(msg) });
     if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status);
   }).catch((err) => {
     if (my !== gen) return;
@@ -853,9 +867,6 @@ for (const kind of ['model', 'effort']) {
 // ---- go --------------------------------------------------------------------
 
 (async function main() {
-  try {
-    st.defaultCwd = (await (await fetch('/api/info')).json()).cwd || '';
-  } catch { /* the form then starts empty */ }
   let sid = decodeURIComponent(location.hash.slice(1));
   if (!sid) { try { sid = localStorage.getItem('studio-agent-session') || ''; } catch { /* private mode */ } }
   setBusy(false);

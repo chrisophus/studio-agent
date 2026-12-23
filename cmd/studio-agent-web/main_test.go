@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -73,11 +74,30 @@ func (e events) next(t *testing.T) (name, data string) {
 	}
 }
 
+// token reads the page token the way the page does.
+func token(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	resp, err := http.Get(srv.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var info struct{ Token string }
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || info.Token == "" {
+		t.Fatalf("/api/info gave no token: %v", err)
+	}
+	return info.Token
+}
+
 func open(t *testing.T, srv *httptest.Server, query string) (events, context.CancelFunc, string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/stream"+query, nil)
+	tok := "?token=" + token(t, srv)
+	if query != "" {
+		tok += "&" + strings.TrimPrefix(query, "?")
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/stream"+tok, nil)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -97,7 +117,7 @@ func open(t *testing.T, srv *httptest.Server, query string) (events, context.Can
 
 func post(t *testing.T, srv *httptest.Server, conn, body string, header ...string) int {
 	t.Helper()
-	req, _ := http.NewRequest("POST", srv.URL+"/api/send?conn="+conn, strings.NewReader(body))
+	req, _ := http.NewRequest("POST", srv.URL+"/api/send?token="+token(t, srv)+"&conn="+conn, strings.NewReader(body))
 	req.Header.Set("Origin", srv.URL)
 	for i := 0; i+1 < len(header); i += 2 {
 		if header[i] == "Host" {
@@ -195,7 +215,7 @@ func TestRequestsFromOtherSitesAreRefused(t *testing.T) {
 		t.Errorf("the page under another name: status %d, want 403", resp.StatusCode)
 	}
 	stream := func(header ...string) int {
-		req, _ := http.NewRequest("GET", srv.URL+"/api/stream?session=../x", nil)
+		req, _ := http.NewRequest("GET", srv.URL+"/api/stream?token="+token(t, srv)+"&session=../x", nil)
 		for i := 0; i+1 < len(header); i += 2 {
 			req.Header.Set(header[i], header[i+1])
 		}
@@ -291,6 +311,88 @@ func TestPageIsServed(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != 200 || len(body) == 0 {
 			t.Errorf("%s: status %d, %d bytes", path, resp.StatusCode, len(body))
+		}
+	}
+}
+
+// Without the page token, or with a wrong one, the stream and send are refused
+// and no agent starts; /api/info is not readable from another origin.
+func TestPageTokenIsRequired(t *testing.T) {
+	srv, started := rig(t)
+	get := func(path string) *http.Response {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	for _, q := range []string{"", "?token=", "?token=wrong", "?token=" + token(t, srv) + "x"} {
+		if code := get("/api/stream" + q).StatusCode; code != http.StatusForbidden {
+			t.Errorf("stream%s: status %d, want 403", q, code)
+		}
+		req, _ := http.NewRequest("POST", srv.URL+"/api/send?conn=x&"+strings.TrimPrefix(q, "?"), strings.NewReader("{}"))
+		req.Header.Set("Origin", srv.URL)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("send%s: status %d, want 403", q, resp.StatusCode)
+		}
+	}
+	if n := len(started); n != 0 {
+		t.Errorf("%d agents started without the token, want 0", n)
+	}
+	// With the token it works, and a send passes the guard (no such conn: 410).
+	_, _, conn := open(t, srv, "")
+	<-started
+	if code := post(t, srv, conn, "{}"); code != http.StatusNoContent {
+		t.Errorf("send with the token: status %d, want 204", code)
+	}
+	resp := get("/api/info")
+	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Error("/api/info sends Access-Control-Allow-Origin")
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("/api/info Cache-Control = %q, want no-store", resp.Header.Get("Cache-Control"))
+	}
+}
+
+// A server that starts again has a new token: the old one is refused, so the
+// page reads /api/info again when it reconnects.
+func TestRestartedServerHasNewToken(t *testing.T) {
+	a, _ := rig(t)
+	b, _ := rig(t)
+	old := token(t, a)
+	if old == token(t, b) {
+		t.Fatal("two servers share a token")
+	}
+	resp, err := http.Get(b.URL + "/api/stream?token=" + old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("the old token: status %d, want 403", resp.StatusCode)
+	}
+}
+
+// The page takes the token from /api/info and puts it on both URLs, reading it
+// again at every connection. (There is no browser in the tests.)
+func TestPageUsesToken(t *testing.T) {
+	srv, _ := rig(t)
+	resp, err := http.Get(srv.URL + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	js := string(b)
+	for _, want := range []string{"/api/info", "info.token", "/api/stream?token=", "/api/send?token="} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
 		}
 	}
 }

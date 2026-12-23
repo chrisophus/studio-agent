@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -54,6 +55,11 @@ type server struct {
 	// ping is how often an idle stream is written to, so that a dead one is
 	// noticed and a proxy keeps a quiet one open.
 	ping time.Duration
+	// token is made when the server starts and given by /api/info, which
+	// only the page's own origin can read. /api/stream and /api/send need it
+	// as the query parameter `token`: headers cannot tell a request another
+	// site's page makes (an <img>, a no-cors fetch) from the page's own.
+	token string
 
 	mu    sync.Mutex
 	conns map[string]*conn
@@ -125,7 +131,7 @@ func run() error {
 }
 
 func newServer(cwd string, allow []string) *server {
-	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, conns: map[string]*conn{}}
+	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, conns: map[string]*conn{}, token: newID()}
 	if h, err := os.Hostname(); err == nil {
 		s.hosts[strings.ToLower(h)] = true
 	}
@@ -315,10 +321,15 @@ func (s *server) guard(next http.Handler) http.Handler {
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			// The stream is a GET: a browser sends neither Origin nor
-			// Sec-Fetch-* on a same-origin GET over plain HTTP (a tailnet
-			// address), so a request with neither passes once the Host check
-			// has. A cross-origin page's request names its Origin or site.
+			// A browser sends neither Origin nor Sec-Fetch-* on a same-origin
+			// GET over plain HTTP (a tailnet address), and another site's
+			// <img> or no-cors fetch arrives the same way: only the token
+			// tells them apart.
+			if (r.URL.Path == "/api/stream" || r.URL.Path == "/api/send") &&
+				subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(s.token)) != 1 {
+				http.Error(w, "missing or wrong page token (reload the page)", http.StatusForbidden)
+				return
+			}
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 				http.Error(w, "cross-site requests are refused", http.StatusForbidden)
 				return
@@ -350,7 +361,8 @@ func (s *server) hostAllowed(hostport string) bool {
 
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"cwd": s.cwd})
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]string{"cwd": s.cwd, "token": s.token})
 }
 
 // validSession says whether id can name a session's directory.

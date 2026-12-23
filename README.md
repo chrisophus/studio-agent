@@ -1612,12 +1612,16 @@ Flags after `--` go to `studio-agent acp`.
 so serve it only where the network is the gate (loopback, a tailnet whose ACLs
 you trust), and never on a public address. The server does refuse what a web
 page on another site could make your browser send: a request whose `Origin` or
-`Sec-Fetch-Site` is another site's, a POST that names no origin (a browser
-sends neither header on a same-origin GET over plain HTTP, so the stream is
-not held to that), and any
+`Sec-Fetch-Site` is another site's, a POST that names no origin, a
+stream or send without the page token, and any
 request whose `Host` is not an IP address, `localhost`, this machine's name, a
 `*.ts.net` name or one given with `-allow-host` (a name an attacker points at
-the address would otherwise be same-origin with it).
+the address would otherwise be same-origin with it). The token is the one
+check that tells the page's own stream from another site's `<img>` or no-cors
+fetch: over plain HTTP a browser sends neither `Origin` nor `Sec-Fetch-Site`
+on those, or on the page's own. The server makes it when it starts and gives
+it in `/api/info` (no CORS headers, `Cache-Control: no-store`), which only the
+page's own origin can read.
 
 The page shows what the TUI shows, laid out for touch: the reply as it streams
 (markdown), reasoning as one dim line that opens on a tap, each command as a
@@ -1646,11 +1650,13 @@ or in the TUI with `-resume`, takes it over, and the first page says so and
 offers to reconnect. A permission question that comes while no page is
 connected is refused, as for any kept agent.
 
-The wire: `GET /api/stream[?session=<id>]` starts the agent and is a
+The wire: `GET /api/info` gives `{"cwd", "token"}`; `GET /api/stream?token=<t>[&session=<id>]` starts the agent and is a
 server-sent event stream, first `hello` (`{"conn": id}`), then one event for
 each JSON-RPC message the agent writes, and `closed` (`{"error": <the end of
-its stderr>}`) if the agent ends; `POST /api/send?conn=<id>` takes one
-JSON-RPC message for it. When the stream ends the agent's input is closed.
+its stderr>}`) if the agent ends; `POST /api/send?token=<t>&conn=<id>` takes one
+JSON-RPC message for it; both answer 403 without the token. The page reads
+`/api/info` at every connection, so a restarted server's new token is picked up.
+When the stream ends the agent's input is closed.
 
 Not in the page yet: sub-agents and forks, the jobs list, `/context`,
 `/compact`, `/recap`, the list of skills while typing (a message that starts
