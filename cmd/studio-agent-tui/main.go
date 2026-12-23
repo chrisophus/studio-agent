@@ -283,7 +283,8 @@ func run() error {
 	// itself it is let go; when it is the adapter of a client of another
 	// agent, it ends with the connection.
 	m.hangUp(in)
-	var still leftNote // the agent still runs, for other clients
+	var still leftNote     // the agent still runs, for other clients
+	settled := m.kept != 0 // known: the child ended, or was told to keep running
 	if m.kept == 0 {
 		select {
 		case <-cl.left:
@@ -303,6 +304,9 @@ func run() error {
 		}
 	}
 	if (m.kept != 0 || still.pid != 0) && max(m.kept, still.pid) == cmd.Process.Pid {
+		_ = cmd.Process.Release()
+	} else if !settled {
+		// No word on whether the agent is still shared: never kill it.
 		_ = cmd.Process.Release()
 	} else {
 		done := make(chan error, 1)
