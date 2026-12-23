@@ -294,20 +294,28 @@ is recorded in `ledger.jsonl` and the prompt ends.
 A check without a threshold uses 0.7.
 
 **Trim check.** The model may edit `transcript.json` to trim its context, but
-nothing else tells it when. With a `decision` block, once the context is past
-30k tokens and every 4 model calls, if tool results older than the last 4 turns
-hold at least 5k tokens (an estimate), the decision model reads the
-conversation (each command result cut to 500 bytes, the whole text to its last
-100 KB) and is asked whether a
-large part of it is command output or exploration whose result is already
-recorded later (a commit, the plan file, a PR, a reply) and no longer needed.
-At 0.7 or more the next tool results carry a `[harness]` note with about how
-many tokens could go and that `$STUDIO_AGENT_SESSION/out` keeps every command's
-full output. After a note it is not asked again until the context has grown by
-15k tokens from the lowest it has been since the note (a compaction resets
-the mark) or the model has edited the transcript. It is asked between tool
-calls only, not as a prompt ends. Errors are ledgered (`trim`) and ignored; it
-is not affected by `checks`.
+nothing else tells it when. With a `decision` block, at most once per prompt,
+before its first model call and only when the prompt cache has gone cold
+(trimming mid-turn breaks a warm cache and takes many calls to pay back): if
+the context is past 30k tokens and tool results older than the last 4 turns
+hold at least 5k tokens (an estimate), the decision model reads the old part
+and is asked whether a large part of it is command output or exploration
+whose result is already recorded later (a commit, the plan file, a PR, a
+reply) and no longer needed. The old part is split into windows of about 24k
+tokens (each command result cut to 500 bytes), each sent with the latest turns
+and asked in parallel; at most the 8 newest windows are asked. At 0.7 or more
+in any window the first tool results carry a `[harness]` note with how many
+tokens, and what share of the context, are old command results, and that
+`$STUDIO_AGENT_SESSION/out` keeps every command's full output. Every check is
+logged as a `trim_check` event, a failed one with its error; errors are also
+ledgered (`trim`) and ignored. It is not affected by `checks`.
+
+**Decision input size.** The decision endpoint refuses more than 32,768 input
+tokens a request, questions included. Inputs are sized to about 90% of that
+at 3 bytes per token (`decide.Fit`, `decide.InputBytes`), and `decide.Ask`
+cuts the middle out of any text still over it. The topic question sees the new
+request and the recent conversation (user prompts, agent replies, commands
+with results cut to 300 bytes), the newest 24k tokens' worth.
 
 ```json
 "decision": {"url": "...", "model": "decision-3.0", "per_m": 0.10,
@@ -919,7 +927,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
-| `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `flagged` (a note was sent) |
+| `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `windows`, `window_p`, `windows_skipped`, `input_bytes`, `input_tokens`, `flagged` (a note was sent), `error`/`errors` (when a question failed; `p` is the highest answer that came) |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session` or `reject`), for `model` `p` and `threshold`, and for `model_error` `error` |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
