@@ -1466,7 +1466,10 @@ agent runs (the path of its session directory; its last part is the id).
 
 It shows the reply as it streams, reasoning dimmed, each command with its
 output as it comes (the last 8 lines; `ctrl+o` for all), and a status line with
-the context size and the cost. It starts sessions with `confirm: destructive`
+the context size and the cost. Once you send a new prompt, the turns before it
+fold their commands and reasoning into one dim line each run, such as
+`▸ 6 commands (1 failed), 9 thoughts (ctrl+o shows them)`, so your prompts and
+the replies stand out; the latest turn shows in full. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
 box: `y` allows it once, `a` allows that command for the session, `n` or `esc`
 rejects it (or press the option's number).
@@ -1477,7 +1480,7 @@ rejects it (or press the option's number).
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
-| `ctrl+o` | all or the last lines of command output |
+| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output (again: back to folded turns and the last 8 lines) |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
