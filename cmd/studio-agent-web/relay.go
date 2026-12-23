@@ -1,0 +1,447 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// The pages do not talk to an agent of their own. Each agent has a hub (see
+// `studio-agent share`), which keeps a numbered log of every message to and
+// from the agent and lets several clients read it and send through it. The
+// server is the pages' way to the hubs:
+//
+//   - a page's stream is one connection to the hub, whose log entries go to
+//     the page as server-sent events;
+//   - for each hub a page has reached, the server keeps one more connection,
+//     a watcher. What a page posts goes to the hub on it, so a post arrives
+//     though the page's stream has closed, and the hub tells it what happened
+//     while no page was reading, which the server pushes to the browsers.
+//
+// The log, the agent and the questions it holds are the agent's: a restart
+// of this server loses none of them.
+
+// shareConn is one connection to a hub, speaking the sharing protocol: one
+// JSON object a line.
+type shareConn struct {
+	wmu sync.Mutex
+	in  io.Writer
+	out *bufio.Reader
+	// close hangs up; stderr, if not nil, is the end of what a program
+	// started for the connection wrote there, once it has ended.
+	close  func()
+	stderr func() string
+}
+
+func newShareConn(in io.Writer, out io.Reader, hangUp func(), stderr func() string) *shareConn {
+	var once sync.Once
+	return &shareConn{in: in, out: bufio.NewReaderSize(out, 64<<10), close: func() { once.Do(hangUp) }, stderr: stderr}
+}
+
+func (c *shareConn) write(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_, err = c.in.Write(append(b, '\n'))
+	return err
+}
+
+// hubLine is a line a hub writes.
+type hubLine struct {
+	Hello *struct {
+		Hub    string `json:"hub"`
+		Upto   int64  `json:"upto"`
+		Socket string `json:"socket"`
+	} `json:"hello"`
+	Seq    *int64          `json:"seq"`
+	Sent   bool            `json:"sent"`
+	Msg    json.RawMessage `json:"msg"`
+	Answer string          `json:"answer"`
+	Error  string          `json:"error"`
+	Notice *struct {
+		Kind    string `json:"kind"`
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		Session string `json:"session"`
+	} `json:"notice"`
+	Gone   bool `json:"gone"`
+	Closed bool `json:"closed"`
+}
+
+// read is the hub's next line.
+func (c *shareConn) read() (hubLine, error) {
+	var l hubLine
+	for {
+		var line []byte
+		for {
+			part, more, err := c.out.ReadLine()
+			if err != nil {
+				return l, err
+			}
+			line = append(line, part...)
+			if !more {
+				break
+			}
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(line, &l); err != nil {
+			return l, fmt.Errorf("the agent wrote a line that is not the sharing protocol's: %w", err)
+		}
+		return l, nil
+	}
+}
+
+// hubRef is a hub a page has reached: where its agent takes connections, and
+// the server's own connection to it.
+type hubRef struct {
+	id     string
+	socket string
+	w      *shareConn
+	gone   chan struct{} // closed when the watcher's connection ended
+
+	mu      sync.Mutex
+	calls   map[string]chan hubLine
+	callSeq int
+}
+
+// watch is the server's connection to a hub, made when the first page
+// reaches the hub.
+func (s *server) watch(id, socket string) (*hubRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ref := s.hubs[id]; ref != nil {
+		return ref, nil
+	}
+	c, err := s.dial(socket)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.write(map[string]any{"hub": id, "watch": true}); err != nil {
+		c.close()
+		return nil, err
+	}
+	if l, err := c.read(); err != nil || l.Hello == nil {
+		c.close()
+		return nil, errors.New("the agent's hub has gone")
+	}
+	ref := &hubRef{id: id, socket: socket, w: c, gone: make(chan struct{}), calls: map[string]chan hubLine{}}
+	s.hubs[id] = ref
+	go s.watching(ref)
+	return ref, nil
+}
+
+// watching reads a watcher's connection until it ends: the answers to the
+// pages' calls, and the notices.
+func (s *server) watching(ref *hubRef) {
+	for {
+		l, err := ref.w.read()
+		if err != nil || l.Gone || l.Closed {
+			break
+		}
+		switch {
+		case l.Answer != "":
+			ref.mu.Lock()
+			c := ref.calls[l.Answer]
+			delete(ref.calls, l.Answer)
+			ref.mu.Unlock()
+			if c != nil {
+				c <- l
+			}
+		case l.Notice != nil:
+			s.tell(notice{Title: l.Notice.Title, Body: l.Notice.Body, URL: "/#" + l.Notice.Session, Tag: l.Notice.Kind + "-" + l.Notice.Session})
+		}
+	}
+	ref.w.close()
+	s.mu.Lock()
+	if s.hubs[ref.id] == ref {
+		delete(s.hubs, ref.id)
+	}
+	s.mu.Unlock()
+	close(ref.gone)
+}
+
+// hub is the hub a page names in `conn`, or nil.
+func (s *server) hub(id string) *hubRef {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hubs[id]
+}
+
+// hangUp ends the server's connections to the hubs.
+func (s *server) hangUp() {
+	s.mu.Lock()
+	hubs := s.hubs
+	s.hubs = map[string]*hubRef{}
+	s.mu.Unlock()
+	for _, ref := range hubs {
+		ref.w.close()
+	}
+}
+
+// notice is something to tell a person who is not looking.
+type notice struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	URL   string `json:"url"`
+	Tag   string `json:"tag"`
+}
+
+// notify tells the subscribed browsers something happened while no page
+// was looking.
+func (s *server) notify(n notice) {
+	if s.push == nil {
+		return
+	}
+	payload, err := json.Marshal(n)
+	if err != nil {
+		return
+	}
+	go s.push.send(payload, "")
+}
+
+// stream connects a page to a hub and sends it the hub's log as server-sent
+// events, each with its sequence number as id: the agent's messages as plain
+// events, the pages' own as `sent` events. Before them comes `hello`
+// ({"conn", "upto"}): the hub's id, to send under and to come back with,
+// and the last sequence number the log holds now. After them: `closed`
+// ({"error": the end of the agent's stderr}) when the agent's connection has
+// ended, or `gap` when the log no longer holds what the page has yet to read.
+//
+// With `conn` and `after` the page continues a stream that broke: it reads on
+// in that hub's log, and gets 410 when the hub or that part of its log is no
+// more. It names its `session` too, so that the hub is found though this
+// server has been restarted since. Without `conn` the page reads a log from
+// the start: the hub of the agent kept running for `session`, or a new
+// agent's.
+func (s *server) stream(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	session := q.Get("session")
+	if session != "" && !validSession(session) {
+		http.Error(w, "bad session id", http.StatusBadRequest)
+		return
+	}
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
+		return
+	}
+	again := q.Get("conn")
+	hello := map[string]any{"hub": "", "after": -1}
+	var c *shareConn
+	var err error
+	if again != "" {
+		after, perr := strconv.ParseInt(q.Get("after"), 10, 64)
+		if perr != nil {
+			http.Error(w, "bad after", http.StatusBadRequest)
+			return
+		}
+		hello = map[string]any{"hub": again, "after": after}
+		switch ref := s.hub(again); {
+		case ref != nil:
+			c, err = s.dial(ref.socket)
+		case session != "":
+			c, err = s.start(session)
+		default:
+			http.Error(w, "that connection has gone", http.StatusGone)
+			return
+		}
+		if err != nil {
+			http.Error(w, "that connection has gone", http.StatusGone)
+			return
+		}
+	} else if c, err = s.start(session); err != nil {
+		http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer c.close()
+
+	sse := func() {
+		hd := w.Header()
+		hd.Set("Content-Type", "text/event-stream")
+		hd.Set("Cache-Control", "no-cache")
+		hd.Set("X-Accel-Buffering", "no")
+	}
+	// closed tells the page its agent's connection ended, with the end of
+	// what a program started for it wrote to stderr.
+	closed := func() {
+		text := ""
+		if c.stderr != nil {
+			text = c.stderr()
+		}
+		detail, _ := json.Marshal(map[string]string{"error": text})
+		fmt.Fprintf(w, "event: closed\ndata: %s\n\n", detail)
+		fl.Flush()
+	}
+	var first hubLine
+	if err = c.write(hello); err == nil {
+		first, err = c.read()
+	}
+	switch {
+	case again != "" && (err != nil || first.Hello == nil):
+		http.Error(w, "that connection has gone", http.StatusGone)
+		return
+	case err != nil || first.Hello == nil:
+		// The agent did not start (its stderr says why).
+		sse()
+		closed()
+		return
+	}
+	if _, err := s.watch(first.Hello.Hub, first.Hello.Socket); err != nil {
+		http.Error(w, "could not reach the agent again: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	sse()
+	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"upto\":%d}\n\n", first.Hello.Hub, first.Hello.Upto)
+	fl.Flush()
+
+	type read struct {
+		l   hubLine
+		err error
+	}
+	lines := make(chan read)
+	ctx := r.Context()
+	go func() {
+		for {
+			l, err := c.read()
+			select {
+			case lines <- read{l, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(s.ping)
+	defer tick.Stop()
+	var out bytes.Buffer
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if _, err := io.WriteString(w, "event: ping\ndata: {}\n\n"); err != nil {
+				return
+			}
+			fl.Flush()
+		case rd := <-lines:
+			switch l := rd.l; {
+			case rd.err != nil, l.Closed:
+				closed()
+				return
+			case l.Gone:
+				io.WriteString(w, "event: gap\ndata: {}\n\n")
+				fl.Flush()
+				return
+			case l.Seq != nil:
+				out.Reset()
+				fmt.Fprintf(&out, "id: %d\n", *l.Seq)
+				if l.Sent {
+					out.WriteString("event: sent\n")
+				}
+				out.WriteString("data: ")
+				out.Write(l.Msg)
+				out.WriteString("\n\n")
+				if _, err := w.Write(out.Bytes()); err != nil {
+					return
+				}
+				fl.Flush()
+			}
+		}
+	}
+}
+
+// maxMessage bounds one message from the page (a prompt with images).
+const maxMessage = 64 << 20
+
+// send passes one JSON-RPC message from the page to its hub. `key` names the
+// message: the hub passes a key on once, so a page that cannot tell whether
+// a post arrived posts it again.
+func (s *server) send(w http.ResponseWriter, r *http.Request) {
+	ref := s.hub(r.URL.Query().Get("conn"))
+	if ref == nil {
+		http.Error(w, "no such connection", http.StatusGone)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+	// One message is one line to the hub.
+	var line bytes.Buffer
+	if err := json.Compact(&line, body); err != nil {
+		http.Error(w, "the message is not JSON", http.StatusBadRequest)
+		return
+	}
+	if err := ref.w.write(map[string]any{"send": json.RawMessage(line.Bytes()), "key": r.URL.Query().Get("key")}); err != nil {
+		http.Error(w, "the agent has gone", http.StatusGone)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// call makes one request to the agent for the page alone and answers with
+// the agent's JSON-RPC answer. Neither is in the hub's log.
+func (s *server) call(w http.ResponseWriter, r *http.Request) {
+	ref := s.hub(r.URL.Query().Get("conn"))
+	if ref == nil {
+		http.Error(w, "no such connection", http.StatusGone)
+		return
+	}
+	var req struct {
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Method == "" {
+		http.Error(w, "want {\"method\", \"params\"}", http.StatusBadRequest)
+		return
+	}
+	if len(req.Params) == 0 {
+		req.Params = json.RawMessage("{}")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	ref.mu.Lock()
+	ref.callSeq++
+	id := strconv.Itoa(ref.callSeq)
+	answer := make(chan hubLine, 1)
+	ref.calls[id] = answer
+	ref.mu.Unlock()
+	defer func() {
+		ref.mu.Lock()
+		delete(ref.calls, id)
+		ref.mu.Unlock()
+	}()
+	if err := ref.w.write(map[string]any{"call": id, "method": req.Method, "params": req.Params}); err != nil {
+		http.Error(w, "the agent has gone", http.StatusGatewayTimeout)
+		return
+	}
+	select {
+	case l := <-answer:
+		if l.Error != "" {
+			http.Error(w, l.Error, http.StatusGatewayTimeout)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(l.Msg)
+	case <-ref.gone:
+		http.Error(w, "the agent has gone", http.StatusGatewayTimeout)
+	case <-ctx.Done():
+		http.Error(w, ctx.Err().Error(), http.StatusGatewayTimeout)
+	}
+}

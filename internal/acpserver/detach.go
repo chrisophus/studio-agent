@@ -36,6 +36,9 @@ var (
 	// detachIdle is how long a kept agent with nothing running waits before
 	// it exits.
 	detachIdle = 10 * time.Minute
+	// detachEmpty is how long a kept agent that holds no session waits: it
+	// has nothing to come back to, only a session that may be on its way.
+	detachEmpty = time.Minute
 	// detachMax is how long a kept agent lives without a client at all.
 	detachMax = 24 * time.Hour
 	// detachPoll is how often a kept agent looks whether anything runs.
@@ -388,8 +391,16 @@ func (s *server) alone() bool {
 	return l == nil || (l.hub != nil && l.hub.Viewers() == 0)
 }
 
+// empty says whether the agent holds no session.
+func (s *server) empty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions) == 0
+}
+
 // keepRunning holds a kept agent while it is alone. It returns true
-// when a client attaches or joins, and false once nothing has run for detachIdle,
+// when a client attaches or joins, and false once nothing has run for detachIdle
+// (detachEmpty for an agent that holds no session),
 // detachMax has passed, or ctx ends.
 func (s *server) keepRunning(ctx context.Context) bool {
 	left := time.Now()
@@ -411,8 +422,12 @@ func (s *server) keepRunning(ctx context.Context) bool {
 		if s.running() {
 			idle = now
 		}
+		limit := detachIdle
+		if s.empty() && detachEmpty < limit {
+			limit = detachEmpty
+		}
 		switch {
-		case now.Sub(idle) >= detachIdle:
+		case now.Sub(idle) >= limit:
 			slog.Info("the kept agent has nothing left to do; exiting")
 			return false
 		case now.Sub(left) >= detachMax:

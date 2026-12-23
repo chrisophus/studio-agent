@@ -107,12 +107,14 @@ function openStream(again) {
   // only this origin can read it, so no other site's page can use it.
   fetch('/api/info', { cache: 'no-store' }).then((r) => r.json()).then((info) => {
     if (my !== gen) return;
-    if (token && info.token !== token && again) { connect(st.sid || want.session); return; } // the server restarted
     token = info.token || '';
     st.pushKey = info.pushKey || '';
     if (info.cwd) st.defaultCwd = info.cwd;
     let url = '/api/stream?token=' + encodeURIComponent(token);
-    if (again) url += '&conn=' + connId + '&after=' + lastSeq;
+    // The session is named too: a server that restarted finds the agent,
+    // which has the log, by it.
+    const sid = st.sid || want.session;
+    if (again) url += '&conn=' + connId + '&after=' + lastSeq + (sid ? '&session=' + encodeURIComponent(sid) : '');
     else if (want.session) url += '&session=' + encodeURIComponent(want.session);
     stream(url, my, again);
   }, () => {
@@ -198,6 +200,7 @@ function ended(why) {
   wantOpen = false;
   st.connected = false;
   connId = '';
+  outbox.keep(''); // nothing more goes to that agent
   refresh();
   setStatus('not connected');
   const sid = st.sid;
@@ -238,11 +241,12 @@ const outbox = makeOutbox(async (m) => {
   try {
     r = await fetch('/api/send?token=' + encodeURIComponent(token) + '&conn=' + m.conn + '&key=' + encodeURIComponent(m.key), { method: 'POST', body: m.body });
   } catch { return false; }
-  // 403 is a server that restarted with a new token: the stream finds that
-  // out and moves the page to a new agent, which empties the outbox.
-  if (r.status === 403) return false;
-  // 410 is an agent that has gone, which the stream reports.
-  if (!r.ok && r.status !== 410) banner('A message was not sent: ' + ((await r.text()).trim() || 'HTTP ' + r.status));
+  // 403 is a server that restarted with a new token, and 410 one that does
+  // not know the agent yet: the stream reads the token and finds the agent
+  // again, and then the message goes. If the agent has gone the stream
+  // says so, which empties the outbox.
+  if (r.status === 403 || r.status === 410) return false;
+  if (!r.ok) banner('A message was not sent: ' + ((await r.text()).trim() || 'HTTP ' + r.status));
   return true;
 }, (fn) => setTimeout(fn, 2000));
 let sendSeq = 0;

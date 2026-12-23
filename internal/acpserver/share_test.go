@@ -357,3 +357,25 @@ func TestPlainAttachTakesTheAgentFromTheHub(t *testing.T) {
 		t.Fatalf("the old hub: %v", g.raw)
 	}
 }
+
+// A shared agent that holds no session has nothing to come back to: alone,
+// it exits long before one that holds a session would.
+func TestSharedAgentWithNoSessionExitsSoon(t *testing.T) {
+	e, p := detachEmpty, detachPoll
+	t.Cleanup(func() { detachEmpty, detachPoll = e, p })
+	detachEmpty, detachPoll = 200*time.Millisecond, 10*time.Millisecond
+	a, served := serveSharedPipes(t, sharedConfig(t))
+	a.send(`{"jsonrpc":"2.0","id":"a-1","method":"initialize","params":{"protocolVersion":1}}`)
+	a.answer("a-1")
+	select {
+	case <-served:
+		t.Fatal("the agent exited while a client was connected")
+	case <-time.After(3 * detachEmpty):
+	}
+	a.w.Close()
+	select {
+	case <-served:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent with no session never exited")
+	}
+}

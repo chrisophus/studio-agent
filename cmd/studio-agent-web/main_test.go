@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,25 +14,29 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/chrisophus/studio-agent/internal/share"
 )
 
 // fakeAgent is a stand-in agent. It answers each line it is sent with what
-// reply makes of it (the same line, if there is none), writes what say is
-// given, and says when its input was closed.
+// reply makes of it (the same line, if there is none), and writes what say
+// is given.
 type fakeAgent struct {
 	session string
-	closed  chan struct{}
-	stderr  string
 	reply   func(line string) []string
 	// say writes a line as the agent; end makes the agent exit: its output ends.
 	say func(line string)
 	end func()
+	// got is each line the agent was sent.
+	got chan string
 }
 
-func (f *fakeAgent) proc() *agentProc {
+// pipes starts the agent and gives its input and output.
+func (f *fakeAgent) pipes() (io.WriteCloser, io.Reader) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	var mu sync.Mutex
+	f.got = make(chan string, 64)
 	f.say = func(line string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -41,6 +46,10 @@ func (f *fakeAgent) proc() *agentProc {
 		sc := bufio.NewScanner(inR)
 		sc.Buffer(nil, 1<<20)
 		for sc.Scan() {
+			select {
+			case f.got <- sc.Text():
+			default:
+			}
 			out := []string{sc.Text()}
 			if f.reply != nil {
 				out = f.reply(sc.Text())
@@ -49,34 +58,152 @@ func (f *fakeAgent) proc() *agentProc {
 				f.say(l)
 			}
 		}
-		close(f.closed)
 		outW.Close()
 	}()
 	f.end = func() { outW.Close() }
-	return &agentProc{in: inW, out: outR, wait: func() string { <-f.closed; return f.stderr }}
+	return inW, outR
+}
+
+// host stands in for `studio-agent share`: agents that each have a hub,
+// reached by the session they hold or by their socket. It outlives a server,
+// as the agents do.
+type host struct {
+	t       *testing.T
+	reply   func(line string) []string
+	started chan *fakeAgent
+	// fail makes the next agent end before it says anything.
+	fail bool
+
+	mu       sync.Mutex
+	agents   map[string]*hostAgent // by socket
+	sessions map[string]*hostAgent
+	conns    int
+}
+
+type hostAgent struct {
+	h      *host
+	socket string
+	mu     sync.Mutex
+	hub    *share.Hub
+	fake   *fakeAgent
+}
+
+func newHost(t *testing.T, reply func(line string) []string) *host {
+	return &host{t: t, reply: reply, started: make(chan *fakeAgent, 8), agents: map[string]*hostAgent{}, sessions: map[string]*hostAgent{}}
+}
+
+// newHub gives the agent a hub on a new fake agent. a.mu is held.
+func (a *hostAgent) newHub(session string) {
+	f := &fakeAgent{session: session, reply: a.h.reply}
+	in, out := f.pipes()
+	a.hub, a.fake = share.New(in, out, nil), f
+	a.h.started <- f
+}
+
+// join is the agent's rule for a sharing client (acpserver.joinHub).
+func (a *hostAgent) join(hello share.Hello) (*share.Hub, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case hello.Hub != "" && hello.Hub != a.hub.ID():
+		return nil, false
+	case hello.Watch:
+		return a.hub, true
+	case hello.Hub != "":
+		return a.hub, a.hub.Join(hello.After)
+	}
+	if !a.hub.Join(-1) {
+		a.hub.Close()
+		a.newHub(a.fake.session)
+		return a.hub, a.hub.Join(-1)
+	}
+	return a.hub, true
+}
+
+// connect is a sharing client's connection to the agent.
+func (a *hostAgent) connect() *shareConn {
+	toHubR, toHubW := io.Pipe()
+	fromHubR, fromHubW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		share.Serve(ctx, toHubR, fromHubW, a.socket, a.join)
+		fromHubW.Close()
+	}()
+	a.h.mu.Lock()
+	a.h.conns++
+	a.h.mu.Unlock()
+	return newShareConn(toHubW, fromHubR, func() { cancel(); toHubW.Close(); fromHubR.Close() }, func() string { return "it broke" })
+}
+
+func (h *host) start(session string) (*shareConn, error) {
+	h.mu.Lock()
+	a := h.sessions[session]
+	fail := h.fail
+	h.fail = false
+	if a == nil && !fail {
+		a = &hostAgent{h: h, socket: fmt.Sprintf("sock-%d", len(h.agents))}
+		a.newHub(session)
+		h.agents[a.socket] = a
+		if session != "" {
+			h.sessions[session] = a
+		}
+	}
+	h.mu.Unlock()
+	if fail {
+		r, w := io.Pipe()
+		w.Close()
+		return newShareConn(io.Discard, r, func() {}, func() string { return "it broke" }), nil
+	}
+	return a.connect(), nil
+}
+
+func (h *host) dial(socket string) (*shareConn, error) {
+	h.mu.Lock()
+	a := h.agents[socket]
+	h.mu.Unlock()
+	if a == nil {
+		return nil, errors.New("no such socket")
+	}
+	return a.connect(), nil
+}
+
+// the is the agent holding the session.
+func (h *host) the(session string) *hostAgent {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	a := h.sessions[session]
+	if a == nil {
+		h.t.Fatalf("no agent holds %s", session)
+	}
+	return a
 }
 
 // rig is the server with fake agents; started gets each one as it starts.
 func rig(t *testing.T) (*httptest.Server, chan *fakeAgent) {
 	t.Helper()
-	_, srv, started := rigWith(t, nil)
-	return srv, started
+	_, srv, h := rigWith(t, nil)
+	return srv, h.started
 }
 
-// rigWith is rig with the agents' reply, and gives the server too.
-func rigWith(t *testing.T, reply func(line string) []string) (*server, *httptest.Server, chan *fakeAgent) {
+// rigWith is rig with the agents' reply, and gives the server and the host.
+func rigWith(t *testing.T, reply func(line string) []string) (*server, *httptest.Server, *host) {
+	t.Helper()
+	h := newHost(t, reply)
+	s, srv := serverOn(t, h)
+	return s, srv, h
+}
+
+// serverOn is a server whose agents are the host's.
+func serverOn(t *testing.T, h *host) (*server, *httptest.Server) {
 	t.Helper()
 	s := newServer("/work", nil)
 	s.ping = time.Hour
-	started := make(chan *fakeAgent, 4)
-	s.start = func(session string) (*agentProc, error) {
-		f := &fakeAgent{session: session, closed: make(chan struct{}), stderr: "it broke", reply: reply}
-		started <- f
-		return f.proc(), nil
-	}
+	s.start, s.dial = h.start, h.dial
+	s.tell = func(notice) {}
 	srv := httptest.NewServer(s.handler())
-	t.Cleanup(srv.Close)
-	return s, srv, started
+	t.Cleanup(func() { srv.Close(); s.hangUp() })
+	return s, srv
 }
 
 // events reads a stream's events as "event data" pairs.
@@ -187,34 +314,36 @@ func TestMessagesPassBothWays(t *testing.T) {
 	if code := post(t, srv, "nope", "{}"); code != http.StatusGone {
 		t.Errorf("an unknown connection: status %d, want 410", code)
 	}
+	if got := <-f.got; got != line {
+		t.Errorf("the agent got %q", got)
+	}
 	hangUp()
-	select {
-	case <-f.closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the agent's input was not closed when the page left")
-	}
-	// Its id no longer sends.
-	deadline := time.Now().Add(5 * time.Second)
-	for post(t, srv, conn, "{}") != http.StatusGone {
-		if time.Now().After(deadline) {
-			t.Fatal("the connection id still works after the page left")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
-// An agent that ends is reported with the end of its stderr.
+// An agent whose connection ends is reported, and one that never started
+// with the end of its stderr.
 func TestAgentEndIsReported(t *testing.T) {
-	srv, started := rig(t)
+	_, srv, h := rigWith(t, nil)
 	ev, _, _ := open(t, srv, "")
-	f := <-started
+	f := <-h.started
 	if f.session != "" {
 		t.Fatalf("session = %q, want none", f.session)
 	}
 	f.end()
-	name, data := ev.next(t)
-	if name != "closed" || data != `{"error":"it broke"}` {
-		t.Fatalf("got %q %q, want closed with the stderr", name, data)
+	if name, _ := ev.next(t); name != "closed" {
+		t.Fatalf("got %q, want closed", name)
+	}
+
+	h.mu.Lock()
+	h.fail = true
+	h.mu.Unlock()
+	resp, err := http.Get(srv.URL + "/api/stream?token=" + token(t, srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if name, data := (events{bufio.NewReader(resp.Body)}).next(t); name != "closed" || data != `{"error":"it broke"}` {
+		t.Fatalf("an agent that did not start: got %q %q, want closed with the stderr", name, data)
 	}
 }
 

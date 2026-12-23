@@ -1,11 +1,10 @@
 // Command studio-agent-web is a browser client for studio-agent. It serves one
 // page and passes Agent Client Protocol messages between that page and a
-// `studio-agent acp` (or `attach`) it starts for each page that connects; the
-// page is the ACP client. It shares no code with the agent but the protocol.
+// `studio-agent share`, which lets several pages use one agent; the page is
+// the ACP client. It shares no code with the agent but the protocols.
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,7 +14,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -24,7 +22,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,21 +31,14 @@ import (
 //go:embed web
 var webFiles embed.FS
 
-// agentProc is one running agent: what the page sends goes to in, each line
-// the agent writes comes from out. wait returns when it has ended, with the
-// end of its stderr.
-type agentProc struct {
-	in   io.WriteCloser
-	out  io.Reader
-	wait func() string
-}
-
-// server passes messages between pages and agents.
+// server passes messages between pages and the agents' hubs (relay.go).
 type server struct {
-	// start runs an agent for a hub: `attach <session>` when the page names
-	// a session, `acp` otherwise.
-	start func(session string) (*agentProc, error)
-	cwd   string
+	// start runs `studio-agent share [session]`: a connection to the hub
+	// of the agent kept running for the session, or to a new agent's.
+	start func(session string) (*shareConn, error)
+	// dial connects to a hub's agent again, on the socket its hello named.
+	dial func(socket string) (*shareConn, error)
+	cwd  string
 	// hosts are the names, besides IP addresses and localhost, the page may
 	// be asked for (see hostAllowed).
 	hosts map[string]bool
@@ -64,9 +54,11 @@ type server struct {
 	// push notifies the browsers that asked for it; nil when its file
 	// cannot be kept.
 	push *pusher
+	// tell is what is done with a hub's notice: notify, but in tests.
+	tell func(notice)
 
 	mu   sync.Mutex
-	hubs map[string]*hub
+	hubs map[string]*hubRef
 }
 
 func main() {
@@ -102,7 +94,8 @@ func run() error {
 	}
 	s := newServer(cwd, allow)
 	acpFlags := flag.Args()
-	s.start = func(session string) (*agentProc, error) { return startAgent(path, session, acpFlags) }
+	s.start = func(session string) (*shareConn, error) { return startShare(path, session, acpFlags) }
+	s.dial = dialShare
 	if d, err := os.UserConfigDir(); err == nil {
 		// The key the browsers subscribe with, and the browsers.
 		if s.push, err = loadPusher(filepath.Join(d, "studio-agent", "web-push.json"), *contact); err != nil {
@@ -121,8 +114,6 @@ func run() error {
 	if host, _, _ := net.SplitHostPort(ln.Addr().String()); !net.ParseIP(host).IsLoopback() {
 		fmt.Fprintln(os.Stderr, "studio-agent-web: anyone who can reach this address can run commands as you; there is no password")
 	}
-	reaped := make(chan struct{})
-	go func() { s.reaper(ctx); close(reaped) }()
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
@@ -130,16 +121,18 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	// The streams end with ctx; give them a moment to hang up their agents.
+	// The streams end with ctx; give them a moment to hang up. The agents
+	// go on: each is kept running by its own rules.
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
-	<-reaped
+	s.hangUp()
 	return nil
 }
 
 func newServer(cwd string, allow []string) *server {
-	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, hubs: map[string]*hub{}, token: newID()}
+	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, hubs: map[string]*hubRef{}, token: newID()}
+	s.tell = s.notify
 	if h, err := os.Hostname(); err == nil {
 		s.hosts[strings.ToLower(h)] = true
 	}
@@ -241,14 +234,15 @@ func listenAddr(flagged string, ifaces func() ([]iface, error)) (string, error) 
 	return "", errors.New(msg + ". `-listen <address>:<port>` names one by hand.")
 }
 
-// startAgent runs `studio-agent attach <session>` (the agent kept running for
-// the session, or a new one), or `studio-agent acp` with no session.
-func startAgent(path, session string, acpFlags []string) (*agentProc, error) {
-	args := append([]string{"acp"}, acpFlags...)
+// startShare runs `studio-agent share [session]`: the agent kept running
+// for the session, or a new one, which then goes on when this connection to
+// it ends.
+func startShare(path, session string, acpFlags []string) (*shareConn, error) {
+	args := []string{"share"}
 	if session != "" {
-		args = append([]string{"attach", session}, acpFlags...)
+		args = append(args, session)
 	}
-	cmd := exec.Command(path, args...)
+	cmd := exec.Command(path, append(args, acpFlags...)...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -262,12 +256,25 @@ func startAgent(path, session string, acpFlags []string) (*agentProc, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	// An agent asked to keep running outlives its page; it is not killed.
-	wait := sync.OnceValue(func() string {
-		_ = cmd.Wait()
+	// The agent outlives its page; it is not killed, only waited for.
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	return newShareConn(in, out, func() { _ = in.Close() }, func() string {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 		return tail.String()
-	})
-	return &agentProc{in: in, out: out, wait: wait}, nil
+	}), nil
+}
+
+// dialShare connects to an agent's sharing socket.
+func dialShare(socket string) (*shareConn, error) {
+	c, err := net.Dial("unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	return newShareConn(c, c, func() { _ = c.Close() }, nil), nil
 }
 
 // tailBuf keeps the end of what is written to it, up to 4096 bytes.
@@ -384,261 +391,6 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 // validSession says whether id can name a session's directory.
 func validSession(id string) bool {
 	return id != "" && id == filepath.Base(id) && !strings.HasPrefix(id, ".") && !strings.HasPrefix(id, "-") && !strings.ContainsAny(id, "/\\ \t\r\n")
-}
-
-// stream connects a page to a hub and sends it the hub's log as server-sent
-// events, each with its sequence number as id: the agent's messages as plain
-// events, the pages' own as `sent` events. Before them comes `hello`
-// ({"conn", "fresh", "upto"}): the id to send under, whether this page is the
-// hub's first (it then greets the agent), and the last sequence number the
-// log holds now. After them: `closed` ({"error": the end of the agent's
-// stderr}) when the agent has ended, or `gap` when the log no longer holds
-// what the page has yet to read.
-//
-// With `conn` and `after` the page continues a stream that broke. With
-// `session` it joins the hub that holds the session, if its log is whole,
-// and gets a new hub (`studio-agent attach <session>`) otherwise. With
-// neither it gets a new hub (`studio-agent acp`).
-func (s *server) stream(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	session := q.Get("session")
-	if session != "" && !validSession(session) {
-		http.Error(w, "bad session id", http.StatusBadRequest)
-		return
-	}
-	fl, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
-		return
-	}
-	var h *hub
-	next, fresh := int64(0), false
-	s.mu.Lock()
-	switch {
-	case q.Get("conn") != "":
-		after, err := strconv.ParseInt(q.Get("after"), 10, 64)
-		if c := s.hubs[q.Get("conn")]; c != nil && err == nil {
-			c.mu.Lock()
-			if after+1 >= c.first && !c.closed {
-				h = c
-				h.viewers++
-			}
-			c.mu.Unlock()
-		}
-		if h == nil {
-			s.mu.Unlock()
-			http.Error(w, "that connection has gone", http.StatusGone)
-			return
-		}
-		next = after + 1
-	case session != "":
-		for _, c := range s.hubs {
-			c.mu.Lock()
-			if c.session == session && !c.trimmed && !c.ended && !c.closed {
-				h = c
-				h.viewers++
-			}
-			c.mu.Unlock()
-			if h != nil {
-				break
-			}
-		}
-	}
-	if h == nil {
-		p, err := s.start(session)
-		if err != nil {
-			s.mu.Unlock()
-			http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		h = newHub(newID(), session, p, s.notify)
-		h.viewers = 1
-		s.hubs[h.id] = h
-		fresh = true
-	}
-	s.mu.Unlock()
-	defer s.left(h)
-
-	hd := w.Header()
-	hd.Set("Content-Type", "text/event-stream")
-	hd.Set("Cache-Control", "no-cache")
-	hd.Set("X-Accel-Buffering", "no")
-	h.mu.Lock()
-	upto := h.first + int64(len(h.log)) - 1
-	h.mu.Unlock()
-	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"fresh\":%t,\"upto\":%d}\n\n", h.id, fresh, upto)
-	fl.Flush()
-
-	tick := time.NewTicker(s.ping)
-	defer tick.Stop()
-	var out bytes.Buffer
-	for {
-		out.Reset()
-		h.mu.Lock()
-		gap := next < h.first
-		for !gap && next < h.first+int64(len(h.log)) {
-			e := h.log[next-h.first]
-			if e.line != nil {
-				fmt.Fprintf(&out, "id: %d\n", next)
-				if e.sent {
-					out.WriteString("event: sent\n")
-				}
-				out.WriteString("data: ")
-				out.Write(e.line)
-				out.WriteString("\n\n")
-			}
-			next++
-		}
-		ended, stderr, changed := h.ended, h.stderr, h.changed
-		h.mu.Unlock()
-		if out.Len() > 0 {
-			if _, err := w.Write(out.Bytes()); err != nil {
-				return
-			}
-			fl.Flush()
-		}
-		if gap {
-			io.WriteString(w, "event: gap\ndata: {}\n\n")
-			fl.Flush()
-			return
-		}
-		if ended {
-			detail, _ := json.Marshal(map[string]string{"error": stderr})
-			fmt.Fprintf(w, "event: closed\ndata: %s\n\n", detail)
-			fl.Flush()
-			return
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-changed:
-		case <-tick.C:
-			if _, err := io.WriteString(w, "event: ping\ndata: {}\n\n"); err != nil {
-				return
-			}
-			fl.Flush()
-		}
-	}
-}
-
-// left takes a page off its hub, and lets the hub go if it has no use left.
-func (s *server) left(h *hub) {
-	h.mu.Lock()
-	h.viewers--
-	h.alone = time.Now()
-	h.mu.Unlock()
-	s.reap(time.Now())
-}
-
-// reap lets go of the hubs that are done (see hub.done).
-func (s *server) reap(now time.Time) {
-	var gone []*hub
-	s.mu.Lock()
-	for id, h := range s.hubs {
-		h.mu.Lock()
-		if h.done(now) {
-			delete(s.hubs, id)
-			gone = append(gone, h)
-		}
-		h.mu.Unlock()
-	}
-	s.mu.Unlock()
-	for _, h := range gone {
-		h.close()
-	}
-}
-
-// reaper runs reap until ctx ends, then hangs up every hub.
-func (s *server) reaper(ctx context.Context) {
-	t := time.NewTicker(30 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case now := <-t.C:
-			s.reap(now)
-		case <-ctx.Done():
-			s.mu.Lock()
-			hubs := s.hubs
-			s.hubs = map[string]*hub{}
-			s.mu.Unlock()
-			for _, h := range hubs {
-				h.close()
-			}
-			return
-		}
-	}
-}
-
-// notify tells the subscribed browsers something happened while no page
-// was looking.
-func (s *server) notify(n notice) {
-	if s.push == nil {
-		return
-	}
-	payload, err := json.Marshal(n)
-	if err != nil {
-		return
-	}
-	go s.push.send(payload, "")
-}
-
-// maxMessage bounds one message from the page (a prompt with images).
-const maxMessage = 64 << 20
-
-// send passes one JSON-RPC message from the page to its agent.
-func (s *server) send(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	h := s.hubs[r.URL.Query().Get("conn")]
-	s.mu.Unlock()
-	if h == nil {
-		http.Error(w, "no such connection", http.StatusGone)
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-		return
-	}
-	// One message is one line to the agent.
-	var line bytes.Buffer
-	if err := json.Compact(&line, body); err != nil {
-		http.Error(w, "the message is not JSON", http.StatusBadRequest)
-		return
-	}
-	if !h.send(line.Bytes(), r.URL.Query().Get("key")) {
-		http.Error(w, "the agent has gone", http.StatusGone)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// call makes one request to the agent for the page alone (hub.call) and
-// answers with the agent's JSON-RPC answer.
-func (s *server) call(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	h := s.hubs[r.URL.Query().Get("conn")]
-	s.mu.Unlock()
-	if h == nil {
-		http.Error(w, "no such connection", http.StatusGone)
-		return
-	}
-	var req struct {
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Method == "" {
-		http.Error(w, "want {\"method\", \"params\"}", http.StatusBadRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
-	defer cancel()
-	answer, err := h.call(ctx, req.Method, req.Params)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusGatewayTimeout)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(answer)
 }
 
 func (s *server) pushSubscribe(w http.ResponseWriter, r *http.Request) {
