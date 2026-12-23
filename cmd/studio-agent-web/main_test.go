@@ -213,14 +213,15 @@ func TestRequestsFromOtherSitesAreRefused(t *testing.T) {
 	if code := stream("Origin", srv.URL); code != http.StatusBadRequest {
 		t.Errorf("a matching Origin: status %d, want 400 (past the guard)", code)
 	}
-	if code := stream(); code != http.StatusForbidden {
-		t.Errorf("the stream with no Origin and no Sec-Fetch-Site: status %d, want 403", code)
+	// A browser sends neither header on a same-origin GET over plain HTTP.
+	if code := stream(); code != http.StatusBadRequest {
+		t.Errorf("the stream with no Origin and no Sec-Fetch-Site: status %d, want 400 (past the guard)", code)
+	}
+	if code := stream("Origin", "http://evil.example"); code != http.StatusForbidden {
+		t.Errorf("a stream from another origin: status %d, want 403", code)
 	}
 	if code := stream("Sec-Fetch-Site", "cross-site"); code != http.StatusForbidden {
 		t.Errorf("a cross-site stream: status %d, want 403", code)
-	}
-	if code := stream("Sec-Fetch-Site", "none"); code != http.StatusForbidden {
-		t.Errorf("a stream from the address bar: status %d, want 403", code)
 	}
 	// None of the refused ones started an agent (only the first open did).
 	if n := len(started); n != 0 {

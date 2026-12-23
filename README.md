@@ -1612,10 +1612,9 @@ Flags after `--` go to `studio-agent acp`.
 so serve it only where the network is the gate (loopback, a tailnet whose ACLs
 you trust), and never on a public address. The server does refuse what a web
 page on another site could make your browser send: a request whose `Origin` or
-`Sec-Fetch-Site` is another site's, a POST that names no origin, a stream
-(`/api/stream`, which starts an agent) that is not shown to come from the
-page (`Sec-Fetch-Site: same-origin`, or an `Origin` on this server's own
-host), and any
+`Sec-Fetch-Site` is another site's, a POST that names no origin (a browser
+sends neither header on a same-origin GET over plain HTTP, so the stream is
+not held to that), and any
 request whose `Host` is not an IP address, `localhost`, this machine's name, a
 `*.ts.net` name or one given with `-allow-host` (a name an attacker points at
 the address would otherwise be same-origin with it).

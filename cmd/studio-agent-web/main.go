@@ -315,12 +315,10 @@ func (s *server) guard(next http.Handler) http.Handler {
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			// Opening the stream starts an agent: it must show it comes from
-			// this page (a browser without Fetch Metadata names its Origin).
-			if r.URL.Path == "/api/stream" && r.Header.Get("Sec-Fetch-Site") != "same-origin" && r.Header.Get("Origin") == "" {
-				http.Error(w, "the stream is opened from the page only", http.StatusForbidden)
-				return
-			}
+			// The stream is a GET: a browser sends neither Origin nor
+			// Sec-Fetch-* on a same-origin GET over plain HTTP (a tailnet
+			// address), so a request with neither passes once the Host check
+			// has. A cross-origin page's request names its Origin or site.
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 				http.Error(w, "cross-site requests are refused", http.StatusForbidden)
 				return
