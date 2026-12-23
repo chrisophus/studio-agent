@@ -432,11 +432,14 @@ func (s *server) keepRunning(ctx context.Context) bool {
 			return true
 		}
 		now := time.Now()
+		if s.draining.Load() {
+			if h := s.hub(); h == nil || !h.OpenTurns() {
+				slog.Info("the clients' turns have finished and the last client had said bye; exiting")
+				return false
+			}
+		}
 		if s.running() {
 			idle = now
-		} else if s.draining.Load() {
-			slog.Info("what ran has finished and the last client had said bye; exiting")
-			return false
 		}
 		limit := detachIdle
 		if s.empty() && detachEmpty < limit {

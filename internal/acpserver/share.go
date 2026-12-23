@@ -189,8 +189,9 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 
 // byeHub is a sharing client that does not want the agent kept for it
 // leaving (the terminal app, quitting without asking to keep it). With
-// nobody else joined the agent ends at once if nothing runs; if something
-// runs it finishes that and then ends, unless a client joins first. With
+// nobody else joined the agent ends at once, stopping its jobs and its own
+// turns, unless a prompt a client sent is still unanswered: it finishes that
+// and then ends (jobs do not hold it), unless a client joins first. With
 // others joined it goes on. The client is told which. A hub that is no longer
 // the agent's client (a plain attach took the agent) does not end it.
 func (s *server) byeHub(h *share.Hub) share.Left {
@@ -200,8 +201,8 @@ func (s *server) byeHub(h *share.Hub) share.Left {
 	if left.Viewers != 0 || s.hub() != h {
 		return left
 	}
-	if s.running() {
-		slog.Info("the last client left and asked for the agent to end; it ends when what runs is done")
+	if h.OpenTurns() {
+		slog.Info("the last client left and asked for the agent to end; it ends when the clients' turns are answered")
 		left.Running = true
 		s.draining.Store(true)
 		select {

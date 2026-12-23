@@ -130,7 +130,7 @@ func cmdShare(ctx context.Context, args []string) error {
 // adapter (share.Adapt). It joins the agent kept running for the session, or
 // else is the agent itself, as share is, and the next client of the session
 // joins it. The client's quitting ends the agent only if nobody else is
-// joined and nothing runs; a client that asked to keep it leaves it running.
+// joined and no client's prompt is unanswered; a client that asked to keep it leaves it running.
 func cmdShareACP(ctx context.Context, args []string) error {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, err := sessionID(args[0])

@@ -150,3 +150,64 @@ func TestLoadAnswerHasTheLatestOptions(t *testing.T) {
 	}
 	t.Fatalf("no effort option in %+v", r)
 }
+
+const jobCmd = "studio-agent job start -- sh -c 'exec sleep 60'"
+
+// A background job runs, no client's prompt is open, the only client says
+// bye: the agent ends at once, and its job stops with it.
+func TestByeStopsAgentWithAJobRunning(t *testing.T) {
+	realBinary(t)
+	cfg := sharedConfig(t, fakellm.Step{Commands: []string{jobCmd}}, fakellm.Step{Text: "Started."})
+	tui, served := sharedFirstDone(t, cfg)
+	sid := tui.open(t.TempDir(), "")
+	tui.prompt(3, sid, "start it")
+	tui.answer("3")
+	tui.w.Close()
+	if got := string(tui.method("_studio-agent/left")["params"]); !strings.Contains(got, `"stopped":true`) {
+		t.Fatalf("the app was told %s", got)
+	}
+	select {
+	case <-served:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent kept running for its job")
+	}
+}
+
+// A page's turn and a job run, the app says bye: the page's turn finishes,
+// then the agent ends though the job still runs.
+func TestByeWaitsForAPagesTurnNotForJobs(t *testing.T) {
+	realBinary(t)
+	shortLife(t)
+	cfg := sharedConfig(t,
+		fakellm.Step{Commands: []string{jobCmd}},
+		fakellm.Step{Commands: []string{"sleep 1"}},
+		fakellm.Step{Text: "Done."})
+	tui, served := sharedFirstDone(t, cfg)
+	sid := tui.open(t.TempDir(), "")
+	page := dialShared(t, `{"hub":"","after":-1}`)
+	page.until("the end of the log", func(g sharedGot) bool { return g.kind == "entry" && g.seq == page.upto })
+	pagePrompt(page, "p-1", sid, "work")
+	tui.until("the page's turn", func(m map[string]json.RawMessage) bool {
+		return string(m["method"]) == `"_studio-agent/woken_turn"` && strings.Contains(string(m["params"]), `"running":true`)
+	})
+	time.Sleep(300 * time.Millisecond) // the job starts in the turn's first step
+	// The page's connection is lost: it is no viewer, its turn goes on.
+	page.w.Close()
+	time.Sleep(100 * time.Millisecond)
+	tui.w.Close()
+	got := string(tui.method("_studio-agent/left")["params"])
+	if !strings.Contains(got, `"stopped":false`) || !strings.Contains(got, `"running":true`) {
+		t.Fatalf("the app was told %s", got)
+	}
+	select {
+	case <-served:
+		t.Fatal("the agent ended with the page's turn running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	// The turn ends; the job, which runs on, does not hold the agent.
+	select {
+	case <-served:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent kept running for its job")
+	}
+}

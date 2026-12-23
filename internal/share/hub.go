@@ -424,6 +424,13 @@ func (h *Hub) Send(line []byte, key string) error {
 	return nil
 }
 
+// OpenTurns says whether a prompt a client sent has not been answered yet.
+func (h *Hub) OpenTurns() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.turns) > 0
+}
+
 func (h *Hub) hasAsk(id string) bool {
 	_, ok := h.asks[id]
 	return ok

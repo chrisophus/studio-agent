@@ -1207,8 +1207,9 @@ Then each of its lines is a message for the agent, or a request of its own:
 ```
 
 A `bye` is a client leaving without asking for the agent to be kept: the
-agent ends at once if no other client is joined and nothing runs. If something
-runs it goes on, and ends as soon as nothing runs any more (a client that joins
+agent ends at once if no other client is joined, stopping its jobs and the
+turns it started itself. If a prompt a client sent is still unanswered it goes
+on, and ends as soon as none is (jobs do not hold it; a client that joins
 before then keeps it). With other clients joined it goes on. A bye on a hub the
 agent no longer has as its client (a plain `attach` took it) does nothing. Its last line to that client says which (`left`, below). A client
 that just leaves, as a page does, leaves the agent running.
@@ -1239,7 +1240,7 @@ The agent's lines:
 {"notice": {"kind": "ask" | "turn", "title": ..., "body": ..., "session": ...}}
 {"left": {"stopped": false, "viewers": 1, "running": false}} after a bye: the agent ended,
                                            goes on for that many other clients, or
-                                           (running) finishes what runs and then ends
+                                           (running) answers the prompts clients sent and then ends
 {"gone": true}                             last: start over with {"hub": ""}
 {"closed": true}                           last: the hub's agent connection ended
 ```

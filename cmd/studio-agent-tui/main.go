@@ -300,7 +300,7 @@ func run() error {
 
 	_, runErr := p.Run()
 	// Closing its input is leaving. The agent is shared: it ends only if no
-	// other client is there and nothing runs, and says which; one asked to
+	// other client is there and no client's prompt is unanswered, and says which; one asked to
 	// keep running (k in the quit box) goes on. When the child is that agent
 	// itself it is let go; when it is the adapter of a client of another
 	// agent, it ends with the connection.

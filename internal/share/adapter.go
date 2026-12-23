@@ -40,7 +40,7 @@ import (
 //
 // When the client's input ends the adapter says bye, unless the client has
 // asked for the agent to be kept: the agent ends if nobody else is joined
-// and nothing runs. The client is told with _studio-agent/left what became
+// and no prompt of a client is unanswered. The client is told with _studio-agent/left what became
 // of it. Adapt returns when the hub's connection has ended.
 func Adapt(ctx context.Context, clientIn io.Reader, clientOut io.Writer, hubIn io.WriteCloser, hubOut io.Reader, pid int, socket string) error {
 	b := make([]byte, 4)
