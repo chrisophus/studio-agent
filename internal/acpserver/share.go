@@ -1,0 +1,157 @@
+package acpserver
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/share"
+)
+
+// Sharing. A kept agent has one client at a time: a second one that attaches
+// takes it over. Clients that want to use the agent together connect to its
+// other socket, <home>/agents/<pid>.share.sock, instead. There the agent's
+// one client is a hub (internal/share), which keeps a numbered log of every
+// message to and from the agent; each client reads that log and sends
+// through the hub. A phone and a laptop then show the same session, a client
+// that comes back reads on from where it stopped, and a permission question
+// asked while nobody is connected waits for someone.
+//
+// The hub is made when the first sharing client connects, and takes the
+// agent over like any client: one attached the plain way before it hears
+// "attached elsewhere", and one that attaches the plain way after it takes
+// the agent from the hub, whose clients are told their agent has gone.
+//
+// The protocol the clients speak is share.Serve's. A client that reads the
+// log counts as someone looking; a watcher does not, and neither keeps the
+// agent from exiting when it has been idle.
+
+// ServeShared runs an agent that is kept and shared from the start: in and
+// out are its first sharing client, speaking the protocol above. The agent
+// goes on when that client leaves, like one asked to with DetachMethod.
+func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.WriteCloser) error {
+	s := newServer(ctx, cfg)
+	var err error
+	s.listenOnce.Do(func() { err = s.listen() })
+	if err != nil {
+		return err
+	}
+	s.outlive.Do(OnDetach)
+	go func() {
+		s.serveShared(in, out)
+		_ = out.Close()
+	}()
+	return s.run(ctx)
+}
+
+// listenShared opens the socket sharing clients connect on.
+func (s *server) listenShared() error {
+	path := agent.SharedSocket(os.Getpid())
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	// Only the user may connect: the socket lets its client run the agent.
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	s.cmu.Lock()
+	s.shared = ln
+	s.cmu.Unlock()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					slog.Warn("the agent's sharing socket failed", "err", err)
+				}
+				return
+			}
+			go func() {
+				s.serveShared(c, c)
+				_ = c.Close()
+			}()
+		}
+	}()
+	return nil
+}
+
+func (s *server) unlistenShared() {
+	s.cmu.Lock()
+	ln := s.shared
+	s.cmu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+		_ = os.Remove(agent.SharedSocket(os.Getpid()))
+	}
+}
+
+// hub is the hub that is the agent's client now, or nil.
+func (s *server) hub() *share.Hub {
+	if l := s.current(); l != nil {
+		return l.hub
+	}
+	return nil
+}
+
+// newHub makes a hub the agent's client, in place of whoever was.
+func (s *server) newHub() *share.Hub {
+	// The hub writes the clients' messages on toAgent and reads the agent's
+	// from fromAgent; the link is the agent's end of both.
+	toAgentR, toAgentW := io.Pipe()
+	fromAgentR, fromAgentW := io.Pipe()
+	l := s.newLink(s.ctx, toAgentR, fromAgentW)
+	// The agent goes on without the hub, as without a client that asked it to.
+	l.keep.Do(func() { close(l.kept) })
+	l.hub = share.New(agent.AgentsDir(), toAgentW, fromAgentR, func(int) {
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
+	})
+	s.takeOver(l)
+	return l.hub
+}
+
+// joinHub finds the hub for a sharing client, and joins it as a viewer
+// unless the client only watches. It reports false when the client asked
+// for a hub that is no more.
+func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
+	s.hmu.Lock()
+	defer s.hmu.Unlock()
+	h := s.hub()
+	if hello.Hub != "" {
+		// The client comes back to the hub it knows.
+		if h == nil || h.ID() != hello.Hub {
+			return nil, false
+		}
+		if hello.Watch {
+			return h, true
+		}
+		return h, h.Join(hello.After)
+	}
+	if hello.Watch {
+		return h, h != nil
+	}
+	// From the start: the hub there is, unless it has ended. Its log is
+	// whole, so a client that joins late never needs a hub of its own, which
+	// would take the agent from the clients already there.
+	if h != nil && h.Join(-1) {
+		return h, true
+	}
+	h = s.newHub()
+	return h, h.Join(-1)
+}
+
+// serveShared serves one sharing client until it leaves or its hub ends.
+func (s *server) serveShared(in io.Reader, out io.Writer) {
+	share.Serve(s.ctx, in, out, agent.SharedSocket(os.Getpid()), s.joinHub)
+}

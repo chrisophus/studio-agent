@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/chrisophus/studio-agent/internal/acpserver"
 	"github.com/chrisophus/studio-agent/internal/agent"
 )
 
@@ -84,6 +85,43 @@ func cmdAttach(ctx context.Context, args []string) error {
 		return cmdACP(ctx, rest)
 	}
 	return bridge(ctx, c, os.Stdin, os.Stdout)
+}
+
+// cmdShare is for clients that use one agent together: a phone and a
+// laptop on one session, or a page that comes and goes. It speaks the
+// sharing protocol (see internal/acpserver/share.go), not ACP, on stdin and
+// stdout: the client reads a numbered log of the agent's ACP messages and of
+// what every client sent, and sends its own through it.
+//
+// With a session an agent is kept running for, it connects to that agent.
+// Otherwise it is the agent, kept running from the start: it goes on when
+// this client leaves, and the next `share` of its session connects to it.
+// The acp flags apply only then.
+func cmdShare(ctx context.Context, args []string) error {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		id, err := sessionID(args[0])
+		if err != nil {
+			return err
+		}
+		args = args[1:]
+		if h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id)); ok {
+			sock := agent.SharedSocket(h.PID)
+			if _, err := os.Stat(sock); err != nil {
+				return fmt.Errorf("the agent running session %s (pid %d) has no socket to share it on: it is from an older studio-agent, or could not open one (its log, if it has one, is %s); `studio-agent stop %s` ends it", id, h.PID, detachLog(h.PID), id)
+			}
+			if c, err := net.Dial("unix", sock); err == nil {
+				return bridge(ctx, c, os.Stdin, os.Stdout)
+			} else {
+				// It died between the look and the dial: serve the session here.
+				slog.Warn("the kept agent did not answer; starting one", "pid", h.PID, "err", err)
+			}
+		}
+	}
+	cfg, err := acpConfig(args)
+	if err != nil {
+		return err
+	}
+	return acpserver.ServeShared(ctx, cfg, os.Stdin, os.Stdout)
 }
 
 // bridge passes in to c and c to out until c ends. At end of in, c's

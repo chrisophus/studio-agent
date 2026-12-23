@@ -16,6 +16,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/share"
 )
 
 // DetachMethod is the extension request a client sends before it leaves to
@@ -44,8 +45,9 @@ var (
 	detachNotifyWait = time.Second
 )
 
-// OnDetach is called once when a client asks the agent to keep running,
-// before the reply is sent. The studio-agent command sets it to make the
+// OnDetach is called once, when the agent is first to outlive the client
+// that started it: that client asks it to keep running (before the reply is
+// sent), or another client takes it over. The studio-agent command sets it to make the
 // process survive its client: a broken stdout or stderr must not kill it,
 // and stderr goes to a file. In tests it does nothing.
 var OnDetach = func() {}
@@ -64,6 +66,9 @@ type link struct {
 	drop    sync.Once
 	// out is closed when the link is dropped, so the client sees the end.
 	out io.Closer
+	// hub is set when the link's client is a hub that several clients
+	// share (share.go); nil for a client of its own.
+	hub *share.Hub
 }
 
 // newLink serves one client on in and out. ctx ends the wait for replies
@@ -173,28 +178,34 @@ func (s *server) leftKept(l *link) bool {
 // its connection no longer stops the agent. The first detach starts the
 // socket a later client attaches on.
 func (s *server) detach() (any, error) {
-	s.cmu.Lock()
-	l := s.cur
-	first := s.listener == nil
-	s.cmu.Unlock()
-	if l != nil {
+	if l := s.current(); l != nil {
 		l.keep.Do(func() { close(l.kept) })
 	}
-	if first {
+	s.outlive.Do(func() {
 		OnDetach()
-		if err := s.listen(); err != nil {
-			slog.Warn("no socket to attach on", "err", err)
-		}
 		slog.Info("the agent keeps running when its client leaves")
-	}
+	})
+	s.listening()
 	s.cmu.Lock()
 	sock := s.socket
 	s.cmu.Unlock()
 	return map[string]any{"pid": os.Getpid(), "socket": sock}, nil
 }
 
-// listen opens the agent's socket, <home>/agents/<pid>.sock, and names it in
-// every session the agent holds.
+// listening opens the agent's sockets if they are not open yet. An agent
+// listens from its first session on, kept or not, so that a second client
+// of that session finds the agent (attach takes it over, share joins it)
+// and does not start another one on the same session.
+func (s *server) listening() {
+	s.listenOnce.Do(func() {
+		if err := s.listen(); err != nil {
+			slog.Warn("no socket for another client to reach the agent on", "err", err)
+		}
+	})
+}
+
+// listen opens the agent's socket, <home>/agents/<pid>.sock. Each session
+// the agent then makes or opens names it (held).
 func (s *server) listen() error {
 	dir := agent.AgentsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -215,22 +226,24 @@ func (s *server) listen() error {
 	s.cmu.Lock()
 	s.listener, s.socket = ln, path
 	s.cmu.Unlock()
-	s.mu.Lock()
-	ids := make([]acp.SessionId, 0, len(s.sessions))
-	for id := range s.sessions {
-		ids = append(ids, id)
+	if err := s.listenShared(); err != nil {
+		slog.Warn("no socket to share the agent on", "err", err)
 	}
-	s.mu.Unlock()
-	for _, id := range ids {
-		s.held(id)
-	}
+	// No session to name it in yet: this is before the agent's first one.
 	go s.accept(ln)
 	return nil
 }
 
-// held names the agent's socket in the session's directory, once the agent
-// listens.
+// held names the agent's socket in the session's directory, for a session
+// the agent has made or opened.
 func (s *server) held(id acp.SessionId) {
+	s.listening()
+	s.record(id)
+}
+
+// record names the agent's socket in the session's directory, if the agent
+// listens.
+func (s *server) record(id acp.SessionId) {
 	s.cmu.Lock()
 	sock := s.socket
 	s.cmu.Unlock()
@@ -259,6 +272,7 @@ func (s *server) unlisten(ids []acp.SessionId) {
 	}
 	_ = ln.Close()
 	_ = os.Remove(sock)
+	s.unlistenShared()
 	for _, id := range ids {
 		if dir, err := sessionDir(id); err == nil {
 			agent.RemoveHolder(dir, os.Getpid())
@@ -290,6 +304,8 @@ func (s *server) takeOver(l *link) {
 	s.cmu.Unlock()
 	slog.Info("a client attached")
 	if old != nil {
+		// The agent may now outlive the client that started it.
+		s.outlive.Do(OnDetach)
 		// A client that stopped reading blocks the write once its buffer is
 		// full: wait for it a moment, then close the connection, which makes
 		// the blocked write fail.
@@ -319,7 +335,7 @@ func (s *server) takeOver(l *link) {
 func (s *server) hold(ctx context.Context) {
 	for {
 		l := s.current()
-		if l == nil {
+		if l == nil || s.alone() {
 			if !s.keepRunning(ctx) {
 				return
 			}
@@ -372,8 +388,16 @@ func (s *server) running() bool {
 	return false
 }
 
-// keepRunning holds a kept agent while it has no client. It returns true
-// when a client attaches, and false once nothing has run for detachIdle,
+// alone says whether nobody is there to talk to: the agent has no client, or
+// its client is a hub nobody has joined. The hub still gets what the agent
+// says, and holds its questions, but it does not keep the agent alive.
+func (s *server) alone() bool {
+	l := s.current()
+	return l == nil || (l.hub != nil && l.hub.Viewers() == 0)
+}
+
+// keepRunning holds a kept agent while it is alone. It returns true
+// when a client attaches or joins, and false once nothing has run for detachIdle,
 // detachMax has passed, or ctx ends.
 func (s *server) keepRunning(ctx context.Context) bool {
 	left := time.Now()
@@ -388,7 +412,7 @@ func (s *server) keepRunning(ctx context.Context) bool {
 			return true
 		case <-t.C:
 		}
-		if s.current() != nil {
+		if !s.alone() {
 			return true
 		}
 		now := time.Now()

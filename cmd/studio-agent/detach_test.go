@@ -232,3 +232,80 @@ func TestStopEndsTheKeptAgent(t *testing.T) {
 		t.Errorf("stop with no agent: %v", err)
 	}
 }
+
+// shareLine reads share's output up to a line that has key, and returns it.
+func shareLine(t *testing.T, out *bufio.Reader, key string, fits func(map[string]json.RawMessage) bool) map[string]json.RawMessage {
+	t.Helper()
+	for {
+		line, err := out.ReadString('\n')
+		if err != nil {
+			t.Fatalf("no %q line: %v", key, err)
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal([]byte(line), &m) == nil && m[key] != nil && (fits == nil || fits(m)) {
+			return m
+		}
+	}
+}
+
+// share with no kept agent is the agent, kept from the start: it goes on
+// when its client leaves, and a share of its session joins it and reads the
+// log the first client made.
+func TestShareIsJoinedByALaterShare(t *testing.T) {
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	work := t.TempDir()
+	_, keptDone, out, send, leave := startAgent(t, home, "share")
+	send(`{"hub":"","after":-1}`)
+	var hello struct{ Hub string }
+	_ = json.Unmarshal(shareLine(t, out, "hello", nil)["hello"], &hello)
+	if hello.Hub == "" {
+		t.Fatal("no hub in the hello")
+	}
+	answer := func(out *bufio.Reader, id string) map[string]any {
+		var msg map[string]any
+		shareLine(t, out, "seq", func(m map[string]json.RawMessage) bool {
+			msg = nil
+			return m["sent"] == nil && json.Unmarshal(m["msg"], &msg) == nil && msg["id"] == id && msg["method"] == nil
+		})
+		return msg
+	}
+	send(`{"send":{"jsonrpc":"2.0","id":"a-1","method":"initialize","params":{"protocolVersion":1}}}`)
+	answer(out, "a-1")
+	send(`{"send":{"jsonrpc":"2.0","id":"a-2","method":"session/new","params":{"cwd":"` + work + `","mcpServers":[]}}}`)
+	res, _ := answer(out, "a-2")["result"].(map[string]any)
+	sid, _ := res["sessionId"].(string)
+	if sid == "" {
+		t.Fatal("no session")
+	}
+	leave()
+	if exitsWithin(keptDone, time.Second) {
+		t.Fatal("the shared agent exited when its client left")
+	}
+
+	_, done, out2, send2, leave2 := startAgent(t, home, "share", sid)
+	send2(`{"hub":"","after":-1}`)
+	var hello2 struct {
+		Hub  string
+		Upto int64
+	}
+	_ = json.Unmarshal(shareLine(t, out2, "hello", nil)["hello"], &hello2)
+	if hello2.Hub != hello.Hub || hello2.Upto < 3 {
+		t.Fatalf("the second share got hub %q upto %d, want the first one's hub %q and its log", hello2.Hub, hello2.Upto, hello.Hub)
+	}
+	first := shareLine(t, out2, "seq", nil)
+	if string(first["seq"]) != "0" || string(first["sent"]) != "true" || !strings.Contains(string(first["msg"]), "initialize") {
+		t.Fatalf("the log starts with %v", first)
+	}
+	answer(out2, "a-2")
+	leave2()
+	if !exitsWithin(done, 10*time.Second) {
+		t.Error("share did not exit when its client left")
+	}
+	if exitsWithin(keptDone, time.Second) {
+		t.Error("the shared agent exited when a later client left")
+	}
+}

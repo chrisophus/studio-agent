@@ -2,6 +2,7 @@
 //
 //	studio-agent acp                      speak the Agent Client Protocol on stdin/stdout
 //	studio-agent attach <session>         acp, attached to the agent still running the session if there is one
+//	studio-agent share [session]          an agent several clients use together, over a numbered log of its messages
 //	studio-agent stop <session>           end the agent still running the session
 //	studio-agent run [-C dir] "<task>"    run one task and print the final reply
 //	studio-agent ask -tier T "<prompt>"   one reply from a model (stdin is added to the prompt)
@@ -53,6 +54,9 @@ func main() {
 	case "attach":
 		protectMemory()
 		err = cmdAttach(ctx, args)
+	case "share":
+		protectMemory()
+		err = cmdShare(ctx, args)
 	case "stop":
 		err = cmdStop(args)
 	case "run":
@@ -118,6 +122,10 @@ func usage() {
   studio-agent attach <session> [acp flags]
                                           acp on stdin/stdout, attached to the agent kept
                                           running for the session, if there is one
+  studio-agent share [session] [acp flags]
+                                          an agent several clients use together: each reads
+                                          a numbered log of its ACP messages on stdout and
+                                          sends through it on stdin (not ACP itself)
   studio-agent stop <session>             end the agent kept running for the session
   studio-agent run [-C dir] [-tier T] [-resume dir] [-json] [-label key=value ...] "<task>"
                                           run one task and print the final reply
@@ -179,21 +187,30 @@ func sandboxFlags(fs *flag.FlagSet) func() error {
 }
 
 func cmdACP(ctx context.Context, args []string) error {
+	cfg, err := acpConfig(args)
+	if err != nil {
+		return err
+	}
+	return acpserver.Serve(ctx, cfg, os.Stdin, os.Stdout)
+}
+
+// acpConfig takes the acp flags and loads the settings an agent serves with.
+func acpConfig(args []string) (*config.Config, error) {
 	fs := flag.NewFlagSet("acp", flag.ExitOnError)
 	enable := sandboxFlags(fs)
 	_ = fs.Parse(args)
 	if fs.NArg() > 0 {
-		return fmt.Errorf("acp takes no arguments, got %q", fs.Arg(0))
+		return nil, fmt.Errorf("acp takes no arguments, got %q", fs.Arg(0))
 	}
 	if err := enable(); err != nil {
-		return err
+		return nil, err
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	acpserver.OnDetach = keepProcess
-	return acpserver.Serve(ctx, cfg, os.Stdin, os.Stdout)
+	return cfg, nil
 }
 
 // taskText joins the arguments, or reads stdin when there are none or "-".

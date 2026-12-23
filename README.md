@@ -377,6 +377,7 @@ studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their 
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
 studio-agent attach <session>                 # acp, through the agent kept running for the session if there is one (see "Keeping the agent running")
+studio-agent share [session]                  # an agent several clients use together (see "Sharing one agent")
 studio-agent stop <session>                   # end the agent kept running for the session
 ```
 
@@ -1112,10 +1113,13 @@ sub-agents, forks and background jobs go on. The agent's log goes to
 attached is refused, and the model is told no one was there to ask. The agent
 exits once nothing has run for 10 minutes, or 24 hours after its client left.
 
-From the detach on, the agent listens on that Unix socket
-(`<home>/agents/<pid>.sock`, for the user alone). It writes `agent.json`
+The agent listens on that Unix socket (`<home>/agents/<pid>.sock`, for the
+user alone) from its first session on, kept or not. It writes `agent.json`
 (`{"pid", "socket"}`) into the directory of each session it holds, and removes
-both when it exits. `studio-agent attach <session>` is `acp` through that
+both when it exits. So a second client of a session always finds the agent
+that has it, and no second agent is started on the session: `attach` takes
+the agent over, and one that was not asked to keep running ends when the
+client that took it leaves. `studio-agent attach <session>` is `acp` through that
 socket when an agent holds the session, and a fresh `acp` when none does
 (`-resume` in the terminal client starts it). Through it, `session/load` of a
 session mid-turn replays the conversation as last saved, then sends a
@@ -1139,6 +1143,88 @@ SIGTERM, on which the agent cancels its turns, stops its jobs and closes its
 sessions, then waits up to 30 seconds for it to exit. It does not connect to
 the socket, since a connection there is an attach and would displace a client
 attached to the agent.
+
+### Sharing one agent
+
+`attach` gives the agent to one client at a time. Clients that want to use
+it together (a phone and a laptop on one session, a page that comes and
+goes) run `studio-agent share [session]` instead. It does not speak ACP on
+stdin and stdout. It speaks one JSON object a line, around the ACP messages:
+
+- The agent's one client is then a hub inside the agent. The hub keeps a
+  numbered log of every message to and from the agent.
+- Each sharing client reads that log and sends through the hub, so all of
+  them see the same conversation, each other's prompts and answers included.
+- A client that comes back reads on from the last number it has. One that
+  joins later reads the log from the start.
+- A permission question asked while nobody is connected waits for someone.
+  It is not refused.
+
+`share` with no session, or with one no agent is kept running for, is the
+agent itself, kept from the start: it goes on when this client leaves, by
+the same rules as after `detach`, and a later `share <session>` connects to
+it on `<home>/agents/<pid>.share.sock`. The acp flags apply only when
+`share` is the agent.
+
+The client's first line says what it wants; `after` is the last entry it
+has, -1 for none:
+
+```
+{"hub": "", "after": -1}          the log from the start
+{"hub": "<id>", "after": 41}      read on in that hub's log
+{"hub": "<id>", "watch": true}    no log, only notices
+```
+
+Then each of its lines is a message for the agent, or a request of its own:
+
+```
+{"send": <JSON-RPC message>, "key": "k"}
+{"call": "<id>", "method": "session/list", "params": {}}
+```
+
+A message sent again under a `key` the hub has seen is not passed on twice,
+so a client that cannot tell whether a message arrived may send it again,
+and two clients that would both make the same request (`initialize`) can
+give it one key. A `call` and its answer stay out of the log: it is for what
+one client asks to draw something of its own.
+
+The clients share the agent's one connection and read every answer, so the
+ids of their requests must differ: each client makes its ids with a prefix
+of its own (a random one will do). A request whose id is that of one still
+waiting for its answer is not passed on, and its sender gets `refused`. The
+agent's own requests, such as a permission question, reach every client.
+The first answer is passed on and logged; a later one is dropped.
+
+The agent's lines:
+
+```
+{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>"}}
+                                           first; upto is the log's last entry now,
+                                           socket where more clients connect
+{"seq": 42, "msg": <JSON-RPC message>}     an entry: from the agent,
+{"seq": 43, "sent": true, "msg": ...}      or one a client sent
+{"answer": "<id>", "msg": <JSON-RPC answer>}   or {"answer": "<id>", "error": "..."}
+{"refused": <id>, "error": "..."}          the request with this id was not passed on
+{"notice": {"kind": "ask" | "turn", "title": ..., "body": ..., "session": ...}}
+{"gone": true}                             last: start over with {"hub": ""}
+{"closed": true}                           last: the hub's agent connection ended
+```
+
+The first client to a new hub greets the agent and opens the session, as
+an ACP client does; the others learn of both from the log. A `notice` goes
+to a watcher when a command waits for an answer, or a turn ended or failed,
+while no client was reading the log. A watcher does not count as someone
+reading, and nobody connected keeps an idle agent from exiting.
+
+The log is a file with no name in `<home>/agents`, which goes with the
+agent. It is never cut, so a client that joins late reads all of it and
+the clients already there are left alone. Of a running command's
+output-so-far updates only the last is kept.
+
+The hub takes the agent over like any client, and can be taken over: a
+client attached the plain way hears `_studio-agent/detached` when the first
+sharing client connects, and a plain `attach` takes the agent from the hub,
+whose clients get `closed`.
 
 ### What the agent knows about itself
 

@@ -38,8 +38,16 @@ type server struct {
 	cur      *link
 	listener net.Listener
 	socket   string
-	lost     chan struct{}
-	changed  chan struct{}
+	// shared is the socket clients that share the agent connect on, open
+	// with listener; hmu makes one hub at a time (share.go).
+	shared net.Listener
+	hmu    sync.Mutex
+	// listenOnce opens the sockets, at the agent's first session; outlive
+	// calls OnDetach, when the agent may first outlive its first client.
+	listenOnce sync.Once
+	outlive    sync.Once
+	lost       chan struct{}
+	changed    chan struct{}
 	// adopted holds the busy sessions a client loaded mid-turn: it hears
 	// of the turn as a woken turn, and of its end (see LoadSession).
 	adopted map[acp.SessionId]bool
@@ -95,6 +103,12 @@ func Serve(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer)
 	s.cmu.Lock()
 	s.cur = s.newLink(ctx, in, out)
 	s.cmu.Unlock()
+	return s.run(ctx)
+}
+
+// run serves the clients until the agent should exit, then closes its
+// sessions.
+func (s *server) run(ctx context.Context) error {
 	s.hold(ctx)
 	s.mu.Lock()
 	open := s.sessions
