@@ -10,6 +10,9 @@
 <meta name="theme-color" content="#f7f6f3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)">
 <title>studio-agent</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -27,11 +30,14 @@
     </button>
   </header>
 
+  <nav id="chips" hidden></nav>
+
   <main id="log" aria-live="polite"></main>
 
   <div id="banner" hidden></div>
 
   <footer>
+    <div id="suggest" hidden></div>
     <div id="thumbs" hidden></div>
     <div id="composer">
       <label class="icon" id="attach" aria-label="Attach an image">
@@ -50,27 +56,39 @@
 </div>
 
 <div id="sheet" hidden>
-  <div id="sheetbody" role="dialog" aria-label="Sessions and settings">
+  <div id="sheetbody" role="dialog" aria-labelledby="sheettitle">
     <div class="sheethead">
-      <h2>Sessions</h2>
+      <h2 id="sheettitle">Sessions</h2>
       <button id="sheetclose" class="icon" aria-label="Close">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
       </button>
     </div>
-    <div id="settings" hidden>
-      <label>Model <select id="model"></select></label>
-      <label>Effort <select id="effort"></select></label>
-    </div>
-    <form id="newform">
-      <label for="cwd">New session in</label>
-      <div class="row">
-        <input id="cwd" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
-        <button type="submit">Start</button>
+    <div class="panel" id="p-sessions">
+      <div id="settings" hidden>
+        <label>Model <select id="model"></select></label>
+        <label>Effort <select id="effort"></select></label>
       </div>
-    </form>
-    <div id="sessions"></div>
+      <div id="actions" hidden>
+        <button data-cmd="fork">Fork</button>
+        <button data-cmd="compact">Compact</button>
+        <button data-cmd="context">Context</button>
+        <button data-cmd="recap">Recap</button>
+        <button data-cmd="background">Background</button>
+      </div>
+      <div id="push"></div>
+      <form id="newform">
+        <label for="cwd">New session in</label>
+        <div class="row">
+          <input id="cwd" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <button type="submit">Start</button>
+        </div>
+      </form>
+      <div id="sessions"></div>
+    </div>
+    <div class="panel" id="p-dyn" hidden></div>
   </div>
 </div>
+<script src="outbox.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

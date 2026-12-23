@@ -10,25 +10,45 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// fakeAgent answers each line it is sent with the same line, and says when
-// its input was closed.
+// fakeAgent is a stand-in agent. It answers each line it is sent with what
+// reply makes of it (the same line, if there is none), writes what say is
+// given, and says when its input was closed.
 type fakeAgent struct {
 	session string
 	closed  chan struct{}
 	stderr  string
-	// end makes the agent exit: its output ends.
+	reply   func(line string) []string
+	// say writes a line as the agent; end makes the agent exit: its output ends.
+	say func(line string)
 	end func()
 }
 
 func (f *fakeAgent) proc() *agentProc {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
+	var mu sync.Mutex
+	f.say = func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = io.WriteString(outW, line+"\n")
+	}
 	go func() {
-		_, _ = io.Copy(outW, inR)
+		sc := bufio.NewScanner(inR)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			out := []string{sc.Text()}
+			if f.reply != nil {
+				out = f.reply(sc.Text())
+			}
+			for _, l := range out {
+				f.say(l)
+			}
+		}
 		close(f.closed)
 		outW.Close()
 	}()
@@ -39,17 +59,24 @@ func (f *fakeAgent) proc() *agentProc {
 // rig is the server with fake agents; started gets each one as it starts.
 func rig(t *testing.T) (*httptest.Server, chan *fakeAgent) {
 	t.Helper()
+	_, srv, started := rigWith(t, nil)
+	return srv, started
+}
+
+// rigWith is rig with the agents' reply, and gives the server too.
+func rigWith(t *testing.T, reply func(line string) []string) (*server, *httptest.Server, chan *fakeAgent) {
+	t.Helper()
 	s := newServer("/work", nil)
 	s.ping = time.Hour
 	started := make(chan *fakeAgent, 4)
 	s.start = func(session string) (*agentProc, error) {
-		f := &fakeAgent{session: session, closed: make(chan struct{}), stderr: "it broke"}
+		f := &fakeAgent{session: session, closed: make(chan struct{}), stderr: "it broke", reply: reply}
 		started <- f
 		return f.proc(), nil
 	}
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(srv.Close)
-	return srv, started
+	return s, srv, started
 }
 
 // events reads a stream's events as "event data" pairs.
@@ -109,10 +136,11 @@ func open(t *testing.T, srv *httptest.Server, query string) (events, context.Can
 	}
 	ev := events{bufio.NewReader(resp.Body)}
 	name, data := ev.next(t)
-	if name != "hello" || !strings.HasPrefix(data, `{"conn":"`) {
+	var hello struct{ Conn string }
+	if name != "hello" || json.Unmarshal([]byte(data), &hello) != nil || hello.Conn == "" {
 		t.Fatalf("first event = %q %q, want hello with the connection id", name, data)
 	}
-	return ev, cancel, strings.TrimSuffix(strings.TrimPrefix(data, `{"conn":"`), `"}`)
+	return ev, cancel, hello.Conn
 }
 
 func post(t *testing.T, srv *httptest.Server, conn, body string, header ...string) int {
@@ -136,21 +164,22 @@ func post(t *testing.T, srv *httptest.Server, conn, body string, header ...strin
 	return resp.StatusCode
 }
 
-// A message the page posts reaches the agent as one line, and what the
-// agent writes comes back on the stream; when the page goes, the agent's
-// input is closed.
+// A message the page posts reaches the agent as one line; the page reads it
+// back from the log as sent, and then what the agent writes. A hub with no
+// session is let go when its page leaves, which closes the agent's input.
 func TestMessagesPassBothWays(t *testing.T) {
 	srv, started := rig(t)
-	ev, hangUp, conn := open(t, srv, "?session=20260101-000000-abc")
+	ev, hangUp, conn := open(t, srv, "")
 	f := <-started
-	if f.session != "20260101-000000-abc" {
-		t.Fatalf("the agent was started for session %q", f.session)
-	}
 	if code := post(t, srv, conn, "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"initialize\"\n}"); code != http.StatusNoContent {
 		t.Fatalf("send: status %d", code)
 	}
-	if name, data := ev.next(t); name != "" || data != `{"jsonrpc":"2.0","id":1,"method":"initialize"}` {
-		t.Fatalf("got %q %q, want the message on one line", name, data)
+	const line = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+	if name, data := ev.next(t); name != "sent" || data != line {
+		t.Fatalf("got %q %q, want the page's message on one line, as sent", name, data)
+	}
+	if name, data := ev.next(t); name != "" || data != line {
+		t.Fatalf("got %q %q, want the agent's message", name, data)
 	}
 	if code := post(t, srv, conn, "not json"); code != http.StatusBadRequest {
 		t.Errorf("a message that is not JSON: status %d, want 400", code)
@@ -379,7 +408,7 @@ func TestRestartedServerHasNewToken(t *testing.T) {
 	}
 }
 
-// The page takes the token from /api/info and puts it on both URLs, reading it
+// The page takes the token from /api/info and puts it on every request, reading it
 // again at every connection. (There is no browser in the tests.)
 func TestPageUsesToken(t *testing.T) {
 	srv, _ := rig(t)
@@ -390,7 +419,7 @@ func TestPageUsesToken(t *testing.T) {
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	js := string(b)
-	for _, want := range []string{"/api/info", "info.token", "/api/stream?token=", "/api/send?token="} {
+	for _, want := range []string{"/api/info", "info.token", "/api/stream?token=", "path + '?token=' + encodeURIComponent(token)"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}

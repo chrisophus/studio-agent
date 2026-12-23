@@ -464,7 +464,9 @@ notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the
 framework's notes, and each bash call as a `tool_call` followed by an update
 with its output and a status of `completed` or `failed`. The turn footer the
-model sees is left out. `session/resume` reopens a session without a word. The
+model sees is left out. Its answer's `_meta.usage` has the session's `used`,
+`size`, `costUSD` and `costUnknown` so far, for a client's status line.
+`session/resume` reopens a session without a word. The
 prompt response carries this prompt's token usage, and `_meta` has `costUSD`
 (the session's running total, helpers included), `promptCostUSD` (this
 prompt's cost alone, with the helper and decision-model calls made during
@@ -1608,13 +1610,14 @@ program, against the scripted model.
 `studio-agent-web` is a browser client for people, built for a phone screen. It
 is a separate program (`cmd/studio-agent-web`): a small HTTP server that serves
 one page and passes ACP messages between that page and a `studio-agent` it
-starts for it. The page is the ACP client; the server reads none of the
-messages, and the agent knows nothing of either. It finds `studio-agent` beside
+starts for it. The page is the ACP client; the server keeps the messages and
+reads them only to know when a turn ends or a question waits, and the agent
+knows nothing of either. It finds `studio-agent` beside
 itself, else on `PATH` (`-agent` names one).
 
 ```sh
 go build -o bin/studio-agent-web ./cmd/studio-agent-web
-studio-agent-web [-listen addr] [-C dir] [-agent path] [-allow-host name] [-- acp flags]
+studio-agent-web [-listen addr] [-C dir] [-agent path] [-allow-host name] [-push-contact url] [-- acp flags]
 studio-agent-web -listen tailscale:8377 -C ~/src/myrepo   # then open http://<machine>:8377 on the phone
 ```
 
@@ -1633,7 +1636,7 @@ so serve it only where the network is the gate (loopback, a tailnet whose ACLs
 you trust), and never on a public address. The server does refuse what a web
 page on another site could make your browser send: a request whose `Origin` or
 `Sec-Fetch-Site` is another site's, a POST that names no origin, a
-stream or send without the page token, and any
+request under `/api/` without the page token, and any
 request whose `Host` is not an IP address, `localhost`, this machine's name, a
 `*.ts.net` name or one given with `-allow-host` (a name an attacker points at
 the address would otherwise be same-origin with it). The token is the one
@@ -1650,42 +1653,95 @@ files it changed as diffs), and a status line under the title with the model,
 the context size and the cost. A flagged command (sessions start with
 `confirm: destructive` and `mode: interactive`) is put to you as a card with a
 button for each answer. A message sent while the agent works steers it and is
-marked queued until the model reads it; the red button stops the turn. The
-picture button attaches images (a photo is scaled down to 1568 pixels a side
-before it is sent). The menu lists the sessions (any driver's, newest first,
-`running` for one an agent holds), starts a new one in a directory you name,
-and sets the model and the effort. On a phone the return key makes a new line
-and the button sends; with a keyboard, enter sends and shift+enter makes a
-new line.
+marked queued until the model reads it, with a button that takes it back into
+the box; the red button stops the turn. The picture button attaches images (a
+photo is scaled down to 1568 pixels a side before it is sent). The menu lists
+the sessions (any driver's, newest first, `running` for one an agent holds),
+starts a new one in a directory you name, and sets the model and the effort.
+On a phone the return key makes a new line and the button sends; with a
+keyboard, enter sends and shift+enter makes a new line.
 
-The page asks the agent to keep running (`_studio-agent/detach`, see "Keeping
-the agent running") as soon as it has a session, so a turn goes on when the
-phone sleeps or the tab closes. Each page that connects gets `studio-agent
-attach <session>`, so coming back attaches to that agent: the conversation is
-shown again, then the rest of the turn as it runs. The page reconnects by
-itself when its connection drops and when it becomes visible again. The
-session's id is in the address (`#<id>`), so a bookmark or a reload returns to
-it. One client talks to an agent at a time: a session opened in a second tab,
-or in the TUI with `-resume`, takes it over, and the first page says so and
-offers to reconnect. A permission question that comes while no page is
-connected is refused, as for any kept agent.
+A message that starts with `/` is a command: `/fork [message]`, `/join [what
+to bring]`, `/quit` (in a fork), `/main`, `/compact [note]`, `/context`,
+`/recap`, `/background` and `/clear` are the page's own and do what the TUI's
+do; any other is sent as typed, which loads the skill of that name. Typing `/`
+lists the commands and skills that match. A row of chips shows under the
+title once there is something to switch to: `main`, one for each sub-agent
+and fork (a tap shows its conversation, and a message typed there goes to
+it), and one for each running job (a tap shows its state, its output so far
+and a Stop button). A sub-agent that starts or ends is noted in main.
 
-The wire: `GET /api/info` gives `{"cwd", "token"}`; `GET /api/stream?token=<t>[&session=<id>]` starts the agent and is a
-server-sent event stream, first `hello` (`{"conn": id}`), then one event for
-each JSON-RPC message the agent writes, and `closed` (`{"error": <the end of
-its stderr>}`) if the agent ends; `POST /api/send?token=<t>&conn=<id>` takes one
-JSON-RPC message for it; both answer 403 without the token. The page reads
-`/api/info` at every connection, so a restarted server's new token is picked up.
-When the stream ends the agent's input is closed.
+**The server keeps the agent, and the conversation, while you are away.** For
+each session it holds one agent (`studio-agent attach <session>`, asked to
+keep running, see "Keeping the agent running") and a log of every message to
+and from it. A page is drawn from that log, so a reload, a phone that wakes,
+or a second device on the same session shows the same thing, steers and
+answered questions included, and reads on from where it stopped instead of
+loading the session again. Several pages can show one session at once. A
+permission question that comes while no page is open waits for one. The
+session's id is in the address (`#<id>`), so a bookmark returns to it. The
+agent still has one client: the TUI with `-resume` on the same session takes
+it over, and the page says so and offers to take it back. The server lets an
+agent go when no page has shown it for 10 minutes and no turn is running
+(24 hours at most); the agent then stays up by its own rule, and the next
+page attaches to it and loads the session. The log is kept in memory, up to
+32 MB a session; past that its start is dropped and the next page loads the
+session from the agent instead.
 
-Not in the page yet: sub-agents and forks, the jobs list, `/context`,
-`/compact`, `/recap`, the list of skills while typing (a message that starts
-with `/<skill>` still loads it) and taking back a queued message. It was
-tested in Chromium with an iPhone's screen size and touch input, not on an
-iPhone. `install.sh` does not install it; each release has it in its own
-archive, `studio-agent-web_<version>_<os>_<arch>.tar.gz`, or build it from a
-clone, or `go install github.com/chrisophus/studio-agent/cmd/studio-agent-web@latest`.
-Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent.
+**Notifications.** While no page is open on a session, the server sends a
+push notice when its turn ends or fails, or a command waits for your answer;
+a tap opens the session. A browser allows this only for a page served over
+HTTPS, and an iPhone only for one on the Home Screen, so:
+
+```sh
+studio-agent-web -C ~/src/myrepo      # on the default 127.0.0.1:8377
+tailscale serve --bg 8377             # https://<machine>.<tailnet>.ts.net
+```
+
+Open that address on the phone, add it to the Home Screen (Share, Add to Home
+Screen), open it from there, and press "Notify this device" in the menu;
+"Send a test" then shows what the push service answered. The notice goes
+through the browser maker's push service (Apple's for an iPhone), encrypted
+for that browser (RFC 8291); the service sees when and how big, not what. It
+holds the first line of your prompt and of the reply, or the command that
+waits. The server's key and the subscribed browsers are in
+`web-push.json` under `studio-agent` in the user's config directory.
+`-push-contact` is the contact address the push service is given (a `mailto:`
+or `https:` URL; the default is a placeholder that names no one).
+
+The wire: `GET /api/info` gives `{"cwd", "token", "pushKey"}`. `GET
+/api/stream?token=<t>` with `session=<id>` (or neither, for a new session) is
+a server-sent event stream: first `hello` (`{"conn", "fresh", "upto"}`:
+`fresh` says the agent was started for this page, so the page must
+`initialize` it; otherwise the log up to `upto` follows), then the log, each
+entry with its number as the event id: an unnamed event for a message the
+agent wrote, `sent` for one a page sent. `closed` (`{"error": <the end of its
+stderr>}`) says the agent ended, `ping` that the stream is alive.
+`conn=<id>&after=<n>` reads on from entry n; 410 means that agent or that
+part of the log is gone and the page should open the session again. `POST
+/api/send?token=<t>&conn=<id>[&key=<k>]` takes one JSON-RPC message for the
+agent and logs it; a message whose key the hub has seen is not sent again, so
+the page keeps what it could not deliver and posts it again when the
+connection is back. `POST /api/call?...` takes `{"method", "params"}`, makes the request
+itself and gives the answer, outside the log (the lists the page polls).
+`POST /api/push/subscribe`, `unsubscribe` and `test` take a browser's push
+subscription. Everything under `/api/` but `/api/info` answers 403 without
+the token; the page reads `/api/info` at every connection, so a restarted
+server's new token is picked up. A restart loses the logs and the held
+questions, not the sessions.
+
+Not tested: anything on an iPhone, and a notice through a real push service.
+The page was tested in Chromium with an iPhone's screen size and touch
+input; the keyboard handling for Safari and the Home Screen install are
+written from the documentation. The encryption is checked against the
+RFC's example, and whether Apple's service takes the placeholder contact
+address is not known: if "Send a test" reports a refusal, give
+`-push-contact mailto:<you>`. `install.sh` does not install the program; each
+release has it in its own archive,
+`studio-agent-web_<version>_<os>_<arch>.tar.gz`, or build it from a clone, or
+`go install github.com/chrisophus/studio-agent/cmd/studio-agent-web@latest`.
+Its tests (`cmd/studio-agent-web`) run the server against a stand-in agent,
+and the page's outbox under `node` when there is one.
 
 ## Building
 
