@@ -1,340 +1,13 @@
-// The page is an Agent Client Protocol client. The server it came from passes
-// each JSON-RPC message between it and a studio-agent: the agent's messages
-// arrive as server-sent events on /api/stream, the page's go to /api/send.
+// The page is an Agent Client Protocol client. The server it came from keeps
+// a hub for each agent: a log of every JSON-RPC message between the agent and
+// its pages. The page reads that log as server-sent events (/api/stream) and
+// adds to it with /api/send. What is on screen is a function of the log, so a
+// page that reads it later (a reload, a second device) shows the same, and
+// one that was away reads on from where it stopped.
 'use strict';
 
 const $ = (id) => document.getElementById(id);
 const log = $('log'), input = $('input'), sendBtn = $('send'), stopBtn = $('stop');
-
-// ---- the connection --------------------------------------------------------
-
-let es = null;          // the EventSource of the current connection
-let gen = 0;            // counts connections; what an older one delivers is dropped
-let token = '';         // the server's page token, from /api/info
-let connId = '';        // names the connection in /api/send
-let nextId = 1;
-let pending = new Map(); // request id -> {resolve, reject}
-let sendChain = Promise.resolve(); // messages are posted one at a time, in order
-let retry = 0;          // reconnect attempts since the last good connection
-let retryTimer = 0;
-let wantOpen = true;    // false once the user or another client ended the connection
-let pendingNew = '';    // the directory of a session to start once a new agent answers
-
-const st = {
-  sid: '',        // the session on screen
-  cwd: '',
-  title: '',
-  busy: false,
-  phase: '',      // what the agent says it is doing between model calls
-  opts: [],       // the session's config options
-  usage: null,
-  defaultCwd: '',
-  connected: false,
-};
-
-function connect(session) {
-  clearTimeout(retryTimer);
-  if (es) es.close();
-  const my = ++gen;
-  wantOpen = true;
-  connId = '';
-  failPending('the connection was replaced');
-  sendChain = Promise.resolve();
-  st.connected = false;
-  st.busy = false;
-  st.phase = '';
-  setStatus();
-  // The server's token (new at every server start) goes on both URLs; only
-  // this origin can read it, so no other site's page can open the stream.
-  fetch('/api/info', { cache: 'no-store' }).then((r) => r.json()).then((info) => {
-    if (my !== gen) return;
-    token = info.token || '';
-    if (info.cwd) st.defaultCwd = info.cwd;
-    openStream(session, my);
-  }, () => {
-    if (my === gen) lost('', true);
-  });
-}
-
-function openStream(session, my) {
-  es = new EventSource('/api/stream?token=' + encodeURIComponent(token) + (session ? '&session=' + encodeURIComponent(session) : ''));
-  es.addEventListener('hello', (e) => {
-    if (my !== gen) return;
-    connId = JSON.parse(e.data).conn;
-    start(session).catch((err) => {
-      if (my !== gen) return;
-      note(errText(err), true);
-      st.connected = true; // the agent answers; only the session failed
-      st.sid = '';
-      pendingNew = '';
-      try { localStorage.removeItem('studio-agent-session'); } catch { /* private mode */ }
-      history.replaceState(null, '', location.pathname);
-      setStatus();
-      openSheet();
-    });
-  });
-  es.addEventListener('closed', (e) => {
-    if (my !== gen) return;
-    const why = JSON.parse(e.data).error;
-    lost(why ? 'The agent ended:\n' + why : 'The agent ended.', false);
-  });
-  es.onmessage = (e) => {
-    if (my !== gen) return;
-    let msg;
-    try { msg = JSON.parse(e.data); } catch { return; }
-    receive(msg);
-  };
-  es.addEventListener('ping', () => { if (my === gen) heard = Date.now(); });
-  es.onerror = () => {
-    if (my !== gen) return;
-    if (es.readyState === EventSource.CLOSED) {
-      // The browser gave up: the server answered with an HTTP error, whose
-      // text EventSource does not show. Do not retry forever; offer the
-      // sessions sheet so another session or a new one can be chosen.
-      lost('The server refused the connection (is the session id in the address valid?).', false);
-      st.sid = '';
-      openSheet();
-      return;
-    }
-    lost('', true);
-  };
-  heard = Date.now();
-}
-
-// The server writes a ping event every 15 seconds. A stream that has said
-// nothing for far longer is dead (a phone that slept leaves sockets that never
-// report it), so it is opened anew.
-let heard = 0;
-const quietLimit = 45000;
-setInterval(() => {
-  if (es && wantOpen && Date.now() - heard > quietLimit) { retry = 0; lost('', true); }
-}, 5000);
-
-// lost ends the connection. With again it is opened anew, after a wait that
-// grows; without, a banner offers to.
-function lost(why, again) {
-  if (es) es.close();
-  es = null;
-  gen++;
-  connId = '';
-  st.connected = false;
-  st.busy = false;
-  failPending('the connection was lost');
-  if (!wantOpen) again = false;
-  setBusy(false);
-  if (again) {
-    const wait = Math.min(1000 * 2 ** retry, 15000);
-    retry++;
-    setStatus('reconnecting…');
-    if (retry > 3) banner('The server does not answer. Still trying.');
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(() => connect(st.sid), retry === 1 ? 300 : wait);
-  } else {
-    setStatus('not connected');
-    banner(why || 'Not connected.', 'Reconnect', () => connect(st.sid));
-  }
-}
-
-function failPending(why) {
-  for (const p of pending.values()) p.reject(new Error(why));
-  pending = new Map();
-}
-
-function post(msg) {
-  const c = connId, my = gen;
-  sendChain = sendChain.then(async () => {
-    if (my !== gen) return;
-    const r = await fetch('/api/send?token=' + encodeURIComponent(token) + '&conn=' + c, { method: 'POST', body: JSON.stringify(msg) });
-    if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status);
-  }).catch((err) => {
-    if (my !== gen) return;
-    if (msg.id !== undefined && pending.has(msg.id)) {
-      pending.get(msg.id).reject(err);
-      pending.delete(msg.id);
-    }
-    lost('', true);
-  });
-}
-
-function request(method, params) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    post({ jsonrpc: '2.0', id, method, params });
-  });
-}
-
-function notify(method, params) { post({ jsonrpc: '2.0', method, params }); }
-
-function errText(err) {
-  if (!err) return 'unknown error';
-  let t = err.message || String(err);
-  if (err.data && typeof err.data === 'object' && err.data.detail) t += '\n' + err.data.detail;
-  return t;
-}
-
-// start greets the agent, then opens the session or, with none, the list.
-async function start(session) {
-  await request('initialize', {
-    protocolVersion: 1,
-    clientInfo: { name: 'studio-agent-web', version: 'dev' },
-    clientCapabilities: {},
-  });
-  st.connected = true;
-  retry = 0;
-  hideBanner();
-  if (!session) {
-    st.sid = '';
-    clearLog();
-    if (pendingNew) {
-      const cwd = pendingNew;
-      pendingNew = '';
-      await newSession(cwd);
-      return;
-    }
-    setStatus();
-    openSheet();
-    return;
-  }
-  await keepRunning();
-  // The session keeps the directory it started in; ask which.
-  let cwd = st.defaultCwd, title = '';
-  try {
-    const l = await request('session/list', {});
-    for (const s of l.sessions || []) {
-      if (s.sessionId === session) { cwd = s.cwd || cwd; title = s.title || ''; }
-    }
-  } catch { /* the load says what is wrong */ }
-  clearLog();
-  st.sid = session; // the conversation is replayed before the load answers
-  st.cwd = cwd;
-  st.title = title;
-  const r = await request('session/load', { sessionId: session, cwd, mcpServers: [] });
-  opened(session, r);
-}
-
-// keepRunning asks the agent to go on when this page leaves (a phone that
-// sleeps, a closed tab): the turn continues, and opening the session again
-// attaches to it. An agent without the method ends with the page instead.
-async function keepRunning() {
-  try { await request('_studio-agent/detach', {}); } catch { /* not kept */ }
-}
-
-async function newSession(cwd) {
-  await keepRunning();
-  const r = await request('session/new', {
-    cwd, mcpServers: [],
-    // Someone is typing: the agent may ask before a destructive command.
-    _meta: { confirm: 'destructive', mode: 'interactive' },
-  });
-  clearLog();
-  st.cwd = cwd;
-  st.title = '';
-  opened(r.sessionId, r);
-}
-
-function opened(sid, r) {
-  st.sid = sid;
-  st.opts = r.configOptions || [];
-  remember(sid);
-  endStream();
-  if (!log.children.length) empty('Send a message to start.');
-  setStatus();
-  setBusy(st.busy);
-  scrollDown(true);
-}
-
-function remember(sid) {
-  history.replaceState(null, '', '#' + sid);
-  try { localStorage.setItem('studio-agent-session', sid); } catch { /* private mode */ }
-}
-
-// ---- what the agent sends --------------------------------------------------
-
-function receive(msg) {
-  if (msg.method === undefined) {
-    const p = pending.get(msg.id);
-    if (!p) return;
-    pending.delete(msg.id);
-    if (msg.error) p.reject(Object.assign(new Error(msg.error.message), { data: msg.error.data, code: msg.error.code }));
-    else p.resolve(msg.result || {});
-    return;
-  }
-  const p = msg.params || {};
-  if (msg.id !== undefined) {
-    if (msg.method === 'session/request_permission') ask(msg.id, p);
-    else post({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: msg.method + ' is not supported by this client' } });
-    return;
-  }
-  switch (msg.method) {
-    case 'session/update':
-      if (p.sessionId === st.sid) update(p.update || {});
-      break;
-    case '_studio-agent/woken_turn': // a turn the agent started, or one found running
-      if (p.sessionId === st.sid) { if (!p.running) turnEnded(); setBusy(!!p.running); }
-      break;
-    case '_studio-agent/status':
-      if (p.sessionId === st.sid) { st.phase = p.status || ''; setStatus(); }
-      break;
-    case '_studio-agent/steered':
-      for (const id of p.steerIds || []) {
-        const el = steers.get(id);
-        if (el) { el.classList.remove('queued'); el.querySelector('.tag').textContent = 'read mid-turn'; steers.delete(id); }
-      }
-      break;
-    case '_studio-agent/detached':
-      wantOpen = false;
-      lost('This session was opened somewhere else.', false);
-      break;
-  }
-}
-
-// The entry text is streaming into, and its kind.
-let cur = null, curKind = '';
-const calls = new Map();  // toolCallId -> its element
-const steers = new Map(); // steerId -> its element
-
-function endStream() { cur = null; curKind = ''; }
-
-function update(u) {
-  switch (u.sessionUpdate) {
-    case 'user_message_chunk': {
-      if (curKind !== 'user') { cur = userEntry(); curKind = 'user'; }
-      addContent(cur, u.content);
-      break;
-    }
-    case 'agent_message_chunk':
-      if (u.content && u.content.type === 'text') stream('agent', u.content.text);
-      break;
-    case 'agent_thought_chunk':
-      if (u.content && u.content.type === 'text') stream('thought', u.content.text);
-      break;
-    case 'tool_call':
-      endStream();
-      toolCall(u);
-      break;
-    case 'tool_call_update':
-      toolUpdate(u);
-      break;
-    case 'usage_update':
-      st.usage = u;
-      setStatus();
-      break;
-    case 'config_option_update':
-      st.opts = u.configOptions || st.opts;
-      setStatus();
-      break;
-  }
-}
-
-function add(el) {
-  const e = log.querySelector('.empty');
-  if (e) e.remove();
-  const stick = nearBottom();
-  log.appendChild(el);
-  if (stick) scrollDown();
-  return el;
-}
 
 function h(tag, cls, text) {
   const el = document.createElement(tag);
@@ -343,88 +16,656 @@ function h(tag, cls, text) {
   return el;
 }
 
-function empty(text) { log.appendChild(h('div', 'empty', text)); }
+// ---- the connection --------------------------------------------------------
 
-function clearLog() {
-  log.textContent = '';
-  calls.clear();
+// me marks this page's own requests in the log: their ids start with it.
+const me = Math.random().toString(36).slice(2, 8);
+let idSeq = 0;
+const newId = () => me + '-' + (++idSeq);
+const mine = (id) => typeof id === 'string' && id.startsWith(me + '-');
+const key = (id) => JSON.stringify(id);
+
+let es = null;          // the EventSource of the current stream
+let gen = 0;            // counts streams; what an older one delivers is dropped
+let connId = '';        // names the hub in /api/send
+let token = '';         // the server's page token, from /api/info
+let lastSeq = -1;       // the last log entry read
+let upto = -1;          // the last entry the log held when the stream opened
+let live = false;       // the log has been read up to there
+let resuming = false;   // the stream continues an earlier one
+let sendChain = Promise.resolve(); // messages are posted one at a time, in order
+let retry = 0;          // reconnect attempts since the last good stream
+let retryTimer = 0;
+let wantOpen = true;    // false once the agent ended or another client took it
+let heard = 0;          // when the stream last said anything
+
+// want is what this page is after once the agent answers: a session to
+// open, or a directory to start one in.
+const want = { session: '', newCwd: '' };
+
+const st = {
+  connected: false,
+  inited: false,  // the agent answered initialize
+  caps: {},       // what it says it can do
+  canFork: false,
+  sid: '',        // the main session
+  opened: false,  // its load or new was answered
+  cwd: '',
+  defaultCwd: '',
+  pushKey: '',
+  subs: [],       // the session's sub-agents and forks, from the agent
+  jobs: [],       // its background jobs
+  commands: [],   // its skills
+};
+
+// reqs are the requests in the log the agent has not answered yet.
+let reqs = new Map();
+
+function resetState() {
+  reqs = new Map();
+  views.clear();
   steers.clear();
-  endStream();
-  st.usage = null;
+  perms.clear();
+  Object.assign(st, { connected: false, inited: false, caps: {}, canFork: false, sid: '', opened: false, subs: [], jobs: [], commands: [] });
+  shown = '';
+  seenSubs = null;
+  log.replaceChildren();
+  drawChips();
 }
 
-function note(text, isErr) {
-  endStream();
-  return add(h('div', 'note' + (isErr ? ' err' : ''), text));
+// connect opens a new stream from the start of a hub's log: the one that
+// holds the session, or a new one.
+function connect(session) {
+  want.session = session || '';
+  wantOpen = true;
+  lastSeq = -1;
+  connId = '';
+  resetState();
+  openStream(false);
 }
 
-function userEntry() { return add(h('div', 'user')); }
+// resume continues the hub's log after the last entry read.
+function resume() {
+  if (!connId) { connect(st.sid || want.session); return; }
+  openStream(true);
+}
+
+function closeStream() {
+  if (es) es.close();
+  es = null;
+  gen++;
+}
+
+function openStream(again) {
+  clearTimeout(retryTimer);
+  closeStream();
+  const my = gen;
+  resuming = again;
+  live = false;
+  sendChain = Promise.resolve();
+  setStatus();
+  // The server's token (new at every server start) goes on every request;
+  // only this origin can read it, so no other site's page can use it.
+  fetch('/api/info', { cache: 'no-store' }).then((r) => r.json()).then((info) => {
+    if (my !== gen) return;
+    if (token && info.token !== token && again) { connect(st.sid || want.session); return; } // the server restarted
+    token = info.token || '';
+    st.pushKey = info.pushKey || '';
+    if (info.cwd) st.defaultCwd = info.cwd;
+    let url = '/api/stream?token=' + encodeURIComponent(token);
+    if (again) url += '&conn=' + connId + '&after=' + lastSeq;
+    else if (want.session) url += '&session=' + encodeURIComponent(want.session);
+    stream(url, my, again);
+  }, () => {
+    if (my === gen) dropped();
+  });
+}
+
+function stream(url, my, again) {
+  es = new EventSource(url);
+  heard = Date.now();
+  es.addEventListener('hello', (e) => {
+    if (my !== gen) return;
+    const d = JSON.parse(e.data);
+    connId = d.conn;
+    upto = d.upto;
+    st.connected = true;
+    retry = 0;
+    hideBanner();
+    checkLive();
+  });
+  const entry = (fn) => (e) => {
+    if (my !== gen) return;
+    heard = Date.now();
+    lastSeq = +e.lastEventId;
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    try { fn(msg); } catch (err) { console.error(err); }
+    checkLive();
+  };
+  es.onmessage = entry(received);
+  es.addEventListener('sent', entry(sent));
+  es.addEventListener('ping', () => { if (my === gen) heard = Date.now(); });
+  es.addEventListener('gap', () => { if (my === gen) connect(st.sid || want.session); });
+  es.addEventListener('closed', (e) => {
+    if (my !== gen) return;
+    const why = JSON.parse(e.data).error;
+    ended(detachedElsewhere ? 'This session was opened in another client.' : why ? 'The agent ended:\n' + why : 'The agent ended.');
+  });
+  es.onerror = () => {
+    if (my !== gen) return;
+    if (es.readyState === EventSource.CLOSED) {
+      // The server answered with an HTTP error, whose text EventSource
+      // does not show.
+      if (again) { connect(st.sid || want.session); return; } // the hub has gone: start over
+      ended('The server refused the connection (is the session id in the address valid?).');
+      st.sid = '';
+      want.session = '';
+      forget();
+      return;
+    }
+    dropped();
+  };
+}
+
+function checkLive() {
+  if (live || lastSeq < upto) return;
+  live = true;
+  refresh();
+  scrollDown(true);
+  ensure();
+}
+
+// dropped is a stream that broke: it is continued, after a wait that grows.
+function dropped() {
+  closeStream();
+  st.connected = false;
+  if (!wantOpen || document.hidden) { refresh(); return; }
+  const wait = retry === 0 ? 300 : Math.min(1000 * 2 ** retry, 15000);
+  retry++;
+  refresh();
+  setStatus('reconnecting…');
+  if (retry > 3) banner('The server does not answer. Still trying.', 'Retry now', resume, 'conn');
+  retryTimer = setTimeout(resume, wait);
+}
+
+// ended is an agent that is gone for good; a banner offers to start again.
+let detachedElsewhere = false;
+function ended(why) {
+  closeStream();
+  wantOpen = false;
+  st.connected = false;
+  connId = '';
+  refresh();
+  setStatus('not connected');
+  const sid = st.sid;
+  banner(why, 'Reconnect', () => { detachedElsewhere = false; connect(sid); });
+}
+
+// The server writes a ping every 15 seconds. A stream that has said nothing
+// for far longer is dead (a phone that slept leaves sockets that never
+// report it), so it is opened anew.
+const quietLimit = 45000;
+setInterval(() => {
+  if (es && wantOpen && Date.now() - heard > quietLimit) { retry = 0; dropped(); }
+}, 5000);
+
+// A page nobody looks at closes its stream, so the server knows to notify
+// instead; coming back reads on from where it stopped.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(retryTimer);
+    if (es) { closeStream(); st.connected = false; }
+    return;
+  }
+  if (!wantOpen || es) return;
+  retry = 0;
+  resume();
+});
+
+function api(path, body) {
+  return fetch(path + '?token=' + encodeURIComponent(token) + '&conn=' + connId, { method: 'POST', body: JSON.stringify(body) });
+}
+
+// send adds a message to the log, and so to the agent.
+function send(msg) {
+  const my = gen;
+  sendChain = sendChain.then(async () => {
+    if (my !== gen) return;
+    const r = await api('/api/send', msg);
+    if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status);
+  }).catch(() => {
+    if (my === gen) dropped();
+  });
+}
+
+function request(method, params) {
+  const id = newId();
+  send({ jsonrpc: '2.0', id, method, params });
+  return id;
+}
+
+function notify(method, params) { send({ jsonrpc: '2.0', method, params }); }
+
+// call asks the agent something for this page alone: the answer comes back
+// here and is not in the log.
+async function call(method, params) {
+  const r = await api('/api/call', { method, params: params || {} });
+  if (!r.ok) throw new Error((await r.text()).trim() || 'HTTP ' + r.status);
+  const m = await r.json();
+  if (m.error) throw Object.assign(new Error(m.error.message), { data: m.error.data });
+  return m.result || {};
+}
+
+function errText(err) {
+  if (!err) return 'unknown error';
+  let t = err.message || String(err);
+  if (err.data && typeof err.data === 'object' && err.data.detail) t += '\n' + err.data.detail;
+  return t;
+}
+
+// ---- opening a session -----------------------------------------------------
+
+let opening = false;
+
+// ensure does the next step toward what the page is after, if the log shows
+// nobody has done it: greet the agent, then open or start the session.
+function ensure() {
+  if (!live || opening) return;
+  const waiting = (m) => [...reqs.values()].some((r) => r.method === m);
+  if (!st.inited) {
+    if (!waiting('initialize')) {
+      request('initialize', {
+        protocolVersion: 1,
+        clientInfo: { name: 'studio-agent-web', version: 'dev' },
+        clientCapabilities: { _meta: { subSessions: true } },
+      });
+    }
+    return;
+  }
+  if (st.opened || waiting('session/load') || waiting('session/new')) return;
+  if (want.session) openSession(want.session);
+  else if (want.newCwd) newSession(want.newCwd);
+  else { refresh(); openSheet(); }
+}
+
+// keepRunning asks the agent to go on when its pages have left: the turn
+// continues, and opening the session again attaches to it.
+async function keepRunning() {
+  try { await call('_studio-agent/detach', {}); } catch { /* an agent without it ends with its pages */ }
+}
+
+async function openSession(sid) {
+  opening = true;
+  try {
+    await keepRunning();
+    // The session keeps the directory it started in; ask which.
+    let cwd = st.defaultCwd;
+    try {
+      const l = await call('session/list', {});
+      for (const s of l.sessions || []) {
+        if (s.sessionId === sid) { cwd = s.cwd || cwd; view(sid).title = s.title || ''; }
+      }
+    } catch { /* the load says what is wrong */ }
+    request('session/load', { sessionId: sid, cwd, mcpServers: [] });
+  } finally {
+    opening = false;
+  }
+}
+
+async function newSession(cwd) {
+  opening = true;
+  want.newCwd = '';
+  try {
+    await keepRunning();
+    request('session/new', {
+      cwd, mcpServers: [],
+      // Someone is typing: the agent may ask before a destructive command.
+      _meta: { confirm: 'destructive', mode: 'interactive' },
+    });
+  } finally {
+    opening = false;
+  }
+}
+
+function opened(sid, r) {
+  st.sid = sid;
+  st.opened = true;
+  want.session = sid;
+  const v = view(sid);
+  v.opts = r.configOptions || [];
+  const u = r._meta && r._meta.usage;
+  if (u && !v.usage) v.usage = { used: u.used, size: u.size, cost: u.costUnknown ? null : { amount: u.costUSD } };
+  endStream(v);
+  if (!v.el.children.length) v.el.appendChild(h('div', 'empty', 'Send a message to start.'));
+  history.replaceState(null, '', '#' + sid);
+  try { localStorage.setItem('studio-agent-session', sid); } catch { /* private mode */ }
+  show(sid);
+}
+
+function forget() {
+  try { localStorage.removeItem('studio-agent-session'); } catch { /* private mode */ }
+  history.replaceState(null, '', location.pathname);
+}
+
+// ---- the log ---------------------------------------------------------------
+
+// sent is a message a page (this one or another) sent the agent.
+function sent(msg) {
+  if (msg.method === undefined) { answered(msg); return; }
+  if (msg.id === undefined) return;
+  reqs.set(key(msg.id), msg);
+  const p = msg.params || {};
+  switch (msg.method) {
+    case 'session/load': {
+      // The conversation is replayed before the load is answered.
+      st.sid = p.sessionId;
+      st.opened = false;
+      st.cwd = p.cwd || '';
+      const title = views.has(p.sessionId) ? views.get(p.sessionId).title : '';
+      views.delete(p.sessionId);
+      view(p.sessionId).title = title;
+      show(p.sessionId);
+      break;
+    }
+    case 'session/prompt':
+      prompted(msg);
+      break;
+    case '_studio-agent/compact':
+      view(p.sessionId).phase = 'compacting context';
+      refresh();
+      break;
+    case '_studio-agent/join':
+      view(p.sessionId).phase = 'writing a note for main';
+      refresh();
+      break;
+  }
+}
+
+// received is a message from the agent.
+function received(msg) {
+  const p = msg.params || {};
+  if (msg.method === undefined) {
+    const req = reqs.get(key(msg.id));
+    if (!req) return;
+    reqs.delete(key(msg.id));
+    const err = msg.error ? Object.assign(new Error(msg.error.message), { data: msg.error.data }) : null;
+    reply(req, msg.result || {}, err);
+    return;
+  }
+  if (msg.id !== undefined) {
+    if (msg.method === 'session/request_permission') ask(msg.id, p);
+    else if (live) send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: msg.method + ' is not supported by this client' } });
+    return;
+  }
+  switch (msg.method) {
+    case 'session/update':
+      update(view(p.sessionId), p.update || {});
+      break;
+    case '_studio-agent/woken_turn': { // a turn the agent started, or one found running
+      const v = view(p.sessionId);
+      v.woken = !!p.running;
+      if (!p.running) turnEnded(v);
+      refresh();
+      break;
+    }
+    case '_studio-agent/status':
+      view(p.sessionId).phase = p.status || '';
+      refresh();
+      break;
+    case '_studio-agent/steered':
+      for (const id of p.steerIds || []) {
+        const s = steers.get(id);
+        if (!s) continue;
+        steers.delete(id);
+        s.el.classList.remove('queued');
+        s.el.querySelector('.tag').textContent = 'read mid-turn';
+        const b = s.el.querySelector('.back');
+        if (b) b.remove();
+        // The model reads it here, between what it wrote before and after.
+        const v = view(s.sid);
+        endStream(v);
+        v.el.appendChild(s.el);
+      }
+      break;
+    case '_studio-agent/detached':
+      detachedElsewhere = true;
+      break;
+  }
+}
+
+// reply is the agent's answer to a request in the log.
+function reply(req, r, err) {
+  const p = req.params || {}, own = mine(req.id);
+  switch (req.method) {
+    case 'initialize':
+      if (err) { ended('The agent refused the connection:\n' + errText(err)); return; }
+      st.inited = true;
+      st.caps = Object.assign({}, (r.agentCapabilities || {})._meta, r._meta);
+      st.canFork = !!((r.agentCapabilities || {}).sessionCapabilities || {}).fork;
+      ensure();
+      break;
+    case 'session/load':
+      if (err) {
+        // This hub's agent has no session; start over with the list.
+        forget();
+        connect('');
+        banner('Could not open the session:\n' + errText(err));
+        return;
+      }
+      opened(p.sessionId, r);
+      break;
+    case 'session/new':
+      if (err) { banner('Could not start a session:\n' + errText(err)); openSheet(); return; }
+      st.cwd = p.cwd || '';
+      opened(r.sessionId, r);
+      break;
+    case 'session/prompt':
+      promptDone(req, r, err);
+      break;
+    case 'session/set_config_option': {
+      const v = view(p.sessionId);
+      if (err) { note(v, errText(err), true); break; }
+      v.opts = r.configOptions || v.opts;
+      let text = p.configId + ': ' + (p.configId === 'model' ? modelLabel(v) : p.value);
+      const t = r._meta && r._meta.trim;
+      if (t && t.before) text += ' · context ' + kTokens(t.before) + ' → ' + kTokens(t.after);
+      note(v, text);
+      fillSettings();
+      refresh();
+      break;
+    }
+    case '_studio-agent/compact': {
+      const v = view(p.sessionId);
+      v.phase = '';
+      if (err) note(v, errText(err), true);
+      else if (r.skipped) note(v, 'not compacted: ' + r.skipped);
+      else {
+        note(v, 'compacted: context ' + kTokens(r.before) + ' → ' + kTokens(r.after) + ' · ' + money(r.costUSD || 0));
+        if (v.usage) v.usage.used = r.after;
+      }
+      refresh();
+      break;
+    }
+    case '_studio-agent/unsteer': {
+      const s = steers.get(p.steerId);
+      if (err || !r.removed) {
+        if (own) note(view(p.sessionId), 'too late to take that back: the agent has read it');
+        break;
+      }
+      if (!s) break;
+      steers.delete(p.steerId);
+      s.el.remove();
+      if (own) { input.value = s.text + (input.value ? '\n' + input.value : ''); grow(); refreshSend(); }
+      break;
+    }
+    case 'session/fork':
+      forked(req, r, err);
+      break;
+    case '_studio-agent/join':
+      joined(req, r, err);
+      break;
+    case 'session/close': {
+      const v = views.get(p.sessionId);
+      if (!v || p.sessionId === st.sid) break;
+      if (err) { note(v, errText(err), true); break; }
+      v.over = true;
+      st.subs = st.subs.filter((s) => s.sessionId !== p.sessionId);
+      if (shown === p.sessionId) show(st.sid);
+      drawChips();
+      break;
+    }
+  }
+}
+
+// ---- views -----------------------------------------------------------------
+
+// A view is one session's conversation: the main session's, a sub-agent's
+// or a fork's. One is on screen at a time.
+const views = new Map();
+let shown = '';
+
+function view(sid) {
+  let v = views.get(sid);
+  if (!v) {
+    v = {
+      sid, el: h('div', 'view'), cur: null, curKind: '', calls: new Map(),
+      pending: 0,     // prompts sent to it that the agent has not answered
+      woken: false,   // a turn the agent started itself is running
+      phase: '',      // what the agent says it is doing between model calls
+      usage: null, opts: [], title: '',
+      info: null,     // what the agent says of it, when it is a sub-agent
+      fork: false, over: false,
+    };
+    views.set(sid, v);
+  }
+  return v;
+}
+
+const cur = () => views.get(shown);
+const isBusy = (v) => !!v && (v.pending > 0 || v.woken || (v.info && v.info.state === 'running' && !v.fork));
+
+function show(sid) {
+  shown = sid;
+  log.replaceChildren(view(sid).el);
+  refresh();
+  scrollDown(true);
+}
+
+function add(v, el) {
+  const e = v.el.querySelector('.empty');
+  if (e) e.remove();
+  const stick = v.sid === shown && nearBottom();
+  v.el.appendChild(el);
+  if (stick && live) scrollDown();
+  return el;
+}
+
+function endStream(v) { v.cur = null; v.curKind = ''; }
+
+function note(v, text, isErr) {
+  endStream(v);
+  return add(v, h('div', 'note' + (isErr ? ' err' : ''), text));
+}
 
 function addContent(el, c) {
   if (!c) return;
-  if (c.type === 'text') el.appendChild(document.createTextNode(c.text));
+  if (c.type === 'text') el.insertBefore(document.createTextNode(c.text), el.querySelector('.tag'));
   else if (c.type === 'image') {
     const img = h('img');
     img.src = 'data:' + c.mimeType + ';base64,' + c.data;
     img.alt = 'attached image';
-    el.appendChild(img);
+    el.insertBefore(img, el.querySelector('.tag'));
   }
 }
 
-// stream adds text to the reply or the reasoning being written.
-function stream(kind, text) {
-  if (curKind !== kind) {
-    if (kind === 'agent') cur = add(h('div', 'agent'));
-    else {
-      cur = add(h('details', 'thought'));
-      cur.appendChild(h('summary'));
-      cur.appendChild(h('div', 'body'));
-    }
-    cur.raw = '';
-    curKind = kind;
+function update(v, u) {
+  switch (u.sessionUpdate) {
+    case 'user_message_chunk':
+      if (v.curKind !== 'user') { v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
+      addContent(v.cur, u.content);
+      break;
+    case 'agent_message_chunk':
+      if (u.content && u.content.type === 'text') streamText(v, 'agent', u.content.text);
+      break;
+    case 'agent_thought_chunk':
+      if (u.content && u.content.type === 'text') streamText(v, 'thought', u.content.text);
+      break;
+    case 'tool_call':
+      endStream(v);
+      toolCall(v, u);
+      break;
+    case 'tool_call_update':
+      toolUpdate(v, u);
+      break;
+    case 'usage_update':
+      v.usage = u;
+      if (v.sid === shown) setStatus();
+      break;
+    case 'config_option_update':
+      v.opts = u.configOptions || v.opts;
+      if (v.sid === shown) setStatus();
+      break;
+    case 'available_commands_update':
+      if (v.sid === st.sid) st.commands = u.availableCommands || [];
+      break;
   }
-  cur.raw += text;
-  paint(cur, kind);
+}
+
+// streamText adds text to the reply or the reasoning being written.
+function streamText(v, kind, text) {
+  if (v.curKind !== kind) {
+    if (kind === 'agent') v.cur = add(v, h('div', 'agent'));
+    else {
+      v.cur = add(v, h('details', 'thought'));
+      v.cur.appendChild(h('summary'));
+      v.cur.appendChild(h('div', 'body'));
+    }
+    v.cur.raw = '';
+    v.curKind = kind;
+  }
+  v.cur.raw += text;
+  paint(v, v.cur, kind);
 }
 
 // paint draws a streaming entry once a frame, however many chunks came.
-function paint(el, kind) {
+function paint(v, el, kind) {
   if (el.painting) return;
   el.painting = true;
   requestAnimationFrame(() => {
     el.painting = false;
-    const stick = nearBottom();
+    const stick = v.sid === shown && nearBottom();
     if (kind === 'agent') el.innerHTML = markdown(el.raw);
     else {
       const t = el.raw.trim();
       el.firstChild.textContent = t.split('\n')[0];
       el.lastChild.textContent = t;
     }
-    if (stick) scrollDown();
+    if (stick && live) scrollDown();
   });
 }
 
-function toolCall(u) {
+function toolCall(v, u) {
   const el = h('details', 'call');
   const sum = h('summary');
   sum.appendChild(h('span', 'dot'));
   const col = h('span', 'sum');
-  const input = u.rawInput && u.rawInput.command;
-  col.appendChild(h('span', 'cmd', input || u.title || 'command'));
+  const command = u.rawInput && u.rawInput.command;
+  col.appendChild(h('span', 'cmd', command || u.title || 'command'));
   col.appendChild(h('span', 'tail'));
   sum.appendChild(col);
   el.appendChild(sum);
   el.appendChild(h('pre', 'out'));
   el.appendChild(h('div', 'diffs'));
-  calls.set(u.toolCallId, el);
-  add(el);
-  toolUpdate(u);
+  v.calls.set(u.toolCallId, el);
+  add(v, el);
+  toolUpdate(v, u);
 }
 
-function toolUpdate(u) {
-  const el = calls.get(u.toolCallId);
+function toolUpdate(v, u) {
+  const el = v.calls.get(u.toolCallId);
   if (!el) return;
-  const stick = nearBottom();
+  const stick = v.sid === shown && nearBottom();
   if (u.status) {
     el.classList.remove('running', 'completed', 'failed');
     el.classList.add(u.status === 'completed' || u.status === 'failed' ? u.status : 'running');
@@ -438,10 +679,9 @@ function toolUpdate(u) {
       else if (c.type === 'diff') diffs.appendChild(diffView(c));
     }
     el.querySelector('.out').textContent = text;
-    const lines = text.trimEnd().split('\n');
-    el.querySelector('.tail').textContent = lines.slice(-3).join('\n');
+    el.querySelector('.tail').textContent = text.trimEnd().split('\n').slice(-3).join('\n');
   }
-  if (stick) scrollDown();
+  if (stick && live) scrollDown();
 }
 
 // diffView shows a file's change: the lines that differ, with three lines
@@ -470,9 +710,91 @@ function diffView(d) {
   return box;
 }
 
+// ---- prompts, steers, questions --------------------------------------------
+
+const steers = new Map(); // steerId -> {el, sid, text}: sent, not yet read by the model
+const perms = new Map();  // request id -> {box, options}: questions not yet answered
+
+// prompted shows a message a page sent: a prompt, or a steer of a running turn.
+function prompted(msg) {
+  const p = msg.params || {}, v = view(p.sessionId);
+  endStream(v);
+  const el = add(v, h('div', 'user'));
+  let text = '';
+  for (const c of p.prompt || []) {
+    addContent(el, c);
+    if (c.type === 'text') text += c.text;
+  }
+  const meta = p._meta || {};
+  if (meta.steer) {
+    el.classList.add('queued');
+    const tag = h('span', 'tag', 'queued until the agent reads it');
+    el.appendChild(tag);
+    if (meta.steerId) {
+      steers.set(meta.steerId, { el, sid: p.sessionId, text });
+      if (st.caps.unsteer) {
+        const back = h('button', 'back', 'take back');
+        back.onclick = () => { back.disabled = true; request('_studio-agent/unsteer', { sessionId: p.sessionId, steerId: meta.steerId }); };
+        el.appendChild(back);
+      }
+    }
+  } else {
+    v.pending++;
+  }
+  if (!v.title && text && v.sid === st.sid) v.title = text.split('\n')[0].slice(0, 80);
+  refresh();
+  if (mine(msg.id)) scrollDown(true);
+}
+
+function promptDone(req, r, err) {
+  const p = req.params || {}, v = view(p.sessionId);
+  if (p._meta && p._meta.steer) { // a steer's turn is the one already running
+    const s = p._meta.steerId && steers.get(p._meta.steerId);
+    if (err && s) {
+      steers.delete(p._meta.steerId);
+      s.el.classList.remove('queued');
+      s.el.querySelector('.tag').textContent = 'not sent: ' + errText(err);
+      const b = s.el.querySelector('.back');
+      if (b) b.remove();
+    }
+    return;
+  }
+  v.pending = Math.max(0, v.pending - 1);
+  turnEnded(v);
+  if (err) note(v, errText(err), true);
+  else if (r.stopReason && r.stopReason !== 'end_turn') note(v, r.stopReason === 'cancelled' ? 'stopped' : 'ended: ' + r.stopReason);
+  refresh();
+}
+
+// turnEnded drops the questions nobody answered: the agent no longer waits.
+function turnEnded(v) {
+  for (const [id, q] of perms) {
+    if (q.sid !== v.sid) continue;
+    perms.delete(id);
+    settle(q.box, 'Not answered.');
+  }
+  for (const [id, s] of steers) {
+    if (s.sid !== v.sid) continue;
+    const b = s.el.querySelector('.back');
+    if (b) b.remove();
+    s.el.querySelector('.tag').textContent = 'runs next';
+    steers.delete(id);
+  }
+  v.phase = '';
+  endStream(v);
+}
+
+function settle(box, text) {
+  box.classList.add('done');
+  const o = box.querySelector('.opts');
+  if (o) o.remove();
+  box.appendChild(h('div', '', text));
+}
+
 // ask puts a permission question to the user; the answer goes back under id.
 function ask(id, p) {
-  endStream();
+  const v = view(p.sessionId);
+  endStream(v);
   const box = h('div', 'perm');
   let what = (p.toolCall && p.toolCall.title) || 'Allow this?';
   for (const c of (p.toolCall && p.toolCall.content) || []) {
@@ -483,28 +805,154 @@ function ask(id, p) {
   for (const o of p.options || []) {
     const b = h('button', o.kind && o.kind.startsWith('allow') ? 'allow' : 'reject', o.name);
     b.onclick = () => {
-      post({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'selected', optionId: o.optionId } } });
-      box.classList.add('done');
-      opts.remove();
-      box.appendChild(h('div', '', 'Answered: ' + o.name));
+      for (const x of opts.children) x.disabled = true;
+      send({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'selected', optionId: o.optionId } } });
     };
     opts.appendChild(b);
   }
   box.appendChild(opts);
-  add(box);
-  scrollDown(true);
+  perms.set(key(id), { box, options: p.options || [], sid: p.sessionId });
+  add(v, box);
+  if (live && p.sessionId !== shown) show(p.sessionId); // it waits for an answer
+  refresh();
+  if (live) scrollDown(true);
 }
 
-// turnEnded drops the questions nobody answered: the agent no longer waits.
-function turnEnded() {
-  for (const box of log.querySelectorAll('.perm:not(.done)')) {
-    box.classList.add('done');
-    const o = box.querySelector('.opts');
-    if (o) o.remove();
-    box.appendChild(h('div', '', 'Not answered.'));
+// answered is a page's answer to a question, read from the log.
+function answered(msg) {
+  const q = perms.get(key(msg.id));
+  if (!q) return;
+  perms.delete(key(msg.id));
+  const chosen = msg.result && msg.result.outcome && msg.result.outcome.optionId;
+  const o = q.options.find((x) => x.optionId === chosen);
+  settle(q.box, 'Answered: ' + (o ? o.name : 'cancelled'));
+  refresh();
+}
+
+// ---- forks, sub-agents, jobs -----------------------------------------------
+
+const agentName = (v) => 'agent ' + ((v.info && v.info.number) || '?');
+
+function fork(message) {
+  const main = view(st.sid);
+  if (!st.canFork) { note(main, 'this agent cannot fork a session'); return; }
+  request('session/fork', {
+    sessionId: st.sid, cwd: st.cwd, mcpServers: [],
+    _meta: { sideThread: true, asSub: !!st.caps.subs, task: message },
+  });
+}
+
+function forked(req, r, err) {
+  const p = req.params || {}, main = view(p.sessionId);
+  if (err) { note(main, 'could not fork: ' + errText(err), true); return; }
+  const task = (p._meta && p._meta.task) || '';
+  const v = view(r.sessionId);
+  v.fork = true;
+  v.opts = r.configOptions || [];
+  v.usage = main.usage;
+  v.info = { sessionId: r.sessionId, number: r._meta && r._meta.agentNumber, task: 'fork: ' + task, state: 'done' };
+  // The fork starts with the conversation so far.
+  for (const c of main.el.children) v.el.appendChild(c.cloneNode(true));
+  let text = agentName(v) + ' started: forked from this conversation';
+  if (r._meta && r._meta.forkedWhileBusy) text += ' (from its last completed step)';
+  note(main, text);
+  note(v, 'forked here; /join brings a note back to main, /quit drops this fork');
+  if (!st.subs.some((s) => s.sessionId === r.sessionId)) st.subs.push(v.info);
+  if (mine(req.id)) {
+    if (task) request('session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: task }] });
+    show(r.sessionId);
   }
-  st.phase = '';
-  endStream();
+  drawChips();
+}
+
+// join brings the fork on screen (or the only open one) back into main.
+function join(keep) {
+  let v = cur();
+  if (!v || !v.fork) {
+    const open = [...views.values()].filter((x) => x.fork && !x.over);
+    if (open.length !== 1) { note(v || view(st.sid), open.length ? open.length + ' forks are open: switch to one and /join there' : 'there is no fork to join'); return; }
+    v = open[0];
+  }
+  if (isBusy(v)) { note(v, 'this fork is working: /join when its turn ends'); return; }
+  const params = { sessionId: v.sid, parentSessionId: st.sid };
+  if (keep) params.note = keep;
+  request('_studio-agent/join', params);
+}
+
+function joined(req, r, err) {
+  const p = req.params || {}, v = view(p.sessionId), main = view(st.sid);
+  v.phase = '';
+  if (err) { note(v, 'could not join: ' + errText(err), true); refresh(); return; }
+  if (r.skipped) note(main, agentName(v) + ' added nothing; it has ended');
+  else note(main, agentName(v) + ' joined (' + money(r.costUSD || 0) + '):\n' + (r.summary || ''));
+  if (mine(req.id)) request('session/close', { sessionId: p.sessionId });
+  if (shown === p.sessionId) show(st.sid);
+}
+
+// seenSubs is the state each sub-agent was last seen in, to say in main
+// when one starts or ends; null until the first answer, which says nothing.
+let seenSubs = null;
+
+async function poll() {
+  if (!live || !st.opened || !st.connected || document.hidden) return;
+  const sid = st.sid, my = gen;
+  try {
+    if (st.caps.subs) {
+      const r = await call('_studio-agent/subs', { sessionId: sid });
+      if (my !== gen || sid !== st.sid) return;
+      const first = !seenSubs, main = view(sid);
+      seenSubs = seenSubs || new Map();
+      const list = [];
+      for (const s of r.subs || []) {
+        const v = view(s.sessionId);
+        if (v.over) continue;
+        v.info = s;
+        if (s.fork) v.fork = true;
+        list.push(s);
+        const was = seenSubs.get(s.sessionId);
+        seenSubs.set(s.sessionId, s.state);
+        if (first || v.fork) continue;
+        if (!was) note(main, agentName(v) + ' started: ' + s.task);
+        if (was === 'running' && s.state !== 'running') note(main, agentName(v) + ' ' + s.state + ' · ' + s.turns + ' turns · ' + money(s.costUSD || 0));
+      }
+      // A fork leaves the agent's list when it is joined or closed.
+      for (const v of views.values()) {
+        if (v.fork && !v.over && v.sid !== sid && !list.some((s) => s.sessionId === v.sid) && v.info && !seenSubs.has(v.sid)) list.push(v.info);
+      }
+      st.subs = list;
+    }
+    const j = await call('_studio-agent/jobs', { sessionId: sid, details: true });
+    if (my !== gen || sid !== st.sid) return;
+    st.jobs = j.details || [];
+    drawChips();
+    refresh();
+  } catch { /* the next one may do better */ }
+}
+setInterval(poll, 2000);
+
+// The chips under the header switch between main and its agents, and open
+// the running jobs. They show only when there is something to switch to.
+function drawChips() {
+  const bar = $('chips');
+  bar.textContent = '';
+  const running = st.jobs.filter((j) => j.state === 'running');
+  const subs = st.subs.filter((s) => !view(s.sessionId).over);
+  bar.hidden = !subs.length && !st.jobs.length;
+  if (bar.hidden) return;
+  const chip = (label, on, busy, fn) => {
+    const b = h('button', 'chip' + (on ? ' on' : '') + (busy ? ' busy' : ''), label);
+    b.onclick = fn;
+    bar.appendChild(b);
+  };
+  if (subs.length) {
+    chip('main', shown === st.sid, isBusy(views.get(st.sid)), () => show(st.sid));
+    for (const s of subs) {
+      const v = view(s.sessionId);
+      chip(agentName(v), shown === s.sessionId, isBusy(v), () => show(s.sessionId));
+    }
+  }
+  for (const j of running) chip('job ' + j.id, false, true, () => openJob(j.id));
+  if (st.jobs.length > running.length) chip('jobs', false, false, openJobs);
 }
 
 // ---- markdown --------------------------------------------------------------
@@ -577,75 +1025,143 @@ function markdown(src) {
   return out.join('');
 }
 
+
 // ---- sending ---------------------------------------------------------------
 
 let images = []; // {mimeType, data} waiting to go with the next message
 let steerSeq = 0;
 
-function setBusy(b) {
-  st.busy = b;
-  stopBtn.hidden = !b;
-  input.placeholder = !st.sid ? 'Pick or start a session' : b ? 'Steer the agent' : 'Message the agent';
-  refreshSend();
-  setStatus();
-}
-
 function refreshSend() {
-  sendBtn.disabled = !st.connected || !st.sid || (!input.value.trim() && !images.length);
+  const v = cur();
+  sendBtn.disabled = !st.connected || !st.opened || !v || v.over || (!input.value.trim() && !images.length);
 }
 
-function send() {
-  const text = input.value.trim();
+// The page's own commands. Any other /word goes to the agent as typed, which
+// loads the skill of that name.
+const commands = [
+  { name: 'fork', hint: '[message]', description: 'Follow a side thought in a copy of this session' },
+  { name: 'join', hint: '[what to bring]', description: 'Bring a fork back into main as a note' },
+  { name: 'quit', description: 'In a fork: drop it and go back to main' },
+  { name: 'main', description: 'Show the main session' },
+  { name: 'compact', hint: '[note]', description: 'Compact the context now' },
+  { name: 'context', description: 'What the context holds' },
+  { name: 'recap', description: 'A sentence or two on what the session is doing' },
+  { name: 'background', description: 'Move the running commands to background jobs' },
+  { name: 'clear', description: 'A new session in the same directory' },
+];
+
+// command runs one of the page's own commands; false for any other text.
+function command(text) {
+  const m = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(text);
+  if (!m || !commands.some((c) => c.name === m[1])) return false;
+  const rest = (m[2] || '').trim(), v = cur(), main = view(st.sid);
+  switch (m[1]) {
+    case 'fork': fork(rest); break;
+    case 'join': join(rest); break;
+    case 'quit':
+      if (!v.fork) note(v, '/quit drops a fork; this is not one');
+      else { notify('session/cancel', { sessionId: v.sid }); request('session/close', { sessionId: v.sid }); }
+      break;
+    case 'main': show(st.sid); break;
+    case 'compact':
+      if (!st.caps.compact) note(main, 'this agent cannot compact its context');
+      else if (isBusy(main)) note(main, 'the session is working; compact when the turn ends');
+      else request('_studio-agent/compact', rest ? { sessionId: st.sid, note: rest } : { sessionId: st.sid });
+      break;
+    case 'context': openContext(); break;
+    case 'recap': recap(); break;
+    case 'background': background(); break;
+    case 'clear':
+      if (isBusy(main)) note(main, 'the session is working; /clear when the turn ends');
+      else startNew(st.cwd);
+      break;
+  }
+  return true;
+}
+
+async function recap() {
+  const v = view(st.sid);
+  if (!st.caps.recap) { note(v, 'this agent does not give recaps'); return; }
+  const wait = note(v, 'asking for a recap…');
+  try {
+    const r = await call('_studio-agent/recap', { sessionId: st.sid, force: true });
+    wait.textContent = r.text ? 'recap: ' + r.text : 'no recap' + (r.skipped ? ' (' + r.skipped + ')' : '');
+  } catch (err) {
+    wait.textContent = errText(err);
+    wait.classList.add('err');
+  }
+}
+
+async function background() {
+  const v = view(st.sid);
+  try {
+    const r = await call('_studio-agent/background', { sessionId: st.sid });
+    note(v, r.count ? r.count + ' running command' + (r.count === 1 ? ' is now a job' : 's are now jobs') : 'no command is running in the foreground');
+    poll();
+  } catch (err) {
+    note(v, errText(err), true);
+  }
+}
+
+function submit() {
+  const text = input.value.trim(), v = cur();
   if (sendBtn.disabled) return;
-  const sid = st.sid, steer = st.busy;
+  if (!images.length && command(text)) {
+    input.value = '';
+    grow();
+    refreshSend();
+    drawSuggest();
+    return;
+  }
   const prompt = [];
   if (text) prompt.push({ type: 'text', text });
   for (const im of images) prompt.push({ type: 'image', mimeType: im.mimeType, data: im.data });
-  endStream();
-  const el = userEntry();
-  for (const c of prompt) addContent(el, c);
-  const params = { sessionId: sid, prompt };
-  if (steer) {
-    const steerId = 'web-' + Date.now() + '-' + (++steerSeq);
-    params._meta = { steer: true, steerId };
-    el.classList.add('queued');
-    el.appendChild(h('span', 'tag', 'queued until the agent reads it'));
-    steers.set(steerId, el);
-  }
+  const params = { sessionId: v.sid, prompt };
+  if (isBusy(v)) params._meta = { steer: true, steerId: me + '-s' + (++steerSeq) };
+  request('session/prompt', params);
   input.value = '';
   images = [];
   drawThumbs();
   grow();
   refreshSend();
-  scrollDown(true);
-  if (!st.title && text) { st.title = text.split('\n')[0].slice(0, 80); setStatus(); }
-  if (!steer) setBusy(true);
-  request('session/prompt', params).then((r) => {
-    if (steer || sid !== st.sid) return; // a steer's turn is the one already running
-    turnEnded();
-    setBusy(false);
-    if (r.stopReason && r.stopReason !== 'end_turn') note(r.stopReason === 'cancelled' ? 'stopped' : 'ended: ' + r.stopReason);
-  }).catch((err) => {
-    if (sid !== st.sid || !st.connected) return;
-    if (steer) { el.classList.remove('queued'); el.querySelector('.tag').textContent = 'not sent'; }
-    note(errText(err), true);
-    if (!steer) { turnEnded(); setBusy(false); }
-  });
+  drawSuggest();
 }
 
-sendBtn.onclick = send;
-stopBtn.onclick = () => { if (st.sid) notify('session/cancel', { sessionId: st.sid }); };
+sendBtn.onclick = submit;
+stopBtn.onclick = () => { if (shown) notify('session/cancel', { sessionId: shown }); };
 
 const touch = matchMedia('(pointer: coarse)').matches;
 input.addEventListener('keydown', (e) => {
   // On a phone the return key makes a new line and the button sends.
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) { e.preventDefault(); send(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) { e.preventDefault(); submit(); }
 });
-input.addEventListener('input', () => { grow(); refreshSend(); });
+input.addEventListener('input', () => { grow(); refreshSend(); drawSuggest(); });
 
 function grow() {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight + 2, innerHeight * 0.4) + 'px';
+}
+
+// drawSuggest lists the commands and skills that match a /word being typed.
+function drawSuggest() {
+  const box = $('suggest');
+  box.textContent = '';
+  const m = /^\/([\w:-]*)$/.exec(input.value);
+  box.hidden = !m;
+  if (!m) return;
+  const typed = m[1].toLowerCase();
+  const all = commands.concat(st.commands.map((c) => ({ name: c.name, description: c.description, hint: c.input && c.input.hint && '[' + c.input.hint + ']' })));
+  const hits = all.filter((c) => c.name.toLowerCase().includes(typed))
+    .sort((a, b) => b.name.toLowerCase().startsWith(typed) - a.name.toLowerCase().startsWith(typed));
+  for (const c of hits.slice(0, 8)) {
+    const b = h('button');
+    b.appendChild(h('span', 'n', '/' + c.name + (c.hint ? ' ' + c.hint : '')));
+    b.appendChild(h('span', 'd', c.description || ''));
+    b.onclick = () => { input.value = '/' + c.name + ' '; input.focus(); drawSuggest(); refreshSend(); };
+    box.appendChild(b);
+  }
+  if (hits.length > 8) box.appendChild(h('div', 'note', '… ' + (hits.length - 8) + ' more'));
+  box.hidden = !hits.length;
 }
 
 // A photo from a phone is several megabytes; the model reads at most about
@@ -672,7 +1188,7 @@ function loadImage(file) {
 
 $('file').addEventListener('change', async (e) => {
   for (const f of e.target.files) {
-    try { images.push(await loadImage(f)); } catch (err) { note(errText(err), true); }
+    try { images.push(await loadImage(f)); } catch (err) { banner(errText(err), 'OK', () => {}, 'err'); }
   }
   e.target.value = '';
   drawThumbs();
@@ -699,53 +1215,69 @@ function drawThumbs() {
 
 // ---- the header, the banner, scrolling -------------------------------------
 
-function option(id) { return st.opts.find((o) => o.id === id); }
+const option = (v, id) => ((v && v.opts) || []).find((o) => o.id === id);
 
-function modelLabel() {
-  const m = option('model');
+function modelLabel(v) {
+  const m = option(v, 'model');
   if (!m) return '';
-  const v = (m.options || []).find((o) => o.value === m.currentValue);
-  let name = v ? v.name.replace(/^[^:]*: /, '').replace(/^claude-/, '') : m.currentValue;
-  const e = option('effort');
+  const val = (m.options || []).find((o) => o.value === m.currentValue);
+  let name = val ? val.name.replace(/^[^:]*: /, '').replace(/^claude-/, '') : m.currentValue;
+  const e = option(v, 'effort');
   if (e && e.currentValue && e.currentValue !== 'default') name += ' ' + e.currentValue;
   return name;
 }
 
-const kTokens = (n) => Math.floor(n / 1000) + 'k';
+const kTokens = (n) => Math.floor((n || 0) / 1000) + 'k';
 const money = (c) => '$' + (c > 0 && c < 0.01 ? c.toFixed(4) : c.toFixed(2));
 
+// refresh redraws what depends on the state: the status, the buttons, the chips.
+function refresh() {
+  const v = cur(), b = isBusy(v);
+  stopBtn.hidden = !b;
+  input.placeholder = !st.opened ? 'Pick or start a session' : v && v.over ? 'This fork has ended' : b ? 'Steer the agent' : v && v.sid !== st.sid ? 'Message ' + agentName(v) : 'Message the agent';
+  refreshSend();
+  setStatus();
+  drawChips();
+}
+
 function setStatus(text) {
-  const s = $('status');
-  $('title').textContent = st.sid ? (st.title || st.cwd.split('/').filter(Boolean).pop() || 'session') : 'studio-agent';
+  const s = $('status'), v = cur(), main = views.get(st.sid);
+  const waits = [...perms.values()].some((q) => q.sid === shown);
+  $('title').textContent = main ? (main.title || st.cwd.split('/').filter(Boolean).pop() || 'session') : 'studio-agent';
   if (text === undefined) {
-    if (!st.connected) text = 'connecting…';
-    else if (!st.sid) text = 'no session';
+    if (!st.connected) text = document.hidden ? 'paused' : 'connecting…';
+    else if (!live) text = 'loading…';
+    else if (!st.opened || !v) text = 'no session';
     else {
-      const parts = [st.busy ? (st.phase ? st.phase + '…' : 'working…') : 'ready'];
-      const m = modelLabel();
+      const parts = [];
+      if (v.sid !== st.sid) parts.push(agentName(v));
+      parts.push(waits ? 'waiting for you' : isBusy(v) ? (v.phase ? v.phase + '…' : 'working…') : v.phase ? v.phase + '…' : v.over ? 'ended' : 'ready');
+      const m = modelLabel(v.opts.length ? v : main);
       if (m) parts.push(m);
-      const u = st.usage;
-      if (u && u.size) parts.push(kTokens(u.used || 0) + '/' + kTokens(u.size));
+      const u = v.usage;
+      if (u && u.size) parts.push(kTokens(u.used) + '/' + kTokens(u.size));
       if (u && u.cost) parts.push(money(u.cost.amount));
       text = parts.join(' · ');
     }
   }
   s.textContent = text;
-  s.classList.toggle('working', st.connected && st.busy);
+  s.classList.toggle('working', st.connected && live && (isBusy(v) || !!(v && v.phase)) && !waits);
 }
 
-function banner(text, action, fn) {
+// A banner of kind 'conn' is about the connection and goes when it is back;
+// any other stays until it is dismissed.
+let bannerKind = '';
+function banner(text, action, fn, kind) {
   const b = $('banner');
+  bannerKind = kind || (action ? 'conn' : 'err');
   b.textContent = '';
   b.appendChild(h('span', '', text));
-  if (action) {
-    const btn = h('button', '', action);
-    btn.onclick = () => { hideBanner(); fn(); };
-    b.appendChild(btn);
-  }
+  const btn = h('button', '', action || 'OK');
+  btn.onclick = () => { b.hidden = true; if (fn) fn(); };
+  b.appendChild(btn);
   b.hidden = false;
 }
-function hideBanner() { $('banner').hidden = true; }
+function hideBanner() { if (bannerKind === 'conn') $('banner').hidden = true; }
 
 function nearBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
 function scrollDown(now) {
@@ -765,16 +1297,19 @@ function fit() {
 }
 if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }
 
-// A phone ends a sleeping page's connection; coming back opens it again.
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !wantOpen) return;
-  if (!es) { retry = 0; connect(st.sid); }
-  else if (Date.now() - heard > quietLimit) { retry = 0; lost('', true); }
-});
-
-// ---- the sessions sheet ----------------------------------------------------
+// ---- the sheets ------------------------------------------------------------
 
 const sheet = $('sheet');
+let sheetTimer = 0;
+
+// openPanel shows the sheet with a title and one of its panels.
+function openPanel(title, id) {
+  clearInterval(sheetTimer);
+  $('sheettitle').textContent = title;
+  for (const p of sheet.querySelectorAll('.panel')) p.hidden = p.id !== id;
+  sheet.hidden = false;
+}
+function closeSheet() { sheet.hidden = true; clearInterval(sheetTimer); }
 
 function ago(iso) {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -785,7 +1320,7 @@ function ago(iso) {
   return Math.round(s / 86400) + ' d ago';
 }
 
-function fillSelect(el, opt) {
+function fillSelect(el, opt, off) {
   el.textContent = '';
   for (const o of (opt && opt.options) || []) {
     const e = h('option', '', o.name);
@@ -793,20 +1328,27 @@ function fillSelect(el, opt) {
     el.appendChild(e);
   }
   if (opt) el.value = opt.currentValue;
-  el.disabled = st.busy;
+  el.disabled = off;
+}
+
+function fillSettings() {
+  const main = views.get(st.sid);
+  $('settings').hidden = !st.opened || !main || !main.opts.length;
+  fillSelect($('model'), option(main, 'model'), isBusy(main));
+  fillSelect($('effort'), option(main, 'effort'), isBusy(main));
+  $('actions').hidden = !st.opened;
 }
 
 async function openSheet() {
-  sheet.hidden = false;
-  $('settings').hidden = !st.sid || !st.opts.length;
-  fillSelect($('model'), option('model'));
-  fillSelect($('effort'), option('effort'));
+  openPanel('Sessions', 'p-sessions');
+  fillSettings();
+  drawPush();
   if (!$('cwd').value) $('cwd').value = st.cwd || st.defaultCwd;
   const box = $('sessions');
   box.textContent = '';
   if (!st.connected) { box.appendChild(h('div', 'note', 'Not connected.')); return; }
   let l;
-  try { l = await request('session/list', {}); } catch (err) { box.appendChild(h('div', 'note err', errText(err))); return; }
+  try { l = await call('session/list', {}); } catch (err) { box.appendChild(h('div', 'note err', errText(err))); return; }
   box.textContent = '';
   if (!(l.sessions || []).length) box.appendChild(h('div', 'note', 'No sessions yet.'));
   for (const s of l.sessions || []) {
@@ -820,55 +1362,185 @@ async function openSheet() {
     box.appendChild(b);
   }
 }
-function closeSheet() { sheet.hidden = true; }
 
 $('menu').onclick = openSheet;
 $('newbtn').onclick = () => { openSheet(); $('cwd').focus(); };
 $('sheetclose').onclick = closeSheet;
 sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
 
-$('newform').addEventListener('submit', async (e) => {
+// startNew starts a session in cwd. Each session has an agent of its own, so
+// with one on screen a new hub is opened for it.
+function startNew(cwd) {
+  want.newCwd = cwd;
+  if (st.opened || !st.connected) connect('');
+  else ensure();
+}
+
+$('newform').addEventListener('submit', (e) => {
   e.preventDefault();
   const cwd = $('cwd').value.trim();
-  if (!cwd || !st.connected) return;
+  if (!cwd) return;
   closeSheet();
-  try {
-    if (st.sid) {
-      // Each session gets its own agent, so the one on screen keeps its own.
-      pendingNew = cwd;
-      st.sid = '';
-      connect('');
-    } else {
-      await newSession(cwd);
-    }
-  } catch (err) {
-    note(errText(err), true);
-    openSheet();
-  }
+  startNew(cwd);
 });
 
 for (const kind of ['model', 'effort']) {
-  $(kind).addEventListener('change', async (e) => {
-    const value = e.target.value;
+  $(kind).addEventListener('change', (e) => {
     e.target.disabled = true;
+    request('session/set_config_option', { sessionId: st.sid, configId: kind, value: e.target.value });
+  });
+}
+
+for (const b of $('actions').querySelectorAll('button')) {
+  b.onclick = () => {
+    closeSheet();
+    if (b.dataset.cmd === 'fork') { input.value = '/fork '; input.focus(); drawSuggest(); refreshSend(); } else command('/' + b.dataset.cmd);
+  };
+}
+
+const row = (k, v) => { const r = h('div', 'kv'); r.appendChild(h('span', 'k', k)); r.appendChild(h('span', 'v', v)); return r; };
+const secs = (s) => (s < 90 ? Math.round(s) + 's' : s < 5400 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h');
+
+function openJobs() {
+  openPanel('Jobs', 'p-dyn');
+  const box = $('p-dyn');
+  box.textContent = '';
+  for (const j of st.jobs) {
+    const b = h('button', 'item');
+    b.appendChild(h('span', 't', 'job ' + j.id + ' · ' + j.state + ' · ' + secs(j.seconds || 0)));
+    b.appendChild(h('span', 's', j.command || j.name || ''));
+    b.onclick = () => openJob(j.id);
+    box.appendChild(b);
+  }
+}
+
+// openJob shows one job, read again every second while it is open.
+function openJob(id) {
+  openPanel('Job ' + id, 'p-dyn');
+  const box = $('p-dyn');
+  box.textContent = 'reading…';
+  const draw = async () => {
+    let j;
     try {
-      const r = await request('session/set_config_option', { sessionId: st.sid, configId: kind, value });
-      st.opts = r.configOptions || st.opts;
-      note(kind + ': ' + (kind === 'model' ? modelLabel() : value));
-    } catch (err) {
-      note(errText(err), true);
+      const r = await call('_studio-agent/jobs', { sessionId: st.sid, details: true, output: true });
+      j = (r.details || []).find((x) => x.id === id);
+    } catch (err) { box.textContent = errText(err); return; }
+    if (!j) { box.textContent = 'This job is gone.'; return; }
+    const out = box.querySelector('pre'), top = out ? out.scrollTop : -1;
+    box.textContent = '';
+    box.appendChild(row('state', j.state + (j.state === 'exited' ? ' (' + j.exit + ')' : '') + ' · ' + secs(j.seconds || 0)));
+    box.appendChild(row('command', j.command || ''));
+    if (j.watch) box.appendChild(row('watch', j.watch));
+    if (j.log) box.appendChild(row('log', j.log));
+    const pre = h('pre', 'out', j.output || '(no output yet)');
+    box.appendChild(pre);
+    pre.scrollTop = top < 0 ? pre.scrollHeight : top;
+    if (j.state === 'running') {
+      const stop = h('button', 'danger', 'Stop this job');
+      stop.onclick = async () => {
+        stop.disabled = true;
+        try { await call('_studio-agent/job_stop', { sessionId: st.sid, id }); } catch (err) { banner(errText(err)); }
+        draw();
+        poll();
+      };
+      box.appendChild(stop);
     }
-    fillSelect($('model'), option('model'));
-    fillSelect($('effort'), option('effort'));
-    setStatus();
+  };
+  draw();
+  sheetTimer = setInterval(draw, 1000);
+}
+
+async function openContext() {
+  if (!st.caps.context) { note(view(st.sid), 'this agent does not report its context'); return; }
+  openPanel('Context', 'p-dyn');
+  const box = $('p-dyn');
+  box.textContent = 'reading…';
+  let c;
+  try { c = await call('_studio-agent/context', { sessionId: st.sid }); } catch (err) { box.textContent = errText(err); return; }
+  box.textContent = '';
+  box.appendChild(row('used', kTokens(c.used) + ' of ' + kTokens(c.limit) + ' tokens'));
+  box.appendChild(row('warns at', kTokens(c.warnAt)));
+  box.appendChild(row('compacts at', kTokens(c.compactAt)));
+  box.appendChild(row('messages', String(c.messages || 0)));
+  box.appendChild(row('compactions', String(c.compactions || 0)));
+  const parts = Object.entries(c.parts || {}).sort((a, b) => (b[1].tokens || 0) - (a[1].tokens || 0));
+  for (const [name, p] of parts) {
+    const r = row(name, kTokens(p.tokens));
+    const bar = h('span', 'bar');
+    bar.style.width = Math.max(1, Math.round(100 * (p.tokens || 0) / Math.max(1, c.used))) + '%';
+    r.appendChild(bar);
+    box.appendChild(r);
+  }
+}
+
+// ---- notifications ---------------------------------------------------------
+
+// The server pushes a notice (a turn ended, a command waits for an answer)
+// when no page has its stream open. That needs a service worker, which a
+// browser gives only to a page served over HTTPS, and on an iPhone only to
+// one added to the Home Screen.
+const pushOK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+let swReg = null;
+if (pushOK) navigator.serviceWorker.register('sw.js').then((r) => { swReg = r; }, () => {});
+
+function keyBytes(b64url) {
+  const s = atob(b64url.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+
+const pushApi = (path, sub) => fetch('/api/push/' + path + '?token=' + encodeURIComponent(token), { method: 'POST', body: JSON.stringify(sub) });
+
+async function drawPush() {
+  const box = $('push');
+  box.textContent = '';
+  const say = (t) => box.appendChild(h('div', 'hint', t));
+  const button = (label, fn) => {
+    const b = h('button', '', label);
+    b.onclick = async () => { b.disabled = true; try { await fn(); } catch (err) { say(errText(err)); } drawPush(); };
+    box.appendChild(b);
+  };
+  if (!st.pushKey) { say('This server keeps no notification subscriptions.'); return; }
+  if (!pushOK) {
+    say(window.isSecureContext
+      ? 'This browser has no push notifications here. On an iPhone, add the page to the Home Screen (Share, Add to Home Screen) and open it from there.'
+      : 'Notifications need HTTPS: put `tailscale serve` in front of the server and open its https://…ts.net address.');
+    return;
+  }
+  const reg = swReg || await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && Notification.permission === 'granted') {
+    // The server may have a new key, or have lost this browser: tell it again.
+    await pushApi('subscribe', sub.toJSON());
+    say('Notifications are on: this device hears when a turn ends or a command waits for you while the page is closed.');
+    button('Send a test', async () => {
+      const r = await (await pushApi('test', sub.toJSON())).json();
+      const a = r[0] || {};
+      banner(a.status >= 200 && a.status < 300 ? 'Sent; it should show in a moment.' : 'The push service (' + (a.host || '?') + ') answered ' + (a.status || 'nothing') + ': ' + (a.detail || ''));
+    });
+    button('Turn off', async () => { await pushApi('unsubscribe', sub.toJSON()); await sub.unsubscribe(); });
+    return;
+  }
+  if (Notification.permission === 'denied') { say('Notifications are blocked for this page in the browser settings.'); return; }
+  button('Notify this device', async () => {
+    if (await Notification.requestPermission() !== 'granted') return;
+    if (sub) await sub.unsubscribe();
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(st.pushKey) });
+    const r = await pushApi('subscribe', sub.toJSON());
+    if (!r.ok) throw new Error((await r.text()).trim());
   });
 }
 
 // ---- go --------------------------------------------------------------------
 
-(async function main() {
+(function main() {
   let sid = decodeURIComponent(location.hash.slice(1));
   if (!sid) { try { sid = localStorage.getItem('studio-agent-session') || ''; } catch { /* private mode */ } }
-  setBusy(false);
+  refresh();
   connect(sid);
 })();
+
+// A notification that is tapped opens the page at its session.
+addEventListener('hashchange', () => {
+  const sid = decodeURIComponent(location.hash.slice(1));
+  if (sid && sid !== st.sid) connect(sid);
+});

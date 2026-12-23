@@ -505,8 +505,18 @@ func TestLoadReplaysResumeDoesNot(t *testing.T) {
 		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
 	}}
 	conn2, rec2 := connectWith(t, cfg)
-	if _, err := conn2.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir(), McpServers: []acp.McpServer{}}); err != nil {
+	loaded, err := conn2.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The reply says what the session has used so far.
+	var usage struct {
+		Used int64   `json:"used"`
+		Size int64   `json:"size"`
+		Cost float64 `json:"costUSD"`
+	}
+	if err := json.Unmarshal(loaded.Meta["usage"], &usage); err != nil || usage.Used == 0 || usage.Size == 0 || usage.Cost == 0 {
+		t.Errorf("load reply _meta.usage = %s (%v), want the context size, its limit and the cost", loaded.Meta["usage"], err)
 	}
 	rec2.mu.Lock()
 	var got []string

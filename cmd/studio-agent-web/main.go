@@ -5,7 +5,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -25,6 +24,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,7 +45,7 @@ type agentProc struct {
 
 // server passes messages between pages and agents.
 type server struct {
-	// start runs an agent for a page: `attach <session>` when the page names
+	// start runs an agent for a hub: `attach <session>` when the page names
 	// a session, `acp` otherwise.
 	start func(session string) (*agentProc, error)
 	cwd   string
@@ -56,19 +56,17 @@ type server struct {
 	// noticed and a proxy keeps a quiet one open.
 	ping time.Duration
 	// token is made when the server starts and given by /api/info, which
-	// only the page's own origin can read. /api/stream and /api/send need it
+	// only the page's own origin can read. Every other /api/ path needs it
 	// as the query parameter `token`: headers cannot tell a request another
 	// site's page makes (an <img>, a no-cors fetch) from the page's own.
 	token string
 
-	mu    sync.Mutex
-	conns map[string]*conn
-}
+	// push notifies the browsers that asked for it; nil when its file
+	// cannot be kept.
+	push *pusher
 
-// conn is one page's connection to its agent.
-type conn struct {
-	mu sync.Mutex
-	in io.Writer
+	mu   sync.Mutex
+	hubs map[string]*hub
 }
 
 func main() {
@@ -82,6 +80,7 @@ func run() error {
 	listen := flag.String("listen", "127.0.0.1:8377", "the address to serve on; `tailscale:8377` serves on this machine's Tailscale address")
 	dir := flag.String("C", ".", "the directory new sessions work in unless the page names another")
 	bin := flag.String("agent", "", "the studio-agent binary (default: the one beside this program, else on PATH)")
+	contact := flag.String("push-contact", "mailto:studio-agent-web@localhost.invalid", "the contact address notifications name to the browser's push service (a mailto: or https: URL)")
 	var allow hostList
 	flag.Var(&allow, "allow-host", "another host name the page may be opened under (repeatable)")
 	flag.Usage = func() {
@@ -104,6 +103,12 @@ func run() error {
 	s := newServer(cwd, allow)
 	acpFlags := flag.Args()
 	s.start = func(session string) (*agentProc, error) { return startAgent(path, session, acpFlags) }
+	if d, err := os.UserConfigDir(); err == nil {
+		// The key the browsers subscribe with, and the browsers.
+		if s.push, err = loadPusher(filepath.Join(d, "studio-agent", "web-push.json"), *contact); err != nil {
+			fmt.Fprintln(os.Stderr, "studio-agent-web: no notifications:", err)
+		}
+	}
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -116,6 +121,8 @@ func run() error {
 	if host, _, _ := net.SplitHostPort(ln.Addr().String()); !net.ParseIP(host).IsLoopback() {
 		fmt.Fprintln(os.Stderr, "studio-agent-web: anyone who can reach this address can run commands as you; there is no password")
 	}
+	reaped := make(chan struct{})
+	go func() { s.reaper(ctx); close(reaped) }()
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
@@ -127,11 +134,12 @@ func run() error {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
+	<-reaped
 	return nil
 }
 
 func newServer(cwd string, allow []string) *server {
-	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, conns: map[string]*conn{}, token: newID()}
+	s := &server{cwd: cwd, hosts: map[string]bool{}, ping: 15 * time.Second, hubs: map[string]*hub{}, token: newID()}
 	if h, err := os.Hostname(); err == nil {
 		s.hosts[strings.ToLower(h)] = true
 	}
@@ -299,6 +307,10 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/info", s.info)
 	mux.HandleFunc("GET /api/stream", s.stream)
 	mux.HandleFunc("POST /api/send", s.send)
+	mux.HandleFunc("POST /api/call", s.call)
+	mux.HandleFunc("POST /api/push/subscribe", s.pushSubscribe)
+	mux.HandleFunc("POST /api/push/unsubscribe", s.pushUnsubscribe)
+	mux.HandleFunc("POST /api/push/test", s.pushTest)
 	return s.guard(mux)
 }
 
@@ -325,7 +337,7 @@ func (s *server) guard(next http.Handler) http.Handler {
 			// GET over plain HTTP (a tailnet address), and another site's
 			// <img> or no-cors fetch arrives the same way: only the token
 			// tells them apart.
-			if (r.URL.Path == "/api/stream" || r.URL.Path == "/api/send") &&
+			if r.URL.Path != "/api/info" &&
 				subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(s.token)) != 1 {
 				http.Error(w, "missing or wrong page token (reload the page)", http.StatusForbidden)
 				return
@@ -362,7 +374,11 @@ func (s *server) hostAllowed(hostport string) bool {
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]string{"cwd": s.cwd, "token": s.token})
+	info := map[string]string{"cwd": s.cwd, "token": s.token}
+	if s.push != nil {
+		info["pushKey"] = s.push.publicKey()
+	}
+	_ = json.NewEncoder(w).Encode(info)
 }
 
 // validSession says whether id can name a session's directory.
@@ -370,14 +386,22 @@ func validSession(id string) bool {
 	return id != "" && id == filepath.Base(id) && !strings.HasPrefix(id, ".") && !strings.HasPrefix(id, "-") && !strings.ContainsAny(id, "/\\ \t\r\n")
 }
 
-// stream starts an agent for the page and sends the page what the agent
-// writes, as server-sent events: first `hello` with the id to send under, then
-// one message a line, and `closed` (with the end of the agent's stderr) if the
-// agent ends first. When the page goes, the agent's input is closed: an agent
-// the page asked to keep running (_studio-agent/detach) goes on, any other
-// ends as it does when a client quits.
+// stream connects a page to a hub and sends it the hub's log as server-sent
+// events, each with its sequence number as id: the agent's messages as plain
+// events, the pages' own as `sent` events. Before them comes `hello`
+// ({"conn", "fresh", "upto"}): the id to send under, whether this page is the
+// hub's first (it then greets the agent), and the last sequence number the
+// log holds now. After them: `closed` ({"error": the end of the agent's
+// stderr}) when the agent has ended, or `gap` when the log no longer holds
+// what the page has yet to read.
+//
+// With `conn` and `after` the page continues a stream that broke. With
+// `session` it joins the hub that holds the session, if its log is whole,
+// and gets a new hub (`studio-agent attach <session>`) otherwise. With
+// neither it gets a new hub (`studio-agent acp`).
 func (s *server) stream(w http.ResponseWriter, r *http.Request) {
-	session := r.URL.Query().Get("session")
+	q := r.URL.Query()
+	session := q.Get("session")
 	if session != "" && !validSession(session) {
 		http.Error(w, "bad session id", http.StatusBadRequest)
 		return
@@ -387,85 +411,175 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
-	p, err := s.start(session)
-	if err != nil {
-		http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	id := newID()
+	var h *hub
+	next, fresh := int64(0), false
 	s.mu.Lock()
-	s.conns[id] = &conn{in: p.in}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.conns, id)
-		s.mu.Unlock()
-		_ = p.in.Close()
-		go p.wait()
-	}()
-
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("X-Accel-Buffering", "no")
-	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q}\n\n", id)
-	fl.Flush()
-
-	lines := make(chan []byte)
-	go func() {
-		defer close(lines)
-		rd := bufio.NewReader(p.out)
-		for {
-			line, err := rd.ReadBytes('\n')
-			if line = bytes.TrimSpace(line); len(line) > 0 {
-				select {
-				case lines <- line:
-				case <-r.Context().Done():
-					return
-				}
+	switch {
+	case q.Get("conn") != "":
+		after, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if c := s.hubs[q.Get("conn")]; c != nil && err == nil {
+			c.mu.Lock()
+			if after+1 >= c.first && !c.closed {
+				h = c
+				h.viewers++
 			}
-			if err != nil {
-				return
+			c.mu.Unlock()
+		}
+		if h == nil {
+			s.mu.Unlock()
+			http.Error(w, "that connection has gone", http.StatusGone)
+			return
+		}
+		next = after + 1
+	case session != "":
+		for _, c := range s.hubs {
+			c.mu.Lock()
+			if c.session == session && !c.trimmed && !c.ended && !c.closed {
+				h = c
+				h.viewers++
+			}
+			c.mu.Unlock()
+			if h != nil {
+				break
 			}
 		}
-	}()
+	}
+	if h == nil {
+		p, err := s.start(session)
+		if err != nil {
+			s.mu.Unlock()
+			http.Error(w, "could not start studio-agent: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		h = newHub(newID(), session, p, s.notify)
+		h.viewers = 1
+		s.hubs[h.id] = h
+		fresh = true
+	}
+	s.mu.Unlock()
+	defer s.left(h)
+
+	hd := w.Header()
+	hd.Set("Content-Type", "text/event-stream")
+	hd.Set("Cache-Control", "no-cache")
+	hd.Set("X-Accel-Buffering", "no")
+	h.mu.Lock()
+	upto := h.first + int64(len(h.log)) - 1
+	h.mu.Unlock()
+	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"fresh\":%t,\"upto\":%d}\n\n", h.id, fresh, upto)
+	fl.Flush()
+
 	tick := time.NewTicker(s.ping)
 	defer tick.Stop()
+	var out bytes.Buffer
 	for {
+		out.Reset()
+		h.mu.Lock()
+		gap := next < h.first
+		for !gap && next < h.first+int64(len(h.log)) {
+			e := h.log[next-h.first]
+			if e.line != nil {
+				fmt.Fprintf(&out, "id: %d\n", next)
+				if e.sent {
+					out.WriteString("event: sent\n")
+				}
+				out.WriteString("data: ")
+				out.Write(e.line)
+				out.WriteString("\n\n")
+			}
+			next++
+		}
+		ended, stderr, changed := h.ended, h.stderr, h.changed
+		h.mu.Unlock()
+		if out.Len() > 0 {
+			if _, err := w.Write(out.Bytes()); err != nil {
+				return
+			}
+			fl.Flush()
+		}
+		if gap {
+			io.WriteString(w, "event: gap\ndata: {}\n\n")
+			fl.Flush()
+			return
+		}
+		if ended {
+			detail, _ := json.Marshal(map[string]string{"error": stderr})
+			fmt.Fprintf(w, "event: closed\ndata: %s\n\n", detail)
+			fl.Flush()
+			return
+		}
 		select {
 		case <-r.Context().Done():
 			return
+		case <-changed:
 		case <-tick.C:
 			if _, err := io.WriteString(w, "event: ping\ndata: {}\n\n"); err != nil {
 				return
 			}
 			fl.Flush()
-		case line, ok := <-lines:
-			if !ok {
-				// The agent's output ended. Its input is closed so that wait
-				// returns, but a kept agent may close its output (another client
-				// took it over) and go on running: wait only briefly then.
-				_ = p.in.Close()
-				done := make(chan string, 1)
-				go func() { done <- p.wait() }()
-				var stderr string
-				select {
-				case stderr = <-done:
-				case <-time.After(2 * time.Second):
-				case <-r.Context().Done():
-					return
-				}
-				detail, _ := json.Marshal(map[string]string{"error": stderr})
-				fmt.Fprintf(w, "event: closed\ndata: %s\n\n", detail)
-				fl.Flush()
-				return
-			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", line); err != nil {
-				return
-			}
-			fl.Flush()
 		}
 	}
+}
+
+// left takes a page off its hub, and lets the hub go if it has no use left.
+func (s *server) left(h *hub) {
+	h.mu.Lock()
+	h.viewers--
+	h.alone = time.Now()
+	h.mu.Unlock()
+	s.reap(time.Now())
+}
+
+// reap lets go of the hubs that are done (see hub.done).
+func (s *server) reap(now time.Time) {
+	var gone []*hub
+	s.mu.Lock()
+	for id, h := range s.hubs {
+		h.mu.Lock()
+		if h.done(now) {
+			delete(s.hubs, id)
+			gone = append(gone, h)
+		}
+		h.mu.Unlock()
+	}
+	s.mu.Unlock()
+	for _, h := range gone {
+		h.close()
+	}
+}
+
+// reaper runs reap until ctx ends, then hangs up every hub.
+func (s *server) reaper(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case now := <-t.C:
+			s.reap(now)
+		case <-ctx.Done():
+			s.mu.Lock()
+			hubs := s.hubs
+			s.hubs = map[string]*hub{}
+			s.mu.Unlock()
+			for _, h := range hubs {
+				h.close()
+			}
+			return
+		}
+	}
+}
+
+// notify tells the subscribed browsers something happened while no page
+// was looking.
+func (s *server) notify(n notice) {
+	if s.push == nil {
+		return
+	}
+	payload, err := json.Marshal(n)
+	if err != nil {
+		return
+	}
+	go s.push.send(payload, "")
 }
 
 // maxMessage bounds one message from the page (a prompt with images).
@@ -474,9 +588,9 @@ const maxMessage = 64 << 20
 // send passes one JSON-RPC message from the page to its agent.
 func (s *server) send(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	c := s.conns[r.URL.Query().Get("conn")]
+	h := s.hubs[r.URL.Query().Get("conn")]
 	s.mu.Unlock()
-	if c == nil {
+	if h == nil {
 		http.Error(w, "no such connection", http.StatusGone)
 		return
 	}
@@ -491,15 +605,91 @@ func (s *server) send(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the message is not JSON", http.StatusBadRequest)
 		return
 	}
-	line.WriteByte('\n')
-	c.mu.Lock()
-	_, err = c.in.Write(line.Bytes())
-	c.mu.Unlock()
-	if err != nil {
+	if !h.send(line.Bytes()) {
 		http.Error(w, "the agent has gone", http.StatusGone)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// call makes one request to the agent for the page alone (hub.call) and
+// answers with the agent's JSON-RPC answer.
+func (s *server) call(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	h := s.hubs[r.URL.Query().Get("conn")]
+	s.mu.Unlock()
+	if h == nil {
+		http.Error(w, "no such connection", http.StatusGone)
+		return
+	}
+	var req struct {
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Method == "" {
+		http.Error(w, "want {\"method\", \"params\"}", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	answer, err := h.call(ctx, req.Method, req.Params)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusGatewayTimeout)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(answer)
+}
+
+func (s *server) pushSubscribe(w http.ResponseWriter, r *http.Request) {
+	var sub subscription
+	if s.push == nil {
+		http.Error(w, "this server keeps no push subscriptions", http.StatusNotFound)
+		return
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&sub); err != nil {
+		http.Error(w, "the subscription is not JSON", http.StatusBadRequest)
+		return
+	}
+	if err := s.push.subscribe(sub); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) pushUnsubscribe(w http.ResponseWriter, r *http.Request) {
+	var sub subscription
+	if s.push == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&sub); err != nil {
+		http.Error(w, "the subscription is not JSON", http.StatusBadRequest)
+		return
+	}
+	if err := s.push.unsubscribe(sub.Endpoint); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// pushTest sends a notice to the browser that asks, and answers with what
+// its push service said.
+func (s *server) pushTest(w http.ResponseWriter, r *http.Request) {
+	var sub subscription
+	if s.push == nil {
+		http.Error(w, "this server keeps no push subscriptions", http.StatusNotFound)
+		return
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&sub); err != nil || sub.Endpoint == "" {
+		http.Error(w, "the subscription is not JSON", http.StatusBadRequest)
+		return
+	}
+	payload, _ := json.Marshal(notice{Title: "studio-agent", Body: "Notifications work.", URL: "/", Tag: "test"})
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.push.send(payload, sub.Endpoint))
 }
 
 func newID() string {

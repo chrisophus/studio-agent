@@ -489,7 +489,14 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	if still {
 		s.notifyWoken(p.SessionId, true)
 	}
-	return acp.LoadSessionResponse{ConfigOptions: s.configOptions(sess)}, nil
+	resp := acp.LoadSessionResponse{ConfigOptions: s.configOptions(sess)}
+	if !working {
+		// The cost and context size so far, which a client otherwise learns
+		// only at the next model call. A turn at work sends its own.
+		u := sess.Usage()
+		resp.Meta = meta(map[string]any{"usage": map[string]any{"used": u.Context, "size": u.Limit, "costUSD": u.Cost, "costUnknown": u.CostUnknown}})
+	}
+	return resp, nil
 }
 
 // replay is the updates that show a stored conversation again: user and
