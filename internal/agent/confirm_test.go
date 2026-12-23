@@ -190,6 +190,9 @@ func TestFlagBuiltin(t *testing.T) {
 }
 
 func TestFlagBuiltinTempFolder(t *testing.T) {
+	// TestMain puts HOME under the temp dir, which would make an env temp root
+	// look like it holds the home folder; use a home outside any temp root.
+	t.Setenv("HOME", "/nonexistent-home")
 	cwd := t.TempDir() // a sibling of tmp, so targets in tmp lie outside it
 	tmp := t.TempDir()
 	plain := filepath.Join(tmp, "plain")
