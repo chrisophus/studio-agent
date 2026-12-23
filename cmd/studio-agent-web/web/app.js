@@ -974,7 +974,7 @@ function drawChips() {
   bar.textContent = '';
   const running = st.jobs.filter((j) => j.state === 'running');
   const subs = st.subs.filter((s) => !view(s.sessionId).over);
-  bar.hidden = !subs.length && !st.jobs.length;
+  bar.hidden = !subs.length && !st.jobs.length; // a done job is behind the jobs chip
   if (bar.hidden) return;
   const chip = (label, on, busy, fn) => {
     const b = h('button', 'chip' + (on ? ' on' : '') + (busy ? ' busy' : ''), label);
@@ -1439,15 +1439,21 @@ for (const b of $('actions').querySelectorAll('button')) {
 const row = (k, v) => { const r = h('div', 'kv'); r.appendChild(h('span', 'k', k)); r.appendChild(h('span', 'v', v)); return r; };
 const secs = (s) => (s < 90 ? Math.round(s) + 's' : s < 5400 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h');
 
-function openJobs() {
+function openJobs(all) {
   openPanel('Jobs', 'p-dyn');
   const box = $('p-dyn');
   box.textContent = '';
-  for (const j of st.jobs) {
+  const finished = st.jobs.filter((j) => j.done).length; // the agent has dealt with these
+  for (const j of st.jobs.filter((x) => all === true || !x.done)) {
     const b = h('button', 'item');
     b.appendChild(h('span', 't', 'job ' + j.id + ' · ' + j.state + ' · ' + secs(j.seconds || 0)));
     b.appendChild(h('span', 's', j.command || j.name || ''));
     b.onclick = () => openJob(j.id);
+    box.appendChild(b);
+  }
+  if (finished && all !== true) {
+    const b = h('button', 'item', '… ' + finished + ' finished job' + (finished === 1 ? '' : 's'));
+    b.onclick = () => openJobs(true);
     box.appendChild(b);
   }
 }

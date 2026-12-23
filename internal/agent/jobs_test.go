@@ -530,3 +530,65 @@ func TestJobStopDoesNotWaitForAProcessOutsideTheGroup(t *testing.T) {
 	}
 	s.closeJobs()
 }
+
+func jobDone(s *Session, id int) bool {
+	for _, d := range s.JobDetails(false) {
+		if d.ID == id {
+			return d.Done
+		}
+	}
+	return false
+}
+
+func TestAJobIsDoneOnceATurnEndedAfterTheModelHeardOfItsEnd(t *testing.T) {
+	s := jobSession(t, nil)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "echo hi; exit 0"})
+	<-s.findJob(1).done
+	// It ended while the agent was idle: the news waits for the wake-up turn.
+	s.turnEnded() // an earlier turn's end does not count
+	if jobDone(s, 1) {
+		t.Fatal("done with its notice undelivered")
+	}
+	if !strings.Contains(s.jobNote(), "exited with code 0") {
+		t.Fatal("no notice")
+	}
+	if jobDone(s, 1) {
+		t.Fatal("done before the turn that got the news ended")
+	}
+	s.turnEnded()
+	if !jobDone(s, 1) {
+		t.Fatal("not done after that turn ended")
+	}
+}
+
+func TestAJobEndedDuringATurnIsDoneWhenThatTurnEnds(t *testing.T) {
+	s := jobSession(t, nil)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "echo hi"})
+	<-s.findJob(1).done
+	s.jobNote() // the turn's status line delivers it
+	s.turnEnded()
+	if !jobDone(s, 1) {
+		t.Fatal("not done")
+	}
+}
+
+func TestARunningJobIsNeverDone(t *testing.T) {
+	s := jobSession(t, nil)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exec sleep 60"})
+	s.turnEnded()
+	s.turnEnded()
+	if jobDone(s, 1) {
+		t.Fatal("a running job is done")
+	}
+}
+
+func TestAJobStoppedByTheUserIsDoneAtOnce(t *testing.T) {
+	s := jobSession(t, nil)
+	s.runJob(context.Background(), HelperRequest{Kind: "job_start", Text: "exec sleep 60"})
+	if err := s.StopJobByUser(1); err != nil {
+		t.Fatal(err)
+	}
+	if !jobDone(s, 1) {
+		t.Fatal("not done")
+	}
+}

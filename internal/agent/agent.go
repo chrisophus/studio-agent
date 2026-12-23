@@ -1362,6 +1362,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		s.lastPromptOK = err == nil && res.Stop == llm.StopEnd
 		s.closeSteering(false)
+		s.turnEnded()
 		if n := s.steerPending(); n > 0 {
 			s.event("steer_kept", map[string]any{"count": n, "note": "queued after the last model call; saved, and run as a turn by a driver that keeps going (HasQueued)"})
 			if err := s.save(); err != nil {
