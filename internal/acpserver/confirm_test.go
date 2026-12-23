@@ -180,7 +180,7 @@ func TestConfirmAnswers(t *testing.T) {
 			if len(evs) < 2 || evs[1]["flagged"] != true || evs[1]["by"] != "list" || evs[1]["command"] != "rm -r victim" {
 				t.Errorf("events = %v", evs)
 			}
-			if want := map[string]string{"allow once": "allow_once", "allow for the session": "allow_session", "reject": "reject"}[tc.name]; want != "" && evs[1]["answer"] != want {
+			if want := map[string]string{"allow once": "allow_once", "allow for the session": "allow_session", "reject": "reject", "client without support": "no_answer"}[tc.name]; want != "" && evs[1]["answer"] != want {
 				t.Errorf("answer = %v, want %s", evs[1]["answer"], want)
 			}
 		})

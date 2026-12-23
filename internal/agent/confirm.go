@@ -33,6 +33,10 @@ const (
 	// ConfirmUnattended is a refusal because no one was there to ask: the
 	// agent was kept running after its client left.
 	ConfirmUnattended ConfirmAnswer = "unattended"
+	// ConfirmNoAnswer is a refusal because the question failed (the client
+	// could not be asked): no person chose it, so stats leaves it out of the
+	// reject rate. It is treated as a refusal.
+	ConfirmNoAnswer ConfirmAnswer = "no_answer"
 )
 
 // ConfirmRequest is a flagged command put to the driver.
@@ -228,6 +232,13 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		}
 	}
 	if reason == "" {
+		if by == "model" {
+			// Keep the score of a command that passes: with the flagged ones
+			// it shows whether the limit is too low or too high. Every scored
+			// command is written, not only those above a floor: the event is
+			// one short line next to the command's own event.
+			s.confirmEvent(map[string]any{"command": clip(call.Command), "flagged": false, "by": by, "p": p, "threshold": s.confirmThreshold()})
+		}
 		return "", ""
 	}
 	// Only a person who could be asked can have asked: a turn with no one to
@@ -235,6 +246,9 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if ev.Confirm != nil && by != "model_error" {
 		if ap, ok := s.askedFor(ctx, call.Command, cwd, reason); ok {
 			f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": "asked", "asked_p": ap, "asked_threshold": askedThreshold}
+			if by == "list" {
+				f["rule"] = ruleOf(reason)
+			}
 			if by == "model" {
 				f["p"], f["threshold"] = p, s.confirmThreshold()
 			}
@@ -249,10 +263,23 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if ev.Confirm != nil {
 		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: cwd, Reason: reason})
 	}
-	if ctx.Err() != nil {
+	cancelledMid := ctx.Err() != nil
+	if cancelledMid {
 		answer = ConfirmReject
 	}
-	f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": string(answer)}
+	logged := string(answer)
+	if cancelledMid {
+		// The prompt was cancelled while the question was open: no one chose.
+		logged = "cancelled"
+	}
+	if ev.Confirm == nil {
+		// No one was asked: stats must not count this as the person's refusal.
+		logged = "no_prompt"
+	}
+	f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": logged}
+	if by == "list" {
+		f["rule"] = ruleOf(reason)
+	}
 	if by == "model" {
 		f["p"], f["threshold"] = p, s.confirmThreshold()
 	}
@@ -1074,3 +1101,51 @@ func unpushedWork(cwd string) bool {
 // RefuseUnasked makes a flagged command count as declined when no driver can
 // be asked, as for a sub-agent.
 func (s *Session) RefuseUnasked() { s.refuseUnasked = true }
+
+// ruleTable names the built-in rule behind a reason. flagBuiltin's reasons
+// often carry the command's own target, so stats counts list flags by this
+// short fixed name instead. The first prefix that matches wins.
+var ruleTable = []struct{ prefix, rule string }{
+	{"the command could not be parsed", "unparsable command"},
+	{"it drops a database object", "drop statement"},
+	{"it overwrites ", "overwrite outside cwd"},
+	{"dd writes to ", "dd"},
+	{"mkfs ", "mkfs"},
+	{"shred ", "shred"},
+	{"truncate ", "truncate"},
+	{"rsync ", "rsync --delete"},
+	{"docker ", "docker prune"},
+	{"kubectl delete", "kubectl delete"},
+	{"terraform destroy", "terraform destroy"},
+	{"find -delete", "find -delete"},
+	{"rm -r ", "rm -r"},
+	{"git push --delete", "git push delete"},
+	{"git push --mirror", "git push mirror"},
+	{"git push +", "git push force"},
+	{"git push :", "git push delete"},
+	{"git push ", "git push force"},
+	{"git filter-branch", "git filter-branch"},
+	{"git reset --hard", "git reset --hard"},
+	{"git checkout ", "git checkout"},
+	{"git restore ", "git restore"},
+	{"git branch -D", "git branch -D"},
+	{"git stash ", "git stash drop"},
+	{"git clean", "git clean"},
+}
+
+// ruleOf is the short fixed rule name for a reason flagBuiltin returned, or
+// "" when the reason has none (a new reason must be added to ruleTable).
+func ruleOf(reason string) string {
+	// "find -exec: <reason of the inner command>" is the inner command's rule.
+	if strings.HasPrefix(reason, "find -") {
+		if _, inner, ok := strings.Cut(reason, ": "); ok {
+			return ruleOf(inner)
+		}
+	}
+	for _, r := range ruleTable {
+		if strings.HasPrefix(reason, r.prefix) {
+			return r.rule
+		}
+	}
+	return ""
+}

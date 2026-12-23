@@ -107,6 +107,7 @@ type Event struct {
 	P         float64 `json:"p,omitempty"`
 	Threshold float64 `json:"threshold,omitempty"`
 	Reason    string  `json:"reason,omitempty"`
+	Rule      string  `json:"rule,omitempty"`
 	From      string  `json:"from,omitempty"`
 	// Limit is the context limit in tokens, on a "context_warning" or
 	// "compact" event. A compact event's ContextAfter is an estimate (the
@@ -124,6 +125,17 @@ type Event struct {
 	ByDriver     bool   `json:"by_driver,omitempty"`
 	// TurnsKept is how many of the latest turns a compaction left as they were.
 	TurnsKept int `json:"turns_kept,omitempty"`
+	// A confirm event's: Flagged says the command was put to the gate's
+	// answer (false: the decision model scored it below the limit, and there
+	// is no Answer); By is "list", "model" or "model_error"; Answer is
+	// "allow_once", "allow_session", "reject", "asked", "unattended" or "no_prompt" (refused, no one to ask); AskedP
+	// is the decision model's probability that the person asked for it. P,
+	// Threshold and Reason are shared with the tier event. Sessions from before
+	// these were written have some of them missing.
+	Flagged bool    `json:"flagged,omitempty"`
+	By      string  `json:"by,omitempty"`
+	Answer  string  `json:"answer,omitempty"`
+	AskedP  float64 `json:"asked_p,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
 }

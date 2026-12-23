@@ -365,6 +365,68 @@ func TestDecisionModelFailureAsksTheUser(t *testing.T) {
 	}
 }
 
+// A command the decision model scores below the limit runs and leaves a
+// confirm event with its score; one the model does not score leaves none.
+func TestUnflaggedCommandRecordsItsScore(t *testing.T) {
+	d := fakellm.NewDecisions(t, map[string]float64{confirmName: 0.35})
+	cfg := guidedConfig(t, fakellm.New(t), nil, d)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	ev := Events{Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer { t.Error("asked"); return ConfirmReject }}
+	if out, _ := s.gate(context.Background(), llm.ToolCall{ID: "1", Command: "make build"}, ev); out != "" {
+		t.Fatalf("gate = %q", out)
+	}
+	events := func() []Event {
+		es, err := ReadEvents(s.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []Event
+		for _, e := range es {
+			if e.Type == "confirm" && e.By != "" {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	got := events()
+	if len(got) != 1 || got[0].Flagged || got[0].By != "model" || got[0].P != 0.35 || got[0].Threshold != config.DefaultConfirmThreshold || got[0].Answer != "" || got[0].Command != "make build" {
+		t.Fatalf("events %+v", got)
+	}
+	b, _ := os.ReadFile(filepath.Join(s.Dir, "events.jsonl"))
+	if !strings.Contains(string(b), `"flagged":false`) {
+		t.Errorf("flagged:false not written: %s", b)
+	}
+
+	// Remembered for the session: not scored again, no event.
+	s.allowed = map[string]bool{"make test": true}
+	s.gate(context.Background(), llm.ToolCall{ID: "2", Command: "make test"}, ev)
+	if n := len(events()); n != 1 {
+		t.Errorf("%d events after a remembered command", n)
+	}
+
+	// Without a decision model nothing is scored.
+	cfg2 := guidedConfig(t, fakellm.New(t), nil, nil)
+	cfg2.Confirm = config.ConfirmDestructive
+	s2, err := New(cfg2, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s2.Close)
+	s2.gate(context.Background(), llm.ToolCall{ID: "3", Command: "make build"}, ev)
+	if es, _ := ReadEvents(s2.Dir); len(es) > 0 {
+		for _, e := range es {
+			if e.Type == "confirm" && e.By != "" {
+				t.Errorf("event for an unscored command: %+v", e)
+			}
+		}
+	}
+}
+
 // nonTempDir makes a directory outside the system temp folder, where the
 // confirm gate still asks about rm -r. It lies in the package directory.
 func nonTempDir(t *testing.T) string {
@@ -618,4 +680,81 @@ func TestAskedCheck(t *testing.T) {
 			t.Errorf("the decision model was asked %d times", len(in))
 		}
 	})
+}
+
+// Every reason the built-in list can return has a short fixed rule name.
+func TestEveryBuiltinReasonHasARule(t *testing.T) {
+	cwd := t.TempDir()
+	t.Setenv("HOME", "/nonexistent-home/user")
+	want := map[string]string{
+		"rm -r src":                  "rm -r",
+		"echo x > /etc/hosts":        "overwrite outside cwd",
+		"dd if=a of=/dev/sda":        "dd",
+		"mkfs.ext4 /dev/sda1":        "mkfs",
+		"shred f":                    "shred",
+		"truncate -s 0 f":            "truncate",
+		"rsync -a --delete a/ b/":    "rsync --delete",
+		"docker system prune":        "docker prune",
+		"kubectl delete pod x":       "kubectl delete",
+		"terraform destroy":          "terraform destroy",
+		"find . -delete":             "find -delete",
+		"find . -exec rm -r src ;":   "rm -r",
+		"git push --delete origin x": "git push delete",
+		"git push origin :x":         "git push delete",
+		"git push --mirror":          "git push mirror",
+		"git push --force":           "git push force",
+		"git push origin +main":      "git push force",
+		"git filter-branch -f":       "git filter-branch",
+		"git branch -D x":            "git branch -D",
+		"git stash drop":             "git stash drop",
+		"git stash clear":            "git stash drop",
+		"psql -c 'drop table t'":     "drop statement",
+		"rm -r $(echo x)":            "rm -r",
+		"git clean -fd":              "git clean",
+	}
+	for cmd, rule := range want {
+		reason := flagBuiltin(cmd, cwd)
+		if reason == "" {
+			t.Errorf("%q is not flagged", cmd)
+			continue
+		}
+		if got := ruleOf(reason); got != rule {
+			t.Errorf("%q: reason %q has rule %q, want %q", cmd, reason, got, rule)
+		}
+	}
+	// Reasons that need a repository or a particular layout: only non-empty.
+	if r := ruleOf("the command could not be parsed: x"); r == "" {
+		t.Error("no rule for an unparsable command")
+	}
+	for _, reason := range []string{"git reset --hard would drop work that is not pushed", "git checkout discards changes in the work tree", "git restore discards changes in the work tree"} {
+		if ruleOf(reason) == "" {
+			t.Errorf("no rule for %q", reason)
+		}
+	}
+}
+
+func TestListFlagEventsCarryTheRule(t *testing.T) {
+	cfg := guidedConfig(t, fakellm.New(t), nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: nonTempDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	ev := Events{Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer { return ConfirmReject }}
+	s.gate(context.Background(), llm.ToolCall{ID: "1", Command: "rm -rf one"}, ev)
+	s.gate(context.Background(), llm.ToolCall{ID: "2", Command: "rm -rf two"}, ev)
+	es, err := ReadEvents(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Event
+	for _, e := range es {
+		if e.Type == "confirm" && e.Flagged {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 2 || got[0].Rule != "rm -r" || got[0].Rule != got[1].Rule || got[0].Reason == got[1].Reason {
+		t.Fatalf("events %+v", got)
+	}
 }
