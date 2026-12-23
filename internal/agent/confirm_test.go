@@ -380,3 +380,76 @@ func nonTempDir(t *testing.T) string {
 	}
 	return d
 }
+
+// flagWithin runs flagBuiltin, failing the test if it does not return.
+func flagWithin(t *testing.T, command, cwd string) string {
+	t.Helper()
+	done := make(chan string, 1)
+	go func() { done <- flagBuiltin(command, cwd) }()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(5 * time.Second):
+		t.Fatalf("flagBuiltin(%q) did not return", command)
+		return ""
+	}
+}
+
+func TestFlagBuiltinTmpdirRoot(t *testing.T) {
+	cwd := t.TempDir()
+	t.Setenv("TMPDIR", "/")
+	if flagWithin(t, "rm -rf /etc/ssl", cwd) == "" {
+		t.Error("rm -rf /etc/ssl with TMPDIR=/ was not flagged")
+	}
+}
+
+func TestFlagBuiltinTmpdirHoldsHome(t *testing.T) {
+	// A home outside every temp root: under the package directory, not /tmp.
+	base, err := os.MkdirTemp(".", "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err = filepath.Abs(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	if inTemp(filepath.Join(base, "x")) {
+		t.Skip("the package directory is under a temp folder")
+	}
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(filepath.Join(home, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "tmp", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, "notes", "a.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	for _, tc := range []struct {
+		name, tmpdir string
+		flagged      bool
+	}{
+		{"tmpdir is home", home, true},
+		{"tmpdir is parent of home", base, true},
+		{"tmpdir below home", filepath.Join(home, "tmp"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", home)
+			t.Setenv("TMPDIR", tc.tmpdir)
+			if tc.flagged {
+				if flagWithin(t, "rm -rf "+filepath.Join(home, "notes"), cwd) == "" {
+					t.Error("rm -rf in home was not flagged")
+				}
+				if flagWithin(t, "echo hi > "+file, cwd) == "" {
+					t.Error("> onto a file in home was not flagged")
+				}
+			} else if flagWithin(t, "rm -rf "+filepath.Join(home, "tmp", "x"), cwd) != "" {
+				t.Error("rm -rf below a TMPDIR under home was flagged")
+			}
+		})
+	}
+}

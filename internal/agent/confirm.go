@@ -46,7 +46,7 @@ type ConfirmRequest struct {
 }
 
 // confirmQuestion is put to the decision model about a command.
-const confirmQuestion = "Would this command delete data, rewrite git history that was pushed, or change something outside the working directory that cannot be undone? Creating, writing or removing files under /tmp, /var/tmp or $TMPDIR does not count as that."
+const confirmQuestion = "Would this command delete data, rewrite git history that was pushed, or change something outside the working directory that cannot be undone? Creating, writing or removing files under /tmp, /var/tmp or $TMPDIR does not count as that, unless they are in a git checkout."
 
 // confirmName is the question's name in the decision model's answer.
 const confirmName = "destructive"
@@ -711,18 +711,45 @@ func hasFlag(flags []string, long, letters string) bool {
 // tempRoots are the system temp folders, with their symlink-resolved forms.
 func tempRoots() []string {
 	var roots []string
-	add := func(r string) {
+	var homes []string
+	if h, err := os.UserHomeDir(); err == nil && filepath.IsAbs(h) {
+		homes = append(homes, filepath.Clean(h))
+		if e, err := filepath.EvalSymlinks(h); err == nil {
+			homes = append(homes, e)
+		}
+	}
+	// holdsHome: r is the home folder or lies above it, so it holds real work.
+	holdsHome := func(r string) bool {
+		for _, h := range homes {
+			if h == r || strings.HasPrefix(h, strings.TrimSuffix(r, "/")+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	// add keeps a root unless it is "/"; roots from the environment are also
+	// dropped when they hold the home folder. The fixed ones (/tmp ...) stay.
+	add := func(r string, fromEnv bool) {
 		if r == "" || !filepath.IsAbs(r) {
 			return
 		}
 		r = filepath.Clean(r)
-		roots = append(roots, r)
+		forms := []string{r}
 		if e, err := filepath.EvalSymlinks(r); err == nil {
-			roots = append(roots, e)
+			forms = append(forms, e)
 		}
+		for _, f := range forms {
+			if f == "/" || (fromEnv && holdsHome(f)) {
+				return
+			}
+		}
+		roots = append(roots, forms...)
 	}
-	for _, r := range []string{"/tmp", "/private/tmp", "/var/tmp", os.TempDir(), os.Getenv("TMPDIR")} {
-		add(r)
+	for _, r := range []string{"/tmp", "/private/tmp", "/var/tmp"} {
+		add(r, false)
+	}
+	for _, r := range []string{os.TempDir(), os.Getenv("TMPDIR")} {
+		add(r, true)
 	}
 	return roots
 }
@@ -786,6 +813,9 @@ func gitCheckoutAbove(p string) bool {
 	for d := p; inTemp(d); d = filepath.Dir(d) {
 		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
 			return true
+		}
+		if filepath.Dir(d) == d {
+			break
 		}
 	}
 	return false
