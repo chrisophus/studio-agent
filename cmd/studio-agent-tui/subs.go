@@ -526,7 +526,7 @@ func (m *model) switchTo(s *sub) {
 // openAgents opens the list of agents and jobs, if there is anything but main
 // to show. It says whether it did.
 func (m *model) openAgents() bool {
-	if (!m.subsOn || len(m.listed()) == 0) && len(m.running) == 0 && len(m.jobs) == 0 {
+	if (!m.subsOn || len(m.listed()) == 0) && len(m.running) == 0 && len(m.jobs) == 0 && m.finished == 0 {
 		return false
 	}
 	m.agentsOpen, m.agentsPick = true, 0
