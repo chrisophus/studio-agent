@@ -290,6 +290,15 @@ func run() error {
 			if !cl.note.stopped {
 				still = cl.note
 			}
+		case <-connection.Done():
+			// The connection ended; a note sent just before it still counts.
+			select {
+			case <-cl.left:
+				if !cl.note.stopped {
+					still = cl.note
+				}
+			default:
+			}
 		case <-time.After(5 * time.Second):
 		}
 	}
