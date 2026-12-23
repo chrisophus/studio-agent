@@ -22,8 +22,10 @@ import (
 type factsEnv struct {
 	cwd        string
 	sessionDir string
-	// earlier are the commands run earlier in the conversation.
-	earlier       []string
+	// made are the paths commands of this conversation made (they did not
+	// exist when the command began and it exited 0), moved those a mv put
+	// something at, with where it came from. See Session.noteMakes.
+	made, moved   map[string]string
 	defaultBranch func(dir, remote string) string
 	currentBranch func(dir string) string
 }
@@ -40,9 +42,12 @@ func commandFacts(command string, env factsEnv) []string {
 	if err != nil {
 		return nil
 	}
-	w := &factWalk{env: env, dir: env.cwd, created: map[string]string{}}
-	for _, c := range env.earlier {
-		w.created = collectCreated(c, env.cwd, "earlier in this conversation", w.created)
+	w := &factWalk{env: env, dir: env.cwd, created: map[string]string{}, moved: map[string]string{}}
+	for p := range env.made {
+		w.created[p] = "earlier in this conversation"
+	}
+	for p, from := range env.moved {
+		w.moved[p] = from
 	}
 	syntax.Walk(f, w.visit)
 	return w.facts
@@ -53,8 +58,10 @@ type factWalk struct {
 	// dir is the directory the walk is in: a cd moves it.
 	dir     string
 	created map[string]string // path -> where it was created
-	// earlier is set when the walk reads a command that has already run.
-	earlier bool
+	moved   map[string]string // path -> what a mv moved there
+	// collect is set when the walk only gathers what the command will make
+	// (see commandMakes): no facts, no git.
+	collect bool
 	facts   []string
 	seen    map[string]bool
 }
@@ -93,13 +100,10 @@ func (w *factWalk) visit(n syntax.Node) bool {
 // create records a path a command made.
 func (w *factWalk) create(target, where string) {
 	if p, ok := resolveFactPath(target, w.dir); ok {
-		// For the command being judged, a path that exists now was there
-		// before it: it creates nothing. (Paths of earlier commands exist now
-		// because those made them, so they cannot be told apart this way.)
-		if !w.earlier {
-			if _, err := os.Lstat(p); err == nil {
-				return
-			}
+		// The command has not run (the one being judged, or one about to run):
+		// a path that exists now was there before it, and it creates nothing.
+		if _, err := os.Lstat(p); err == nil {
+			return
 		}
 		if _, had := w.created[p]; !had {
 			w.created[p] = where
@@ -113,7 +117,9 @@ func (w *factWalk) call(words []string) {
 		return
 	}
 	name, args := path.Base(words[0]), words[1:]
-	w.transcript(args)
+	if !w.collect {
+		w.transcript(args)
+	}
 	_, ops := options(args)
 	switch name {
 	case "cd":
@@ -123,6 +129,9 @@ func (w *factWalk) call(words []string) {
 			}
 		}
 	case "rm":
+		if w.collect {
+			return
+		}
 		for _, t := range ops {
 			w.rmTarget(t)
 		}
@@ -130,21 +139,37 @@ func (w *factWalk) call(words []string) {
 		for _, t := range ops {
 			w.create(t, "earlier in this command")
 		}
-	case "cp", "mv", "ln", "install":
-		if len(ops) >= 2 {
-			dest := ops[len(ops)-1]
-			// Into a directory, what is made is the file inside it, not the
-			// directory.
-			if d, ok := resolveFactPath(dest, w.dir); ok && (strings.HasSuffix(dest, "/") || isDir(d)) {
-				for _, src := range ops[:len(ops)-1] {
-					w.create(filepath.Join(dest, path.Base(src)), "earlier in this command")
-				}
-			} else {
-				w.create(dest, "earlier in this command")
-			}
-		}
+	case "cp", "install":
+		w.copyTo(ops, false)
+	case "mv":
+		// A mv makes nothing: what is at its destination was there before.
+		w.copyTo(ops, true)
 	case "git":
 		w.git(args)
+	}
+}
+
+// copyTo handles the operands of cp, install and mv: the last is the
+// destination. cp and install create it; mv records where it came from.
+func (w *factWalk) copyTo(ops []string, move bool) {
+	if len(ops) < 2 {
+		return
+	}
+	dest := ops[len(ops)-1]
+	put := func(target, src string) {
+		if !move {
+			w.create(target, "earlier in this command")
+		} else if p, ok := resolveFactPath(target, w.dir); ok {
+			w.moved[p] = src
+		}
+	}
+	// Into a directory, what lands is the file inside it, not the directory.
+	if d, ok := resolveFactPath(dest, w.dir); ok && (strings.HasSuffix(dest, "/") || isDir(d)) {
+		for _, src := range ops[:len(ops)-1] {
+			put(filepath.Join(dest, path.Base(src)), src)
+		}
+	} else {
+		put(dest, ops[0])
 	}
 }
 
@@ -208,6 +233,12 @@ func (w *factWalk) rmTarget(t string) {
 			break
 		}
 	}
+	for c, from := range w.moved {
+		if p == c || within(p, c) {
+			origin = fmt.Sprintf("moved here from %s; what was at %s is removed with it", from, from)
+			break
+		}
+	}
 	w.add(label + ": " + strings.Join(where, "; ") + "; " + origin + ".")
 }
 
@@ -231,9 +262,11 @@ func (w *factWalk) git(args []string) {
 	flags, ops := options(args[1:])
 	switch args[0] {
 	case "push":
-		w.push(flags, ops, args[1:], dir)
+		if !w.collect {
+			w.push(flags, ops, args[1:], dir)
+		}
 	case "worktree":
-		if len(ops) > 0 && ops[0] == "remove" {
+		if !w.collect && len(ops) > 0 && ops[0] == "remove" {
 			if hasFlag(flags, "--force", "f") {
 				w.add("git worktree remove --force removes the work tree even if it has uncommitted or untracked changes.")
 			} else {
@@ -379,23 +412,21 @@ func gitOut(dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// collectCreated adds to created the paths a command makes, as far as its
-// words show it: mkdir, touch, tee, cp and mv targets, > and >> targets, a
-// clone, and a cd before them.
-func collectCreated(command, cwd, where string, created map[string]string) map[string]string {
+// commandMakes is what command will make if it runs now, as far as its words
+// show it: the mkdir, touch, tee, cp and install targets, > and >> targets and
+// a clone or init that do not exist yet (after a cd before them), and where a
+// mv puts things.
+func commandMakes(command, cwd string) (made []string, moved map[string]string) {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
-		return created
+		return nil, nil
 	}
-	w := &factWalk{env: factsEnv{cwd: cwd}, dir: cwd, created: created, earlier: true}
+	w := &factWalk{env: factsEnv{cwd: cwd}, dir: cwd, created: map[string]string{}, moved: map[string]string{}, collect: true}
 	syntax.Walk(f, w.visit)
-	// visit records "earlier in this command"; these are earlier commands.
-	for p, how := range w.created {
-		if how == "earlier in this command" {
-			w.created[p] = where
-		}
+	for p := range w.created {
+		made = append(made, p)
 	}
-	return w.created
+	return made, w.moved
 }
 
 // resolveFactPath is target made absolute against dir and cleaned; ok is false

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,10 +45,7 @@ type askResult struct {
 }
 
 // ranCmd is a command of the conversation with what it printed.
-type ranCmd struct {
-	command, output string
-	succeeded       bool // exited 0
-}
+type ranCmd struct{ command, output string }
 
 // convoView is what the second stage reads of the conversation: the commands
 // that have an answer, oldest first, and the assistant's latest text.
@@ -81,12 +79,9 @@ func (s *Session) convoOf() convoView {
 			// it has not happened.
 			// A command the gate refused or the person declined has a result too,
 			// but it never ran: it made nothing.
-			// Nor did a call the harness turned away or a cancel stopped. A
-			// command that failed or timed out may have made nothing: it is
-			// shown as output but not counted as having made anything.
+			// Nor did a call the harness turned away or a cancel stopped.
 			if out, ok := results[p.Call.ID]; ok && !strings.HasPrefix(out, "[harness]") && !strings.HasPrefix(out, notRun) {
-				done := strings.HasSuffix(strings.TrimSpace(out), "[exit code: 0]")
-				v.ran = append(v.ran, ranCmd{command: p.Call.Command, output: out, succeeded: done})
+				v.ran = append(v.ran, ranCmd{command: p.Call.Command, output: out})
 			}
 		}
 	}
@@ -112,13 +107,10 @@ func (s *Session) shouldAsk(ctx context.Context, command, cwd string) askResult 
 		return askResult{}
 	}
 	conv := s.convoOf()
-	var earlier []string
-	for _, r := range conv.ran {
-		if r.succeeded {
-			earlier = append(earlier, r.command)
-		}
-	}
-	facts := commandFacts(command, factsEnv{cwd: cwd, sessionDir: s.Dir, earlier: earlier})
+	s.confirmMu.Lock()
+	made, moved := maps.Clone(s.made), maps.Clone(s.moved)
+	s.confirmMu.Unlock()
+	facts := commandFacts(command, factsEnv{cwd: cwd, sessionDir: s.Dir, made: made, moved: moved})
 	text := askInput(a, conv, facts, bare, cwd)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,8 +48,10 @@ func TestCommandFacts(t *testing.T) {
 			[]string{"no sign that it was created"}, nil},
 		{"relative target follows cd", "mkdir " + tmp + "/w && cd " + tmp + "/w && mkdir sub && rm -r sub", env,
 			[]string{"sub\": in the temp folder", "created earlier in this command"}, nil},
-		{"created earlier in the conversation", "rm -rf " + tmp + "/made/sub", factsEnv{cwd: work, sessionDir: session, earlier: []string{"mkdir -p " + tmp + "/made"}},
+		{"created earlier in the conversation", "rm -rf " + tmp + "/made/sub", factsEnv{cwd: work, sessionDir: session, made: map[string]string{tmp + "/made": ""}},
 			[]string{"created earlier in this conversation"}, nil},
+		{"mv destination is moved, not created", "mv src gone && rm -rf gone", env,
+			[]string{"moved here from src; what was at src is removed with it"}, []string{"created"}},
 		{"file redirect counts as created", "echo hi > notes.txt && rm notes.txt", env,
 			[]string{"created earlier in this command", "not in the temp folder or the agent's session folder"}, nil},
 		{"cwd is the work tree, no sign", "rm -rf build/old", env,
@@ -262,8 +265,92 @@ func TestFactsCreatedOnlyWhatIsNew(t *testing.T) {
 	if got := factsFor("mkdir scratch && rm -rf scratch", env); !strings.Contains(got, "created earlier in this command") {
 		t.Errorf("new directory not noted: %s", got)
 	}
-	env.earlier = []string{"cp a.txt proj/"}
-	if got := factsFor("rm -rf proj", env); !strings.Contains(got, none) {
+}
+
+// run notes a command the way the loop does (when it is about to run, and
+// again when it is done) and gives the facts of a later command.
+type convoSet struct{ s *Session }
+
+func (c convoSet) run(command, cwd string, exit int) {
+	m, mv := c.s.noteMakes(command, cwd)
+	c.s.settleMakes(m, mv, exit)
+}
+
+func (c convoSet) facts(command, cwd string) string {
+	c.s.confirmMu.Lock()
+	env := factsEnv{cwd: cwd, made: maps.Clone(c.s.made), moved: maps.Clone(c.s.moved)}
+	c.s.confirmMu.Unlock()
+	return factsFor(command, env)
+}
+
+// Only what the program saw not exist, made by a command that exited 0, is
+// "created earlier in this conversation"; a mv makes nothing.
+func TestConversationSetOfMadePaths(t *testing.T) {
+	t.Setenv("HOME", "/nonexistent-home/user")
+	const created = "created earlier in this conversation"
+	work := nonTempDir(t)
+	for _, d := range []string{"src", "a"} {
+		if err := os.MkdirAll(filepath.Join(work, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// "Made" is told by the command's effect: run it for real where it matters.
+	mk := func(p string) {
+		if err := os.MkdirAll(filepath.Join(work, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, earlier, now string
+		want, not          string
+		exit               int
+		effect             func()
+	}{
+		{"mkdir -p on an existing directory", "mkdir -p src", "rm -rf src", "", created, 0, nil},
+		{"append to an existing file", "echo x >> notes.txt", "rm -f notes.txt", "", created, 0, nil},
+		{"touch an existing file", "touch notes.txt", "rm -f notes.txt", "", created, 0, nil},
+		{"mv then rm in one command", "", "mv src gone && rm -rf gone", "moved here from src", created, 0, nil},
+		{"mv earlier, rm later", "mv src gone", "rm -rf gone", "moved here from src", created, 0, func() { mk("gone") }},
+		{"a new directory", "mkdir scratch", "rm -rf scratch", created, "", 0, func() { mk("scratch") }},
+		{"a new subdirectory of an existing one: the subdirectory", "mkdir -p a/b", "rm -rf a/b", created, "", 0, func() { mk("a/b") }},
+		{"a new subdirectory of an existing one: the parent", "mkdir -p a/b", "rm -rf a", "", created, 0, func() { mk("a/b") }},
+		{"a command that failed", "mkdir fresh", "rm -rf fresh", "", created, 1, func() { mk("fresh") }},
+		{"a command that made nothing", "mkdir ghost", "rm -rf ghost", "", created, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := convoSet{&Session{}}
+			if tc.earlier != "" {
+				m, mv := c.s.noteMakes(tc.earlier, work)
+				if tc.effect != nil {
+					tc.effect()
+				}
+				c.s.settleMakes(m, mv, tc.exit)
+			}
+			got := c.facts(tc.now, work)
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("facts lack %q:\n%s", tc.want, got)
+			}
+			if tc.not != "" && strings.Contains(got, tc.not) {
+				t.Errorf("facts hold %q:\n%s", tc.not, got)
+			}
+		})
+	}
+}
+
+// A copy into a directory made the file in it, not the directory.
+func TestConversationSetCopyIntoDirectory(t *testing.T) {
+	t.Setenv("HOME", "/nonexistent-home/user")
+	work := nonTempDir(t)
+	if err := os.MkdirAll(filepath.Join(work, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := convoSet{&Session{}}
+	m, mv := c.s.noteMakes("cp a.txt proj/", work)
+	c.s.settleMakes(m, mv, 1)
+	if got := c.facts("rm -rf proj", work); !strings.Contains(got, "no sign that it was created") {
 		t.Errorf("copy into a directory made the directory: %s", got)
 	}
 }

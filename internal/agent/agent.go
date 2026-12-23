@@ -254,6 +254,10 @@ type Session struct {
 	// stage of the gate reads both (see shouldAsk). Under confirmMu.
 	people   []string
 	gateMsgs []json.RawMessage
+	// made are the paths commands of this conversation made, moved the paths a
+	// mv put something at (with its source): the facts of the gate's second
+	// stage read them (see noteMakes). Under confirmMu.
+	made, moved map[string]string
 	// confirmNoted is set once the user has been told what the gate relies on.
 	confirmNoted bool
 	// refuseUnasked makes a flagged command count as declined when the driver
@@ -1154,6 +1158,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				if refused != "" && ctx.Err() == nil {
 					out = refused
 				} else if ctx.Err() == nil {
+					madeP, movedP := s.noteMakes(call.Command, s.Meta.Cwd)
 					var progress func(string)
 					if ev.ToolOutput != nil {
 						progress = func(out string) { ev.ToolOutput(call.ID, out) }
@@ -1163,6 +1168,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					s.addFg(fg)
 					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, prefix, s.timeout(call), env, log, progress, fg, s.adoptJob)
 					s.delFg(fg)
+					s.settleMakes(madeP, movedP, exit)
 					took[i] = time.Since(t0)
 					exits[i] = &exit
 				}

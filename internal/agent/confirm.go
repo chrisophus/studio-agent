@@ -156,6 +156,55 @@ func (s *Session) confirmThreshold() float64 {
 	return config.DefaultConfirmThreshold
 }
 
+// noteMakes is called when a command is about to run, whether or not the gate
+// flagged it: it adds to the conversation's set the paths the command will make
+// that do not exist yet (and where its mv puts things). It returns what it
+// added, for settleMakes.
+func (s *Session) noteMakes(command, cwd string) (made, moved []string) {
+	paths, mv := commandMakes(command, cwd)
+	if len(paths) == 0 && len(mv) == 0 {
+		return nil, nil
+	}
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
+	if s.made == nil {
+		s.made, s.moved = map[string]string{}, map[string]string{}
+	}
+	for _, p := range paths {
+		if _, had := s.made[p]; !had {
+			s.made[p] = ""
+			made = append(made, p)
+		}
+	}
+	for p, from := range mv {
+		if _, had := s.moved[p]; !had {
+			s.moved[p] = from
+			moved = append(moved, p)
+		}
+	}
+	return made, moved
+}
+
+// settleMakes is called when the command is done: what noteMakes added is
+// dropped when the command did not exit 0 or the path is still not there.
+func (s *Session) settleMakes(made, moved []string, exit int) {
+	if len(made) == 0 && len(moved) == 0 {
+		return
+	}
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
+	for _, p := range made {
+		if _, err := os.Lstat(p); exit != 0 || err != nil {
+			delete(s.made, p)
+		}
+	}
+	for _, p := range moved {
+		if _, err := os.Lstat(p); exit != 0 || err != nil {
+			delete(s.moved, p)
+		}
+	}
+}
+
 // gate decides whether a command may run. It returns refused "" to run it,
 // or the result text to give the model in its place. The driver is asked
 // only for a command that was flagged (stage 1), not allowed for the session
