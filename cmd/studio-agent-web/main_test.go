@@ -134,7 +134,7 @@ func (a *hostAgent) connect() *shareConn {
 	fromHubR, fromHubW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		share.Serve(ctx, toHubR, fromHubW, a.socket, a.join)
+		share.Serve(ctx, toHubR, fromHubW, a.socket, a.join, nil)
 		fromHubW.Close()
 	}()
 	a.h.mu.Lock()

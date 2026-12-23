@@ -20,6 +20,7 @@ import (
 
 	"github.com/chrisophus/studio-agent/internal/acpserver"
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/share"
 )
 
 // keepProcess makes an acp agent outlive its client (acpserver.OnDetach).
@@ -123,6 +124,64 @@ func cmdShare(ctx context.Context, args []string) error {
 	}
 	return acpserver.ServeShared(ctx, cfg, os.Stdin, os.Stdout)
 }
+
+// cmdShareACP is for a client that speaks plain ACP on stdin and stdout and
+// is to use the agent together with others (the terminal app): it is share's
+// adapter (share.Adapt). It joins the agent kept running for the session, or
+// else is the agent itself, as share is, and the next client of the session
+// joins it. The client's quitting ends the agent only if nobody else is
+// joined and nothing runs; a client that asked to keep it leaves it running.
+func cmdShareACP(ctx context.Context, args []string) error {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		id, err := sessionID(args[0])
+		if err != nil {
+			return err
+		}
+		args = args[1:]
+		if h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id)); ok {
+			sock := agent.SharedSocket(h.PID)
+			if _, err := os.Stat(sock); err != nil {
+				return fmt.Errorf("the agent running session %s (pid %d) has no socket to share it on: it is from an older studio-agent, or could not open one (its log, if it has one, is %s); `studio-agent stop %s` ends it", id, h.PID, detachLog(h.PID), id)
+			}
+			if c, err := net.Dial("unix", sock); err == nil {
+				defer c.Close()
+				return share.Adapt(ctx, os.Stdin, os.Stdout, halfCloser{c.(*net.UnixConn)}, c, h.PID, sock)
+			} else {
+				// It died between the look and the dial: serve the session here.
+				slog.Warn("the kept agent did not answer; starting one", "pid", h.PID, "err", err)
+			}
+		}
+	}
+	cfg, err := acpConfig(args)
+	if err != nil {
+		return err
+	}
+	// The agent is this process, and its first sharing client the adapter, on
+	// a pipe pair.
+	toAgentR, toAgentW := io.Pipe()
+	fromAgentR, fromAgentW := io.Pipe()
+	served := make(chan error, 1)
+	go func() {
+		err := acpserver.ServeShared(ctx, cfg, toAgentR, fromAgentW)
+		_ = fromAgentW.CloseWithError(err)
+		_ = toAgentR.Close()
+		served <- err
+	}()
+	pid := os.Getpid()
+	err = share.Adapt(ctx, os.Stdin, os.Stdout, toAgentW, fromAgentR, pid, agent.SharedSocket(pid))
+	// The client sees the end; the agent goes on, unless it has ended.
+	_ = os.Stdout.Close()
+	if serr := <-served; serr != nil {
+		return serr
+	}
+	return err
+}
+
+// halfCloser closes only the writing half of its connection: the agent
+// reads that as the client leaving, and still answers a bye.
+type halfCloser struct{ *net.UnixConn }
+
+func (h halfCloser) Close() error { return h.CloseWrite() }
 
 // bridge passes in to c and c to out until c ends. At end of in, c's
 // writing half is closed, which the agent reads as the client leaving.

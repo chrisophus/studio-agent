@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -44,11 +45,20 @@ func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.W
 		return err
 	}
 	s.outlive.Do(OnDetach)
+	served := make(chan struct{})
 	go func() {
+		defer close(served)
 		s.serveShared(in, out)
 		_ = out.Close()
 	}()
-	return s.run(ctx)
+	err = s.run(ctx)
+	// A client that said bye is told what became of the agent before this
+	// returns; one still connected does not hold it up.
+	select {
+	case <-served:
+	case <-time.After(time.Second):
+	}
+	return err
 }
 
 // listenShared opens the socket sharing clients connect on.
@@ -154,10 +164,31 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	return h, h.Join(-1)
 }
 
+// byeHub is a sharing client that does not want the agent kept for it
+// leaving (the terminal app, quitting without asking to keep it): the agent
+// ends, with what runs stopped, if nobody else is joined, and goes on
+// otherwise. The client is told which. The client has asked its user before
+// (the terminal app's quit box lists what runs), so what runs does not keep
+// the agent as it keeps one nobody asked to stop.
+func (s *server) byeHub(h *share.Hub) share.Left {
+	s.hmu.Lock()
+	defer s.hmu.Unlock()
+	left := share.Left{Viewers: h.Viewers()}
+	if left.Viewers == 0 {
+		slog.Info("the last client left and asked for the agent to end; exiting")
+		left.Stopped = true
+		s.stopOnce.Do(func() {
+			s.lostOnce.Do(func() { close(s.lost) })
+			close(s.stop)
+		})
+	}
+	return left
+}
+
 // serveShared serves one sharing client until it leaves or its hub ends.
 func (s *server) serveShared(in io.Reader, out io.Writer) {
 	s.cmu.Lock()
 	path := s.sharedPath
 	s.cmu.Unlock()
-	share.Serve(s.ctx, in, out, path, s.joinHub)
+	share.Serve(s.ctx, in, out, path, s.joinHub, s.byeHub)
 }

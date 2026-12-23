@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 	acp "github.com/coder/acp-go-sdk"
@@ -28,10 +29,32 @@ type wokenMsg struct {
 	running bool
 }
 
+// permAnsweredMsg says another client answered a question the agent asked
+// this one too (the clients of a shared agent all get it): it is taken back.
+type permAnsweredMsg struct {
+	sid  acp.SessionId
+	call acp.ToolCallId
+}
+
+// leftNote is what the shared agent says when this client's input ends: the
+// agent ended (stopped), or goes on for viewers other clients.
+type leftNote struct {
+	stopped bool
+	viewers int
+	pid     int
+}
+
 // client is what the agent may ask of this side: show updates, ask the user
 // before a destructive command. Everything else (files, terminals) is
 // declined; the capabilities sent at initialize say so.
-type client struct{ send func(tea.Msg) }
+type client struct {
+	send func(tea.Msg)
+	// left is closed once the agent has said what became of it; note is set
+	// before that.
+	left     chan struct{}
+	leftOnce sync.Once
+	note     leftNote
+}
 
 var _ acp.Client = (*client)(nil)
 
@@ -88,6 +111,34 @@ func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNot
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
 	if method == "_studio-agent/detached" {
 		c.send(detachedMsg{})
+		return nil, nil
+	}
+	switch method {
+	case "_studio-agent/answered":
+		var p struct {
+			SessionID  acp.SessionId  `json:"sessionId"`
+			ToolCallID acp.ToolCallId `json:"toolCallId"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		c.send(permAnsweredMsg{p.SessionID, p.ToolCallID})
+		return nil, nil
+	case "_studio-agent/left":
+		var p struct {
+			Stopped bool `json:"stopped"`
+			Viewers int  `json:"viewers"`
+			PID     int  `json:"pid"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		c.leftOnce.Do(func() {
+			c.note = leftNote{p.Stopped, p.Viewers, p.PID}
+			if c.left != nil {
+				close(c.left)
+			}
+		})
 		return nil, nil
 	}
 	if method != "_studio-agent/woken_turn" && method != "_studio-agent/steered" && method != "_studio-agent/status" {

@@ -648,6 +648,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case permAnsweredMsg:
+		m.permAnswered(msg)
+		return m, nil
+
 	case permMsg:
 		if m.perm != nil {
 			m.permWait = append(m.permWait, msg) // asked when the one shown is answered
@@ -1379,6 +1383,35 @@ func (m *model) permShow(q permMsg) {
 	if m.subByID(q.req.SessionId) == nil && m.parkedByID(q.req.SessionId) == nil {
 		m.switchTo(nil) // the question is for main: show it
 	}
+}
+
+// permAnswered takes back the question another client answered first: it is
+// not shown (any more), and a note says so.
+func (m *model) permAnswered(a permAnsweredMsg) {
+	is := func(q permMsg) bool {
+		return q.req.SessionId == a.sid && q.req.ToolCall.ToolCallId == a.call
+	}
+	cancelled := acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}
+	shown := m.perm != nil && is(*m.perm)
+	if shown {
+		m.perm.reply <- cancelled // the agent has the other client's answer
+		m.perm = nil
+	}
+	keep := m.permWait[:0]
+	for _, q := range m.permWait {
+		if is(q) {
+			q.reply <- cancelled
+			shown = true
+			continue
+		}
+		keep = append(keep, q)
+	}
+	m.permWait = keep
+	if shown {
+		m.tr.add(entry{kind: kindNote, text: "answered in another client", ofCall: true})
+	}
+	m.permNext()
+	m.layout()
 }
 
 // permNext shows the oldest waiting question when none is shown.

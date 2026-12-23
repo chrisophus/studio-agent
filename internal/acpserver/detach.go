@@ -347,6 +347,8 @@ func (s *server) hold(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.stop:
+			return
 		case <-s.changed:
 		case <-l.conn.Done():
 			l.end()
@@ -371,7 +373,7 @@ func (s *server) clientLeft(l *link) (goOn bool) {
 		s.cur = nil
 		return true
 	}
-	close(s.lost)
+	s.lostOnce.Do(func() { close(s.lost) })
 	return false
 }
 
@@ -418,6 +420,8 @@ func (s *server) keepRunning(ctx context.Context) bool {
 	for {
 		select {
 		case <-ctx.Done():
+			return false
+		case <-s.stop:
 			return false
 		case <-s.changed:
 			return true

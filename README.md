@@ -378,6 +378,7 @@ studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, ====
 studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
 studio-agent attach <session>                 # acp, through the agent kept running for the session if there is one (see "Keeping the agent running")
 studio-agent share [session]                  # an agent several clients use together (see "Sharing one agent")
+studio-agent share-acp [session]              # acp, on an agent shared with others: what the terminal client uses
 studio-agent stop <session>                   # end the agent kept running for the session
 ```
 
@@ -1183,7 +1184,13 @@ Then each of its lines is a message for the agent, or a request of its own:
 ```
 {"send": <JSON-RPC message>, "key": "k"}
 {"call": "<id>", "method": "session/list", "params": {}}
+{"bye": true}
 ```
+
+A `bye` is a client leaving without asking for the agent to be kept: the
+agent ends, what runs stopped, if no other client is joined, and goes on
+otherwise. Its last line to that client says which (`left`, below). A client
+that just leaves, as a page does, leaves the agent running.
 
 A message sent again under a `key` the hub has seen is not passed on twice,
 so a client that cannot tell whether a message arrived may send it again,
@@ -1209,6 +1216,8 @@ The agent's lines:
 {"answer": "<id>", "msg": <JSON-RPC answer>}   or {"answer": "<id>", "error": "..."}
 {"refused": <id>, "error": "..."}          the request with this id was not passed on
 {"notice": {"kind": "ask" | "turn", "title": ..., "body": ..., "session": ...}}
+{"left": {"stopped": false, "viewers": 1}} after a bye: the agent ended, or goes on
+                                           for that many other clients
 {"gone": true}                             last: start over with {"hub": ""}
 {"closed": true}                           last: the hub's agent connection ended
 ```
@@ -1227,7 +1236,26 @@ output-so-far updates only the last is kept.
 The hub takes the agent over like any client, and can be taken over: a
 client attached the plain way hears `_studio-agent/detached` when the first
 sharing client connects, and a plain `attach` takes the agent from the hub,
-whose clients get `closed`.
+whose clients get `closed`. A client that does not speak this protocol can
+still be one of the sharing clients: `studio-agent share-acp [session]` is
+plain ACP on stdin and stdout (the acp flags apply when it is the agent), and
+speaks the protocol on the agent's sharing socket for it:
+
+- It prefixes the ids of the client's requests and gives back only the
+  answers to those.
+- It tells the client the agent's notifications and questions as they come.
+  Another client's prompt reaches it as a user message, and that client's
+  turn as `_studio-agent/woken_turn`, as a turn the agent starts itself does.
+  A question another client answered first is taken back with
+  `_studio-agent/answered` (`sessionId`, `toolCallId`).
+- A `session/load` of a session the log shows open is answered from the log:
+  the client is given the history in it, once, and the agent replays nothing
+  to the clients already there. A session nobody has opened is loaded through
+  the agent.
+- `_studio-agent/detach` is answered at once (a shared agent is kept
+  anyway). When the client's input ends without it, it sends a `bye` and
+  tells the client what became of the agent with `_studio-agent/left`
+  (`stopped`, `viewers`, `pid`).
 
 ### What the agent knows about itself
 
@@ -1542,9 +1570,12 @@ files like `/etc/sandbox-studio/env` or `/etc/redline/env`. Name them with
 ## A terminal client
 
 `studio-agent-tui` is a terminal client for people. It is a separate program
-(`cmd/studio-agent-tui`, Bubble Tea) that starts `studio-agent acp` and talks to
-it over the Agent Client Protocol, as Sandbox Studio does; the agent knows
-nothing of it. It finds `studio-agent` beside itself, else on `PATH` (`-agent`
+(`cmd/studio-agent-tui`, Bubble Tea) that starts `studio-agent share-acp` and
+talks to it over the Agent Client Protocol, as Sandbox Studio does. The agent
+is shared (see "Sharing one agent"): a page of the web client can open the
+same session while the TUI is on it, and the other way round, and neither
+ends the other. A prompt sent from either shows in both, and so does the
+reply; a permission question answered in one goes away in the other. It finds `studio-agent` beside itself, else on `PATH` (`-agent`
 names one).
 
 ```sh
@@ -1553,7 +1584,7 @@ studio-agent-tui [-C dir] [-tier tier] [-resume id|dir] [-agent path] [-- acp fl
 studio-agent-tui -list
 ```
 
-Flags after `--` go to `studio-agent acp`, so `studio-agent-tui -- --sandbox`
+Flags after `--` go to `studio-agent share-acp` (the agent's acp flags), so `studio-agent-tui -- --sandbox`
 boxes the commands. On leaving it prints the session id; `-resume <id>`
 continues that session and shows its conversation again. It works for a
 session started by any driver (`studio-agent run`, `studio-agent` interactive,
@@ -1687,7 +1718,10 @@ stays. With `k` the agent goes on without the TUI (`_studio-agent/detach`; see
 agent's pid on its way out. `-resume <session>` attaches to that agent again:
 the conversation so far, then the rest of the turn as it runs.
 `studio-agent stop <session>` ends it. `-list` marks such sessions
-`(running, pid N)`.
+`(running, pid N)`. The agent is shared, so quitting with `y` ends it only if
+no other client (a page, another TUI) has the session open; otherwise it goes
+on for them, and the TUI says so on its way out with the pid. `-list` still
+starts a plain `acp`.
 
 Quitting with `y` first sends `session/cancel` for main and for each fork with
 a turn running, then closes the agent's input, so the turn ends at once and
@@ -1777,8 +1811,10 @@ answered questions included, and reads on from where it stopped instead of
 loading the session again. Several pages can show one session at once. A
 permission question that comes while no page is open waits for one. The
 session's id is in the address (`#<id>`), so a bookmark returns to it. The
-TUI with `-resume` on the same session takes the agent over, and the page
-says so and offers to take it back. The agent exits when no page has shown
+TUI on the same session (it shares the agent too) leaves the page connected,
+and a prompt from either shows in both. Only a client that attaches the plain
+way (`studio-agent attach`) takes the agent over, and the page says so and
+offers to take it back. The agent exits when no page has shown
 it for 10 minutes and no turn is running (24 hours at most; a minute for one
 with no session); the next page starts one and loads the session. The log
 is the agent's, a file that goes with the agent: a restart of this

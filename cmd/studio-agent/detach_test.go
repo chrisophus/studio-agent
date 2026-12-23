@@ -309,3 +309,51 @@ func TestShareIsJoinedByALaterShare(t *testing.T) {
 		t.Error("the shared agent exited when a later client left")
 	}
 }
+
+// share-acp is plain ACP on stdin and stdout and the agent itself, with a
+// sharing socket: a share of its session joins the same process, and when
+// the ACP client quits with the other one there, the agent goes on and says
+// so; alone, it would end.
+func TestShareACPIsSharedWithAShare(t *testing.T) {
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("STUDIO_AGENT_HOME", home) // for ReadHolder below
+	work := t.TempDir()
+	cmd, tuiDone, out, send, leave := startAgent(t, home, "share-acp")
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	reply(t, out, 1)
+	send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"` + work + `","mcpServers":[],"_meta":{"mode":"interactive"}}}`)
+	res, _ := reply(t, out, 2)["result"].(map[string]any)
+	sid, _ := res["sessionId"].(string)
+	if sid == "" {
+		t.Fatal("no session")
+	}
+
+	// A page opens the session: it joins this agent and reads its log.
+	_, pageDone, out2, send2, leave2 := startAgent(t, home, "share", sid)
+	send2(`{"hub":"","after":-1}`)
+	var hello struct{ Upto int64 }
+	_ = json.Unmarshal(shareLine(t, out2, "hello", nil)["hello"], &hello)
+	if hello.Upto < 3 {
+		t.Fatalf("the page joined with the log at %d, want the app's session in it", hello.Upto)
+	}
+	if h, ok := agent.ReadHolder(filepath.Join(home, "sessions", sid)); !ok || h.PID != cmd.Process.Pid {
+		t.Fatalf("the session is held by %v, want the app's agent (pid %d): another agent was started", h, cmd.Process.Pid)
+	}
+
+	leave() // the app quits, the page is there
+	left := shareLine(t, out, "method", func(m map[string]json.RawMessage) bool { return string(m["method"]) == `"_studio-agent/left"` })
+	if !strings.Contains(string(left["params"]), `"stopped":false`) {
+		t.Fatalf("the app was told %s", left["params"])
+	}
+	if exitsWithin(tuiDone, time.Second) {
+		t.Fatal("the agent exited though a page was joined")
+	}
+	leave2()
+	if !exitsWithin(pageDone, 10*time.Second) {
+		t.Error("share did not exit when its client left")
+	}
+}
