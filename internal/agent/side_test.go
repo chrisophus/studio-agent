@@ -165,6 +165,42 @@ func TestSideSummaryUsesTheCacheWhileWarm(t *testing.T) {
 	}
 }
 
+// A fork idle for more than SideIdleLimit is not listed after a restart, but
+// stays on disk, not ended; a recent one is listed.
+func TestOpenSideThreadsSkipsIdleForks(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "answer"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(age time.Duration) *Session {
+		fork, err := ForkSaved(s.cfg, s, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(filepath.Join(fork.Dir, "meta.json"), when, when); err != nil {
+			t.Fatal(err)
+		}
+		return fork
+	}
+	old, recent := mk(48*time.Hour), mk(time.Hour)
+	got := map[string]bool{}
+	for _, th := range OpenSideThreads(s.Meta.ID) {
+		got[th.Meta.ID] = true
+	}
+	if got[old.Meta.ID] {
+		t.Error("a fork idle for two days is listed")
+	}
+	if !got[recent.Meta.ID] {
+		t.Error("a fork active an hour ago is not listed")
+	}
+	sum, err := Peek(old.Dir)
+	if err != nil || sum.Meta.SideEnded != "" {
+		t.Errorf("the idle fork was changed: %v, ended %q", err, sum.Meta.SideEnded)
+	}
+}
+
 // Which forks a restarted agent lists: a tracked fork is open until side_ended
 // says otherwise, an untracked one (made before side_ended existed) also
 // counts as joined when its ledger holds a join that was delivered usable.

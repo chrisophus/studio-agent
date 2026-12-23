@@ -722,8 +722,9 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 		}
 	}
 	if sess != nil {
-		if listed != nil && listed.fork {
-			// Closed on purpose: a restarted agent does not list it again.
+		if (listed != nil && listed.fork) || (sess.Meta.ForkedFrom != "" && strings.HasPrefix(sess.Meta.Title, agent.ForkTitle)) {
+			// Closed on purpose: a restarted agent does not list it again. This
+			// covers an idle fork opened by /resume, which was never listed.
 			_ = sess.EndSide(agent.SideClosed)
 		}
 		sess.Close()

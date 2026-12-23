@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -284,8 +285,14 @@ type SideThread struct {
 	Dir  string
 }
 
+// SideIdleLimit is how long a fork may lie idle (by its meta.json time) and
+// still be listed again after a restart. An older one stays on disk, not
+// ended; /resume <id> opens it, and /join and /quit work there as usual.
+const SideIdleLimit = 24 * time.Hour
+
 // OpenSideThreads lists the side threads on disk forked from the session
-// parent that were neither joined nor closed, oldest first. A fork joined
+// parent that were neither joined nor closed and not idle for longer than
+// SideIdleLimit, oldest first. A fork joined
 // before meta.json recorded the ending (no SideTracked) counts as joined when
 // its ledger has a join that did not fail and is usable; for the others the
 // ledger is not used, as a join charge does not show the note was delivered.
@@ -301,6 +308,9 @@ func OpenSideThreads(parent string) []SideThread {
 			continue
 		}
 		if !m.SideTracked && ledgerJoined(dir) {
+			continue
+		}
+		if !sum.Updated.IsZero() && time.Since(sum.Updated) > SideIdleLimit {
 			continue
 		}
 		out = append(out, SideThread{Meta: m, Dir: dir})
