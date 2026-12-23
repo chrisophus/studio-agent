@@ -68,9 +68,15 @@ func (s *server) listenShared() error {
 	// Closing the listener must not unlink the path: unlistenShared does, and
 	// only while the path is still this socket.
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	info, err := os.Stat(path)
+	if err != nil {
+		_ = ln.Close()
+		_ = os.Remove(path)
+		return err
+	}
 	s.cmu.Lock()
 	s.shared = ln
-	s.sharedInfo, _ = os.Stat(path)
+	s.sharedInfo = info
 	s.cmu.Unlock()
 	go func() {
 		for {
@@ -95,11 +101,15 @@ func (s *server) unlistenShared() {
 	ln, info := s.shared, s.sharedInfo
 	s.cmu.Unlock()
 	if ln != nil {
-		_ = ln.Close()
 		// Another agent in this process (a test's) may have replaced the
-		// socket at the same path; it is not ours to remove then.
+		// socket at the same path; it is not ours to remove then. Compare
+		// before closing: while our listener is open our inode cannot be
+		// freed and reused by that agent's socket, so the match is exact.
 		path := agent.SharedSocket(os.Getpid())
-		if now, err := os.Stat(path); err == nil && info != nil && os.SameFile(info, now) {
+		now, err := os.Stat(path)
+		ours := err == nil && info != nil && os.SameFile(info, now)
+		_ = ln.Close()
+		if ours {
 			_ = os.Remove(path)
 		}
 	}
