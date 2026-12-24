@@ -501,6 +501,14 @@ func TestCompactByDriver(t *testing.T) {
 		t.Errorf("kept turns wrong: %v", msgs)
 	}
 	toolPairsWhole(t, msgs)
+	// The notes say where the old conversation is, and that file exists.
+	wantPath := "$" + SessionEnv + "/edits/" + leftPad(s.Meta.Turn) + "-compact1.json"
+	if !strings.Contains(msgs[0], wantPath) || !strings.Contains(msgs[0], "$"+SessionEnv+"/out") {
+		t.Errorf("first message does not name %s and out/: %s", wantPath, msgs[0])
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "edits", leftPad(s.Meta.Turn)+"-compact1.json")); err != nil {
+		t.Errorf("named snapshot missing: %v", err)
+	}
 	if s.Context().Compactions != 1 {
 		t.Errorf("compactions = %d", s.Context().Compactions)
 	}
@@ -513,6 +521,29 @@ func TestCompactByDriver(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no by_driver compact event: %v", events)
+	}
+}
+
+func TestCompactNoteWithoutSnapshot(t *testing.T) {
+	coldSummaries(t)
+	script := append(driverScript(10),
+		fakellm.Step{Text: "done", Usage: ctxUsage(1100)},
+		fakellm.Step{Text: "NOTES-OF-TEN", Usage: &fakellm.Usage{In: 500, Out: 20}})
+	s := limitSession(t, fakellm.New(t, script...), fakellm.New(t))
+	s.cfg.ContextLimit = 100000
+	if err := prompt(s); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the directory should be makes the save fail.
+	if err := os.WriteFile(filepath.Join(s.Dir, "edits"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.Compact(context.Background(), ""); r.Err != nil || r.Skipped != "" {
+		t.Fatalf("result = %+v", r)
+	}
+	first := string(s.messages[0])
+	if !strings.Contains(first, "NOTES-OF-TEN") || strings.Contains(first, "compact1.json") || !strings.Contains(first, "$"+SessionEnv+"/out") {
+		t.Errorf("first message = %s", first)
 	}
 }
 
