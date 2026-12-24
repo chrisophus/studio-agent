@@ -58,3 +58,19 @@ func TestBangRefusedWhileATurnRuns(t *testing.T) {
 	r.type_("\x1b")
 	r.waitFor("stopped")
 }
+
+// ctrl+c stops a typed command instead of quitting, and a later turn can still
+// be stopped with esc (cancelling is reset when the command ends).
+func TestCtrlCStopsABangCommand(t *testing.T) {
+	r := newRig(t, fakellm.Step{Commands: []string{"sleep 30"}})
+	r.waitFor("ready")
+	r.type_("!sleep 30\r")
+	r.waitFor("ctrl+b backgrounds it")
+	r.type_("\x03")
+	r.waitFor("stopped")
+	r.waitFor("ready")
+	r.type_("go\r")
+	r.waitFor("sleep 30")
+	r.type_("\x1b")
+	r.waitFor("stopped")
+}

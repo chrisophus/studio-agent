@@ -899,7 +899,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cancelSub()
 			return m, m.takeSteers()
 		}
-		if m.busy && !m.cancelling {
+		if (m.busy || m.shell) && !m.cancelling {
 			m.cancel()
 			return m, m.takeSteers()
 		}
