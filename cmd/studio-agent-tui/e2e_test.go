@@ -475,13 +475,13 @@ func TestSlashCompletion(t *testing.T) {
 	special := func(t rune) { m.key(tea.KeyPressMsg{Code: t}) }
 
 	key("/")
-	if n := len(m.completions()); n != 15 {
-		t.Fatalf("/ matches %d, want 15", n)
+	if n := len(m.completions()); n != 16 {
+		t.Fatalf("/ matches %d, want 16", n)
 	}
 	if v := m.View().Content; !strings.Contains(v, "/help") {
 		t.Errorf("list not shown:\n%s", v)
 	}
-	key("mc")
+	key("mct")
 	special(tea.KeyTab) // longest common prefix
 	if got := m.input.Value(); got != "/mct-p" {
 		t.Errorf("tab gave %q, want /mct-p", got)
@@ -561,10 +561,10 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
-	if !strings.Contains(v, "❯ ") || !strings.Contains(v, "… 44 more") {
+	if !strings.Contains(v, "❯ ") || !strings.Contains(v, "… 45 more") {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
-	for i := 0; i < 19; i++ {
+	for i := 0; i < 20; i++ {
 		m.key(tea.KeyPressMsg{Code: tea.KeyDown})
 	}
 	v = m.View().Content

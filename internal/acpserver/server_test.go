@@ -607,6 +607,28 @@ func TestLabelsFromNewSessionMetaSurviveAFork(t *testing.T) {
 	}
 }
 
+func TestForkTakesTheClientsMCPServers(t *testing.T) {
+	f := fakellm.New(t)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := acp.McpServer{Stdio: &acp.McpServerStdio{Name: "mine", Command: "/bin/true", Args: []string{}, Env: []acp.EnvVariable{}}}
+	fork, err := conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: sess.SessionId, Cwd: t.TempDir(), McpServers: []acp.McpServer{mine}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := conn.CallExtension(ctx, MCPMethod, map[string]any{"sessionId": fork.SessionId})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"name":"mine"`) {
+		t.Errorf("the fork's MCP servers: %s", raw)
+	}
+}
+
 // prompt runs one prompt in a new session and returns the updates it sent.
 func promptUpdates(t *testing.T, conn *acp.ClientSideConnection, rec *recorder, text string) (acp.PromptResponse, []acp.SessionUpdate) {
 	t.Helper()

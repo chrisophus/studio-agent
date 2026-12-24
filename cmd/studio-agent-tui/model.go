@@ -19,6 +19,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/config"
 )
 
 // errText is what to show for an error from a request to the agent: only the
@@ -59,6 +61,9 @@ type options struct {
 	resume string // the id of a session to continue
 	cwdSet bool   // -C was given
 	tier   string
+	// mcp are MCP servers (-mcp) sent with every session the program opens; the
+	// agent merges them with the config's.
+	mcp []config.MCPServer
 	// historyFile keeps sent messages between runs; "" keeps them in memory only.
 	historyFile string
 	// agentErr gives what the agent wrote to stderr, to show with the errors
@@ -421,7 +426,7 @@ func (m *model) connect() tea.Cmd {
 					}
 				}
 			}
-			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: []acp.McpServer{}})
+			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: m.mcpServers()})
 			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 		}
 		meta := acp.Meta{}
@@ -432,7 +437,7 @@ func (m *model) connect() tea.Cmd {
 		// and the model is told a person is there.
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
-		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: []acp.McpServer{}, Meta: meta})
+		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: m.mcpServers(), Meta: meta})
 		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 	}
 }
@@ -1177,6 +1182,7 @@ var builtins = []acp.AvailableCommand{
 	{Name: "model", Description: "show or set the model (/model <tier> [keep])"},
 	{Name: "effort", Description: "show or set the effort (/effort <value>)"},
 	{Name: "context", Description: "show what the context holds"},
+	{Name: "mcp", Description: "list the session's MCP servers and whether they started (/mcp <server> lists its tools)"},
 	{Name: "compact", Description: "compact the context now (/compact [note])"},
 	{Name: "recap", Description: "a sentence or two on what this session is doing"},
 	{Name: "clear", Description: "start a new session with the same model and effort"},

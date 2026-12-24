@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -182,8 +183,10 @@ func run() error {
 	list := flag.Bool("list", false, "print the sessions (id, last change, title), newest first, and exit")
 	tier := flag.String("tier", "", "the tier that runs the loop (default: the config's)")
 	bin := flag.String("agent", "", "the studio-agent binary (default: the one beside this program, else on PATH)")
+	var mcp mcpFlag
+	flag.Var(&mcp, "mcp", "an MCP server for the session, as JSON in the config file's mcp_servers shape (an object or a list); may be repeated, and wins over the config's of the same name")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: studio-agent-tui [-C dir] [-resume id] [-tier tier] [-agent path] [-- studio-agent acp flags, such as --sandbox]")
+		fmt.Fprintln(os.Stderr, "usage: studio-agent-tui [-C dir] [-resume id] [-tier tier] [-mcp json] [-agent path] [-- studio-agent acp flags, such as --sandbox]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -272,7 +275,7 @@ func run() error {
 		return err
 	}
 	darkBackground() // asked before the program takes over the keyboard
-	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, historyFile: defaultHistoryFile(),
+	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, mcp: mcp.servers, historyFile: defaultHistoryFile(),
 		agentErr: func() string { return agentErr.detail(connection.Done()) }})
 	guard := &mouseGuard{}
 	m.guard = guard
@@ -282,6 +285,10 @@ func run() error {
 		flags := []string{"-C", cwd}
 		if *tier != "" {
 			flags = append(flags, "-tier", *tier)
+		}
+		for _, s := range mcp.servers {
+			b, _ := json.Marshal(s)
+			flags = append(flags, "-mcp", string(b))
 		}
 		if *bin != "" {
 			flags = append(flags, "-agent", *bin)

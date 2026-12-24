@@ -277,6 +277,7 @@ type Session struct {
 	// client's); mcp holds their connections once a prompt has started them.
 	mcpServers []config.MCPServer
 	mcpMu      sync.Mutex
+	mcpStartMu sync.Mutex // one start at a time; mcpMu is not held while servers connect
 	mcp        *mcpHub
 	// browser is the session's headless Chromium once `studio-agent browser`
 	// has started it.

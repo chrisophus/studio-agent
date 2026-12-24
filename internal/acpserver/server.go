@@ -623,6 +623,9 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, invalid("could not fork session %s: %v", p.SessionId, err)
 	}
+	if len(p.McpServers) > 0 {
+		fork.SetMCPServers(mcpServers(p.McpServers))
+	}
 	id := acp.SessionId(fork.Meta.ID)
 	s.mu.Lock()
 	s.sessions[id] = fork
@@ -930,6 +933,13 @@ const JobStopMethod = "_studio-agent/job_stop"
 // started in this process. Params {"sessionId": <parent>}.
 const SubsMethod = "_studio-agent/subs"
 
+// MCPMethod is the extension method a client sends to learn the session's MCP
+// servers. Params {"sessionId": ..., "server": ...} (server optional); the
+// reply is {"servers": [agent.MCPServerInfo, ...]}, with the tools of the one
+// server when it is named. It starts nothing: servers start with the first
+// prompt.
+const MCPMethod = "_studio-agent/mcp"
+
 // ContextMethod is the extension method a client sends to learn what the
 // session's context holds. Params {"sessionId": ...}; the reply is
 // agent.ContextInfo, with no model call.
@@ -1109,7 +1119,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	if method == DetachMethod {
 		return s.detach()
 	}
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != MCPMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -1122,6 +1132,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		Force     bool          `json:"force"`
 		Command   string        `json:"command"`
 		SteerID   string        `json:"steerId"`
+		Server    string        `json:"server"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, invalid("bad params: %v", err)
@@ -1145,6 +1156,15 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return map[string][]subJSON{"subs": s.listSubs(p.SessionId)}, nil
 	case ContextMethod:
 		return sess.Context(), nil
+	case MCPMethod:
+		servers, err := sess.MCPStatus(ctx, p.Server)
+		if err != nil {
+			return nil, invalid("%v", err)
+		}
+		if servers == nil {
+			servers = []agent.MCPServerInfo{}
+		}
+		return map[string][]agent.MCPServerInfo{"servers": servers}, nil
 	case CompactMethod:
 		return s.compactSession(ctx, p.SessionId, sess, p.Note)
 	case SuggestMethod:
