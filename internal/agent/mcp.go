@@ -111,13 +111,17 @@ func (s *Session) Close() {
 // ensureMCP starts the session's MCP servers once. A server that fails is
 // reported as a thought and in the events, and the session goes on without it.
 func (s *Session) ensureMCP(ctx context.Context, ev Events) {
+	s.mcpStartMu.Lock()
+	defer s.mcpStartMu.Unlock()
 	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
-	if s.mcp != nil || len(s.mcpServers) == 0 {
+	servers := append([]config.MCPServer(nil), s.mcpServers...)
+	running := s.mcp != nil
+	s.mcpMu.Unlock()
+	if running || len(servers) == 0 {
 		return
 	}
 	var tmu sync.Mutex
-	h := startMCP(ctx, s.mcpServers, s.mcpEnv(), s.Meta.Cwd, func(name string, took time.Duration, err error) {
+	h := startMCP(ctx, servers, s.mcpEnv(), s.Meta.Cwd, func(name string, took time.Duration, err error) {
 		f := map[string]any{"server": name, "seconds": took.Seconds()}
 		if err != nil {
 			f["error"] = err.Error()
@@ -134,7 +138,9 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 		h.close()
 		return
 	}
+	s.mcpMu.Lock()
 	s.mcp = h
+	s.mcpMu.Unlock()
 }
 
 // MCP states of a server, as MCPServerInfo gives them.
@@ -143,6 +149,9 @@ const (
 	MCPStarted = "started"
 	MCPFailed  = "failed"
 )
+
+// mcpStatusTimeout bounds the tools/list call made for each server by MCPStatus.
+const mcpStatusTimeout = 5 * time.Second
 
 // MCPToolInfo is a tool of an MCP server.
 type MCPToolInfo struct {
@@ -172,34 +181,47 @@ func (s *Session) MCPStatus(ctx context.Context, name string) ([]MCPServerInfo, 
 	servers := append([]config.MCPServer(nil), s.mcpServers...)
 	h := s.mcp
 	s.mcpMu.Unlock()
-	var out []MCPServerInfo
+	// Capacity up front: the goroutines below hold pointers into out.
+	out := make([]MCPServerInfo, 0, len(servers))
+	var wg sync.WaitGroup
 	for _, m := range servers {
 		if name != "" && m.Name != name {
 			continue
 		}
-		info := MCPServerInfo{Name: m.Name, Transport: m.Transport(), State: MCPPending}
-		if h != nil {
-			if hs := h.find(m.Name); hs != nil {
-				switch {
-				case hs.err != nil:
-					info.State, info.Error = MCPFailed, hs.err.Error()
-				default:
-					info.State = MCPStarted
-					tools, err := hs.tools(ctx)
-					info.Tools = len(tools)
-					if err != nil {
-						info.Error = "tools/list failed: " + err.Error()
-					}
-					if name != "" {
-						for _, t := range tools {
-							info.ToolList = append(info.ToolList, MCPToolInfo{Name: t.Name, Description: t.Description})
-						}
-					}
+		out = append(out, MCPServerInfo{Name: m.Name, Transport: m.Transport(), State: MCPPending})
+		info := &out[len(out)-1]
+		if h == nil {
+			continue
+		}
+		hs := h.find(m.Name)
+		if hs == nil {
+			continue
+		}
+		if hs.err != nil {
+			info.State, info.Error = MCPFailed, hs.err.Error()
+			continue
+		}
+		info.State = MCPStarted
+		// Each server is asked at the same time, and only for so long: one
+		// that has stopped answering must not hide the others.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tctx, cancel := context.WithTimeout(ctx, mcpStatusTimeout)
+			defer cancel()
+			tools, err := hs.tools(tctx)
+			info.Tools = len(tools)
+			if err != nil {
+				info.Error = "tools/list failed: " + err.Error()
+			}
+			if name != "" {
+				for _, t := range tools {
+					info.ToolList = append(info.ToolList, MCPToolInfo{Name: t.Name, Description: t.Description})
 				}
 			}
-		}
-		out = append(out, info)
+		}()
 	}
+	wg.Wait()
 	if name != "" && len(out) == 0 {
 		return nil, fmt.Errorf("no MCP server %q (there are: %s)", name, strings.Join(mcpNames(servers), ", "))
 	}
