@@ -181,6 +181,9 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 	r.waitForAfter("queued: second note", "first note") // the queued lines are back in the input
 	time.Sleep(300 * time.Millisecond)
 	r.type_("\r") // sends the three lines as one steer
+	// Let the steer reach the agent before the command ends; otherwise, under
+	// load, the turn finishes first and the steer starts a second turn.
+	time.Sleep(time.Second)
 	r.touch("go")
 	r.waitForAfter("all done", "· done ")
 	msgs := r.llm.Messages(1)
