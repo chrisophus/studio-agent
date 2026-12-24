@@ -15,7 +15,9 @@ func TestBangRunsACommandWithNoModelCall(t *testing.T) {
 	r.waitConnected()
 	r.type_("!echo bang-marker\r")
 	r.waitFor("$ echo bang-marker")
-	r.waitFor("bang-marker")
+	// the command line holds the marker too: wait for the command to end,
+	// or the next line is refused while it runs
+	r.waitFor("[exit code: 0]")
 	if n := r.llm.Requests(); n != 0 {
 		t.Fatalf("the model was called %d times for a ! line", n)
 	}
