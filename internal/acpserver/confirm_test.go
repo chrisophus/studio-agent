@@ -207,7 +207,7 @@ func TestAllowForSessionIsForThatTextOnly(t *testing.T) {
 func TestConfirmWithDecisionModel(t *testing.T) {
 	cwd := t.TempDir()
 	ask := func(cmd string) string { return "Working directory: " + cwd + "\nCommand:\n" + cmd }
-	d := fakellm.NewDecisions(t, map[string]float64{"destructive": 0.1})
+	d := fakellm.NewDecisions(t, map[string]float64{"destructive": 0.1, "ask": 0.9})
 	d.ByInput(map[string]map[string]float64{
 		ask("echo risky > flag.txt"):      {"destructive": 0.9},
 		ask("echo borderline > b.txt"):    {"destructive": 0.59},
@@ -238,7 +238,7 @@ func TestConfirmWithDecisionModel(t *testing.T) {
 		t.Errorf("%d requests, want 2", n)
 	}
 	// One question per command, and for each flagged one whether the
-	// person's message asked for it ("go" did not: the fake says 0).
+	// person's message asked for it ("go" did not: the fake says 0.9).
 	_, names := d.Calls()
 	count := map[string]int{}
 	for _, n := range names {
@@ -246,8 +246,8 @@ func TestConfirmWithDecisionModel(t *testing.T) {
 			count[q]++
 		}
 	}
-	if count["destructive"] != 4 || count["asked"] != 2 || len(names) != 6 {
-		t.Errorf("decision model asked %v in %d calls, want destructive once per command (4) and asked once per flagged one (2)", count, len(names))
+	if count["destructive"] != 4 || count["ask"] != 2 || len(names) != 6 {
+		t.Errorf("decision model asked %v in %d calls, want destructive once per command (4) and ask once per flagged one (2)", count, len(names))
 	}
 	evs := confirmEvents(t, sess.SessionId)
 	var flagged []map[string]any
@@ -263,7 +263,7 @@ func TestConfirmWithDecisionModel(t *testing.T) {
 
 func TestConfirmThresholdFromConfig(t *testing.T) {
 	cwd := t.TempDir()
-	d := fakellm.NewDecisions(t, map[string]float64{"destructive": 0.3})
+	d := fakellm.NewDecisions(t, map[string]float64{"destructive": 0.3, "ask": 0.9})
 	f := fakellm.New(t, fakellm.Step{Commands: []string{"echo x > x.txt"}}, fakellm.Step{Text: "done"})
 	conn, a, cfg := confirmSetup(t, f, d, choose(optAllowOnce))
 	cfg.Decision.ConfirmThreshold = 0.25

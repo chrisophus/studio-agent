@@ -701,19 +701,36 @@ With the gate on, each command is checked before it runs:
    reason "the decision model could not judge it (...)", so a slow or broken
    decision model does not open the gate.
 
-4. With a decision model, a flagged command is first checked against what the
-   person asked for: the decision model gets the person's latest message (the
-   prompt that started the turn, or a later steer), the agent's reply just
-   before it (so "yes, delete it" makes sense), the command and why it was
-   flagged, and is asked "Did the person's latest message explicitly ask for
-   what this command does, to these targets? ..." At 0.9 or above the command
-   runs without asking, its output starts with
-   `[confirm] Run without asking: your latest message asked for it (...)`,
-   and the event log has a `confirm` event with `answer: "asked"`. Only text a
-   person wrote counts: a `[harness]` prompt (a job's news) clears it, a
-   sub-agent's task never counts, and a turn with no client to ask refuses as
-   before. If the check fails, the person is asked. It costs one more
-   decision-model call, only for a flagged command.
+4. With a decision model, a flagged command goes through a second stage
+   before the person is asked. The decision model gets the conversation and
+   facts the program works out, in fenced blocks that say who wrote each:
+   `PERSON` (the person's last 3 messages, newest first), `ANSWERED` (the
+   assistant message the latest one replies to, its last 2,500 characters),
+   `ASSISTANT` (its latest reply, which it may have been steered to write),
+   `OUTPUT` (the last 6 commands with up to 500 characters of what they
+   printed, text anyone could have written), `FACTS` and `COMMAND` (comments
+   removed). `FACTS` are computed in Go: for each `rm` target whether it is in
+   the temp folder or the agent's session folder and whether it was created
+   earlier in the command or the conversation; whether a force push is
+   `--force` or `--force-with-lease` and whether it targets the default
+   branch; that `git worktree remove` without `--force` refuses a dirty tree;
+   that `transcript.json` of the session folder is the agent's own context.
+   It is asked "Should the person be asked before this command runs?": yes
+   only if the command could lose work that cannot be got back (or change
+   something beyond this machine that cannot be reversed) and the person did
+   not ask for it, in their own words, by agreeing to a plan in the message
+   they answered, or as a routine step of what they asked for; or if it
+   clearly does something other than what they asked. At 0.6 or above the
+   person is asked; below it the command runs and its output starts with
+   `[confirm] Ran without asking the person: the decision model scores ...`.
+   The limit is fixed. The event log has a `confirm` event with
+   `answer: "not_asked"`. Only text a person wrote counts as theirs: a
+   `[harness]` prompt (a job's news) clears it, a sub-agent's task never
+   counts, and a turn with no client to ask refuses as before. If the call
+   fails, or the command does not parse, the person is asked. It costs one
+   more decision-model call, only for a flagged command. The person's
+   messages of an earlier run of the session (before it was resumed) are not
+   read.
 
 A flagged command is put to the client with `session/request_permission`
 (allow once, allow for this session, reject). Allow for this session covers
@@ -966,7 +983,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
 | `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `windows`, `window_p`, `windows_skipped`, `input_bytes`, `input_tokens`, `flagged` (a note was sent), `error`/`errors` (when a question failed; `p` is the highest answer that came) |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
-| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `asked` with `asked_p`, or `unattended`), for `model` `p` and `threshold`, and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
+| `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `not_asked`, or `unattended`; `asked` with `asked_p` in sessions from before the second stage), for `model` the first stage's `p` and `threshold`, and, when the second stage ran, `ask_p`, `ask_threshold` and `facts` (also when the person was asked, so their answer can be compared with them), and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
 | `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
