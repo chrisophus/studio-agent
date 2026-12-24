@@ -1539,17 +1539,19 @@ func (m *model) permView() string {
 // clip is a question's text, cut to its first lines unless ctrl+o shows all.
 func (m *model) clip(s string) string {
 	if m.expanded {
-		return strings.TrimRight(s, "\n")
+		// Never taller than the terminal: the title, reason and options stay
+		// on screen, so the rest of the command is cut, with its count.
+		return clipLines(s, max(m.height-16, 5), "")
 	}
-	return clipLines(s, 10)
+	return clipLines(s, 10, " (ctrl+o shows all)")
 }
 
-func clipLines(s string, n int) string {
+func clipLines(s string, n int, hint string) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) <= n {
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines (ctrl+o shows all)", len(lines)-n)
+	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines%s", len(lines)-n, hint)
 }
 
 // render draws the whole conversation.

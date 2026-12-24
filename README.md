@@ -1659,7 +1659,7 @@ fold their commands and reasoning into one dim line each run, such as
 the replies stand out; the latest turn shows in full. A command that starts with
 `cd <dir> && ` shows without it, and the directory is named after the
 command, dim (`in <dir>`), only when it is not where the command before ran;
-A multi-line command is one line: its first line, the first line of the body when that only starts a script (a heredoc, `python3 -`), and `(N lines)`; `ctrl+o` shows commands as they were run, in full. The "Allow this command?" box shows 10 lines of a long command and says how many more; `ctrl+o` shows all. It starts sessions with `confirm: destructive`
+A multi-line command is one line: its first line, the first line of the body when that only starts a script (a heredoc, `python3 -`), and `(N lines)`; `ctrl+o` shows commands as they were run, in full. The "Allow this command?" box shows 10 lines of a long command and says how many more; `ctrl+o` shows more, up to the height of the terminal. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
 box: `y` or `enter` allows it once, `a` allows that command for the session,
 `n` or `esc` rejects it (or press the option's number). `enter` answers only
