@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
@@ -30,7 +31,10 @@ func TestBangRunsACommandWithNoModelCall(t *testing.T) {
 func TestBareBangSaysWhatToType(t *testing.T) {
 	r := newRig(t)
 	r.waitFor("Message (enter sends")
-	r.type_("!\r")
+	r.type_("!")
+	r.waitFor("❯ !")
+	time.Sleep(300 * time.Millisecond)
+	r.type_("\r")
 	r.waitFor("type a command after !")
 	if n := r.llm.Requests(); n != 0 {
 		t.Fatalf("the model was called %d times", n)

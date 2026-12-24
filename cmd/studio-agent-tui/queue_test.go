@@ -189,6 +189,7 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 		t.Errorf("the steer should be the queued messages and the draft, one a line: %s", last)
 	}
 
+	time.Sleep(300 * time.Millisecond)
 	r.type_("more work\r")
 	r.waitForFile("started2")
 	r.type_("never sent\r")
