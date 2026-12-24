@@ -721,9 +721,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case shellMsg:
-		if msg.sid == m.sid {
-			m.shell = false
-		}
+		m.shell = false
 		if msg.err != nil {
 			if re, ok := msg.err.(*acp.RequestError); ok && re.Code == -32601 {
 				m.note("this agent cannot run commands for you")
@@ -1320,6 +1318,11 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	if m.sess.working != "" && m.viewing == nil && !m.connecting && m.sid != "" {
 		// The message stays in the input box to send when the work is done.
 		m.note("wait for " + m.sess.working + " to finish")
+		return m, nil
+	}
+	if m.shell && m.viewing == nil && !m.connecting && m.sid != "" {
+		// The message (or session command) stays in the input box.
+		m.note("wait for your command to finish")
 		return m, nil
 	}
 	if strings.HasPrefix(text, "/") && !m.connecting && m.sid != "" && m.viewing == nil {

@@ -1060,7 +1060,14 @@ func (s *server) runTyped(ctx context.Context, id acp.SessionId, sess *agent.Ses
 	defer func() {
 		s.mu.Lock()
 		delete(s.busy, id)
+		delete(s.waking, id)
+		adopted := s.adopted[id]
+		delete(s.adopted, id)
 		s.mu.Unlock()
+		if adopted {
+			// A client that loaded the session mid-command hears of its end.
+			s.notifyWoken(id, false)
+		}
 	}()
 	defer end()
 	r := sess.RunTyped(ctx, command, s.eventsFor(ctx, id, sess, time.Time{}, false))
