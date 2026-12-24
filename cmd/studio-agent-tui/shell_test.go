@@ -11,7 +11,7 @@ import (
 // reads it with the next message.
 func TestBangRunsACommandWithNoModelCall(t *testing.T) {
 	r := newRig(t, fakellm.Step{Text: "saw it"})
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!echo bang-marker\r")
 	r.waitFor("$ echo bang-marker")
 	r.waitFor("bang-marker")
@@ -29,7 +29,7 @@ func TestBangRunsACommandWithNoModelCall(t *testing.T) {
 
 func TestBareBangSaysWhatToType(t *testing.T) {
 	r := newRig(t)
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!\r")
 	r.waitFor("type a command after !")
 	if n := r.llm.Requests(); n != 0 {
@@ -40,7 +40,7 @@ func TestBareBangSaysWhatToType(t *testing.T) {
 // ctrl+b backgrounds a typed command like any other.
 func TestBangCommandCanBeBackgrounded(t *testing.T) {
 	r := newRig(t)
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!sleep 30\r")
 	r.waitFor("ctrl+b backgrounds it")
 	r.type_("\x02")
@@ -50,7 +50,7 @@ func TestBangCommandCanBeBackgrounded(t *testing.T) {
 // While a turn runs, a ! line is refused and stays in the input.
 func TestBangRefusedWhileATurnRuns(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"sleep 30"}})
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("go\r")
 	r.waitFor("sleep 30")
 	r.type_("!echo nope\r")
@@ -63,12 +63,12 @@ func TestBangRefusedWhileATurnRuns(t *testing.T) {
 // be stopped with esc (cancelling is reset when the command ends).
 func TestCtrlCStopsABangCommand(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"sleep 30"}})
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!sleep 30\r")
 	r.waitFor("ctrl+b backgrounds it")
 	r.type_("\x03")
 	r.waitFor("stopped")
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("go-marker\r")
 	r.waitForAfter("go-marker", "sleep 30")
 	r.type_("\x1b")
