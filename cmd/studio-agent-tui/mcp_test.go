@@ -62,8 +62,7 @@ func TestMCPListsServersAndFailures(t *testing.T) {
 
 	r.type_("hello\r")
 	r.waitFor("MCP server broken did not start") // shown as it happens
-	r.waitFor("hi")
-	r.waitFor("ready")
+	r.waitFor("Worked for")                      // the turn is over, so the servers have started
 	r.type_("/mcp\r")
 	r.waitFor("files · stdio · started · 2 tools")
 	r.waitFor("broken · stdio · failed:")
@@ -85,8 +84,7 @@ func TestMCPServerFromTheTUIReachesTheSession(t *testing.T) {
 		fakellm.Step{Text: "hi"})
 	r.waitFor("ready")
 	r.type_("hello\r")
-	r.waitFor("hi")
-	r.waitFor("ready")
+	r.waitFor("Worked for") // the turn is over, so the servers have started
 	r.type_("/mcp\r")
 	r.waitFor("mine · stdio · started · 2 tools")
 	r.waitFor("shared · stdio · started · 2 tools") // the TUI's wins over the config's

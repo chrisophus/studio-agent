@@ -623,6 +623,9 @@ func (s *server) UnstableForkSession(_ context.Context, p acp.UnstableForkSessio
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, invalid("could not fork session %s: %v", p.SessionId, err)
 	}
+	if len(p.McpServers) > 0 {
+		fork.SetMCPServers(mcpServers(p.McpServers))
+	}
 	id := acp.SessionId(fork.Meta.ID)
 	s.mu.Lock()
 	s.sessions[id] = fork
