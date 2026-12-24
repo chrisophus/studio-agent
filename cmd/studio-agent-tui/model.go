@@ -722,6 +722,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case shellMsg:
 		m.shell = false
+		m.cancelling = false
 		if msg.err != nil {
 			if re, ok := msg.err.(*acp.RequestError); ok && re.Code == -32601 {
 				m.note("this agent cannot run commands for you")
