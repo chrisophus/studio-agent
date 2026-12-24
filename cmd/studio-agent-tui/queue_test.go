@@ -40,7 +40,7 @@ func TestUpTakesBackAQueuedSteer(t *testing.T) {
 	r := newRig(t,
 		fakellm.Step{Commands: []string{"touch started; while [ ! -f go ]; do sleep 0.05; done"}},
 		fakellm.Step{Text: "all done"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("drop this\r")
@@ -65,9 +65,9 @@ func TestUpTakesBackAQueuedJoin(t *testing.T) {
 		fakellm.Step{Commands: []string{"while [ ! -f go ]; do sleep 0.05; done"}},
 		fakellm.Step{Text: "the fork is done"},
 		fakellm.Step{Text: "NOTE: should not be asked for"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a long side task\r")
 	r.waitFor("started: forked from this conversation")
 	r.type_("/join\r")
@@ -93,9 +93,9 @@ func TestEscWithAQueuedJoinPutsItBack(t *testing.T) {
 		fakellm.Step{Text: "first answer"},
 		fakellm.Step{Commands: []string{"touch started; while [ ! -f go ]; do sleep 0.05; done"}},
 		fakellm.Step{Text: "NOTE: what the fork did"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a long side task\r")
 	r.waitFor("started: forked from this conversation")
 	r.waitForFile("started")
@@ -167,7 +167,7 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 		fakellm.Step{Text: "all done"},
 		fakellm.Step{Commands: []string{"touch started2; while [ ! -f go2 ]; do sleep 0.05; done"}},
 		fakellm.Step{Text: "second done"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("first note\r")
@@ -178,7 +178,7 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	r.type_("\r") // sends the three lines as one steer
 	r.touch("go")
-	r.waitForAfter("all done", "ready")
+	r.waitForAfter("all done", "· done ")
 	msgs := r.llm.Messages(1)
 	last := msgs[len(msgs)-1]
 	if !strings.Contains(last, `first note\nsecond note\ndraft`) {

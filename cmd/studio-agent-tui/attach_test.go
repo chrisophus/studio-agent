@@ -214,7 +214,7 @@ func TestStatusBarGrowingWhileWorkingStillFitsTheWindow(t *testing.T) {
 	m.layout()
 	before := m.vp.Height()
 	m.busySince = time.Now().Add(-10 * time.Minute)
-	m.sessionCwd = strings.Repeat("d", 80)
+	m.agentStatus = strings.Repeat("word ", 30) // long enough to wrap the footer
 	m.Update(workTickMsg{gen: m.workGen})
 	if h := lipgloss.Height(m.statusLine()); h < 2 {
 		t.Fatalf("test setup: status bar did not wrap (%d line)", h)

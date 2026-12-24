@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -27,11 +28,11 @@ func TestShiftEnterAddsALineAndEnterSends(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, fakellm.Step{Text: "got it"})
-			r.waitFor("ready")
+			r.waitFor(filepath.Base(r.cwd))
 			r.type_("first")
 			r.type_(nl)
 			r.type_("second")
-			r.waitFor("› second")
+			r.waitFor("second")
 			if n := r.llm.Requests(); n != 0 {
 				t.Fatalf("%d requests before enter: %s sent the message", n, name)
 			}

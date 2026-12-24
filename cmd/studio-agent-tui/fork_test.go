@@ -22,10 +22,10 @@ func TestForkAndJoinAnIdleSession(t *testing.T) {
 		fakellm.Step{Text: "the fork answers"},
 		fakellm.Step{Text: "NOTE: bring this back"},
 		fakellm.Step{Text: "the original goes on"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
 	r.waitFor("first answer")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 
 	r.type_("/fork a side question\r")
 	r.waitFor("started: forked from this conversation")
@@ -40,7 +40,7 @@ func TestForkAndJoinAnIdleSession(t *testing.T) {
 	r.type_("/join only the gist\r")
 	r.waitFor("agent 1 joined; it has ended")
 	r.waitFor("NOTE: bring this back")
-	r.waitForAfter("agent 1 joined", "ready")
+	r.waitForAfter("agent 1 joined", "· done ")
 	if !strings.Contains(r.llm.System(2)+strings.Join(r.llm.Messages(2), "\n"), "only the gist") {
 		t.Errorf("the note request lacks what to bring: %s", r.llm.System(2))
 	}
@@ -64,7 +64,7 @@ func TestForkWhileTheOriginalWorks(t *testing.T) {
 		fakellm.Step{Text: "the fork answers"},
 		fakellm.Step{Text: "the original is done"},
 		fakellm.Step{Text: "NOTE: from the side"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("the long task\r")
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(r.cwd, "started")); err == nil {
@@ -108,9 +108,9 @@ func TestJoinWaitsForTheForksTurnAndEndsIt(t *testing.T) {
 		fakellm.Step{Commands: []string{"touch started; while [ ! -f go ]; do sleep 0.05; done"}},
 		fakellm.Step{Text: "the fork is done"},
 		fakellm.Step{Text: "NOTE: what the fork did"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a long side task\r")
 	r.waitFor("started: forked from this conversation")
 	r.waitForFile("started") // the fork's first request is in
@@ -137,9 +137,9 @@ func TestQuitInAForkEndsTheForkOnly(t *testing.T) {
 		fakellm.Step{Text: "first answer"},
 		fakellm.Step{Text: "the fork answers"},
 		fakellm.Step{Text: "main goes on"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a side question\r")
 	r.waitFor("started: forked from this conversation")
 	r.type_("/agents 1\r")
@@ -336,9 +336,9 @@ func TestCtrlBInAForkBackgroundsItsCommand(t *testing.T) {
 		fakellm.Step{Text: "first answer"},
 		fakellm.Step{Commands: []string{"touch started; sleep 20"}},
 		fakellm.Step{Text: "the fork carries on"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a long side task\r")
 	r.waitFor("started: forked from this conversation")
 	r.type_("/agents 1\r")
@@ -356,9 +356,9 @@ func TestForkStatusShowsItsTurnTime(t *testing.T) {
 		fakellm.Step{Text: "first answer"},
 		fakellm.Step{Commands: []string{"touch started; sleep 20"}},
 		fakellm.Step{Text: "done"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a long side task\r")
 	r.waitFor("started: forked from this conversation")
 	r.type_("/agents 1\r")

@@ -114,7 +114,7 @@ func runLine(m *model, line string) {
 
 func TestStatusLineModelAndEffort(t *testing.T) {
 	m, _ := cfgRig(t, true)
-	if s := m.statusLine(); !strings.Contains(s, "ready · opus-5-5 high") {
+	if s := m.statusLine(); !strings.Contains(s, "opus-5-5 high") {
 		t.Errorf("status: %q", s)
 	}
 	f := &cfgAgent{offer: true, model: "cheap", effort: "default"}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestSuggestionShowsAndTabTakesIt(t *testing.T) {
 	r := newRigTuned(t, t.TempDir(), options{}, suggestOn,
 		fakellm.Step{Text: "first answer"}, fakellm.Step{Text: "second answer"},
 		fakellm.Step{Text: "run the tests"}, fakellm.Step{Text: "tests pass"}, fakellm.Step{Text: "no"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("one\r")
 	r.waitFor("first answer")
 	time.Sleep(200 * time.Millisecond)

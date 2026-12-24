@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image/color"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -121,7 +123,9 @@ var (
 	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	failSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	statusSt = lipgloss.NewStyle().Reverse(true).Bold(true).Padding(0, 1)
-	inputSty = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
+	footerSt = lipgloss.NewStyle().Faint(true).Padding(0, 1)
+	// The input sits between two plain rules, as in Claude Code's terminal.
+	inputSty = lipgloss.NewStyle().Border(lipgloss.NormalBorder(), true, false, true, false).BorderForeground(lipgloss.Color("8"))
 	boxSty   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
 	workSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true)
 )
@@ -219,9 +223,20 @@ func userText() lipgloss.Style { return lipgloss.NewStyle().Background(userBg())
 func newModel(c conn, o options) *model {
 	ta := textarea.New()
 	ta.Placeholder = mainPlaceholder
-	ta.Prompt = "› "
+	// the prompt mark is on the first row only; the others are indented under it
+	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "❯ "
+		}
+		return "  "
+	})
 	ta.ShowLineNumbers = false
-	ta.SetHeight(3)
+	ta.SetHeight(1)
+	// The default marks the cursor's line with a background (ANSI 0 in dark
+	// mode) that many dark themes draw almost as the text's own colour.
+	st := ta.Styles()
+	st.Focused.CursorLine = lipgloss.NewStyle()
+	ta.SetStyles(st)
 	ta.Focus()
 	// shift+enter arrives only in a terminal that reports it (the kitty keyboard
 	// protocol); alt+enter and ctrl+j arrive everywhere.
@@ -1826,11 +1841,9 @@ func (m *model) statusLine() string {
 			parts = append(parts, "waiting for you")
 		case m.busy && m.agentStatus != "":
 			parts = append(parts, m.agentStatus)
-		case m.busy:
-			parts = append(parts, "working")
-		default:
-			parts = append(parts, "ready")
 		}
+		// "working" and "ready" are not said here: the line above the
+		// input already says whether a turn runs.
 		if len(m.parents) > 0 {
 			parts = append(parts, "side thread")
 		}
@@ -1838,13 +1851,15 @@ func (m *model) statusLine() string {
 	if l := m.sess.label(); l != "" && m.viewing == nil {
 		parts = append(parts, l)
 	}
-	if m.sessionCwd != "" {
-		parts = append(parts, m.sessionCwd)
+	if m.viewing == nil && m.sid != "" {
+		if dir := cmp.Or(m.sessionCwd, m.opts.cwd); dir != "" {
+			parts = append(parts, shortDir(dir))
+		}
 	}
 	if u := m.cur().usage; u.known {
 		parts = append(parts, fmt.Sprintf("context %dk/%dk", u.used/1000, u.size/1000), costText(u.cost))
 	}
-	return statusSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
+	return footerSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
 }
 
 // View is the screen: the text from render, on the alternate screen, with mouse
@@ -1868,20 +1883,22 @@ func (m *model) screen() string {
 	} else if m.quitAsk != nil {
 		bottom = m.quitView()
 	} else if m.jobView != nil {
-		return m.vp.View() + "\n" + m.activityLine() + "\n" + m.statusLine() + "\n" + m.jobViewView()
+		return m.vp.View() + "\n" + m.activityLine() + "\n" + m.jobViewView() + "\n" + m.statusLine()
 	}
 	if line := m.queueLine(); line != "" {
 		bottom = line + "\n" + bottom
 	}
+	footerExtra := ""
 	if !m.agentsOpen { // the open list already shows the jobs and agents
 		if line := m.jobsLine(); line != "" {
-			bottom += "\n" + line
+			footerExtra += "\n" + line
 		}
 		if line := m.agentsLine(); line != "" {
-			bottom += "\n" + line
+			footerExtra += "\n" + line
 		}
 	}
-	return m.vp.View() + "\n" + m.activityLine() + "\n" + m.statusLine() + "\n" + m.completionView() + bottom + m.agentsListView()
+	// The footer is last on every screen, under the input or the question.
+	return m.vp.View() + "\n" + m.activityLine() + "\n" + m.completionView() + bottom + "\n" + m.statusLine() + footerExtra + m.agentsListView()
 }
 
 // activityLine is the line between the conversation and the status bar. It
@@ -1979,4 +1996,71 @@ func (m *model) cancelRunning() {
 	for _, id := range ids {
 		_ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id})
 	}
+}
+
+// maxInputRows is the most rows the input grows to; past it, it scrolls.
+const maxInputRows = 10
+
+// inputRows is how many rows the typed text takes at the input's width, with
+// words wrapped as the text box wraps them. At least one.
+func inputRows(text string, width int) int {
+	if width < 1 {
+		return 1
+	}
+	rows := 0
+	for _, line := range strings.Split(text, "\n") {
+		n, col := 1, 0
+		for _, w := range strings.Fields(line) {
+			l := lipgloss.Width(w)
+			if col > 0 && col+1+l > width {
+				n++
+				col = 0
+			}
+			if col > 0 {
+				col++
+			}
+			for l > width { // a word longer than the row breaks across rows
+				n++
+				l -= width
+			}
+			col += l
+		}
+		// Trailing spaces keep the cursor on the row; one more can start a row.
+		if t := strings.TrimRight(line, " "); len(t) < len(line) && col+len(line)-len(t) > width {
+			n++
+		}
+		rows += n
+	}
+	return max(rows, 1)
+}
+
+// fitInput makes the input as tall as what is typed, so it grows with the text
+// instead of scrolling inside a fixed box.
+func (m *model) fitInput() {
+	if m.width == 0 {
+		return
+	}
+	// room is left for the conversation: at most a third of the screen
+	limit := max(min(maxInputRows, m.height/3), 1)
+	w := m.input.Width() - 2 // the prompt mark
+	h := min(inputRows(m.input.Value(), w), limit)
+	if h != m.input.Height() {
+		m.input.SetHeight(h)
+		m.layout()
+	}
+}
+
+// shortDir is a directory for the footer: the home directory as ~, and the
+// end of it when it is long.
+func shortDir(dir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if rest, ok := strings.CutPrefix(dir, home); ok && (rest == "" || rest[0] == '/') {
+			dir = "~" + rest
+		}
+	}
+	const maxW = 40
+	if r := []rune(dir); len(r) > maxW {
+		dir = "…" + string(r[len(r)-maxW+1:])
+	}
+	return dir
 }

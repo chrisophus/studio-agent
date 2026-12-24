@@ -10,17 +10,17 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// lineAboveStatus is the screen line just above the status bar.
+// lineAboveStatus is the screen line just above the input: the activity line.
 func lineAboveStatus(t *testing.T, m *model) string {
 	t.Helper()
 	lines := strings.Split(m.View().Content, "\n")
-	st := strings.TrimSpace(stripANSI(m.statusLine()))
 	for i, l := range lines {
-		if i > 0 && strings.TrimSpace(stripANSI(l)) == st {
+		// the input sits between two rules: the line above the first is the activity line
+		if i > 0 && strings.HasPrefix(strings.TrimSpace(stripANSI(l)), "───") {
 			return stripANSI(lines[i-1])
 		}
 	}
-	t.Fatalf("no status line in the view:\n%s", m.View().Content)
+	t.Fatalf("no input rule in the view:\n%s", m.View().Content)
 	return ""
 }
 
@@ -34,7 +34,7 @@ func TestWorkingHasItsOwnLine(t *testing.T) {
 	if !strings.Contains(got, "Working… (13s · esc stops") {
 		t.Errorf("line above status: %q", got)
 	}
-	if s := stripANSI(m.statusLine()); strings.Contains(s, "13s") || !strings.Contains(s, "working") {
+	if s := stripANSI(m.statusLine()); strings.Contains(s, "13s") || strings.Contains(s, "working") {
 		t.Errorf("status: %q", s)
 	}
 }
