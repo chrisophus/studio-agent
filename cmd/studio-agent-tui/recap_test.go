@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -95,9 +96,9 @@ func TestRecapFollowsFocus(t *testing.T) {
 // /recap asks with force and shows the answer at once.
 func TestRecapCommand(t *testing.T) {
 	r := newRig(t, fakellm.Step{Text: "first answer"}, fakellm.Step{Text: "Testing the recap command; next, ship it."})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("hi\r")
-	r.waitForAfter("first answer", "ready") // the turn has ended: a recap while it runs is refused as busy
+	r.waitForAfter("first answer", "· done ") // the turn has ended: a recap while it runs is refused as busy
 	r.type_("/recap\r")
 	r.waitFor("recap: Testing the recap command; next, ship it.")
 }
