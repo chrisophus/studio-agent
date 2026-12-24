@@ -95,3 +95,24 @@ func TestConfirmBoxExpandedStaysWithinTerminal(t *testing.T) {
 		t.Errorf("title or reason cut:\n%s", v)
 	}
 }
+
+func TestConfirmBoxExpandedCountsWrappedRows(t *testing.T) {
+	m := newModel(nil, options{})
+	m.width, m.height, m.ready, m.expanded = 100, 30, true, true
+	var ls []string
+	for i := 0; i < 20; i++ {
+		ls = append(ls, strings.Repeat("y", 300))
+	}
+	m.perm = &permMsg{req: acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{
+		Title: acp.PatchSet("Allow: cmd …"),
+		Content: acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(
+			"This command looks destructive: x.\nWorking directory: /p\n\n" + strings.Join(ls, "\n")))}),
+	}}}
+	v := m.permView()
+	if h := m.permHeight(); h >= m.height {
+		t.Errorf("box is %d rows in a %d row terminal", h, m.height)
+	}
+	if !strings.Contains(v, "Allow this command?") || !strings.Contains(v, "more lines") {
+		t.Errorf("title or cut count missing:\n%s", v)
+	}
+}

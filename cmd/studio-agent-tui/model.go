@@ -1541,6 +1541,10 @@ func (m *model) clip(s string) string {
 	if m.expanded {
 		// Never taller than the terminal: the title, reason and options stay
 		// on screen, so the rest of the command is cut, with its count.
+		// The budget counts screen rows, so the text is wrapped to the box's
+		// inner width first.
+		inner := max(max(m.width-4, 20)-boxSty.GetHorizontalFrameSize(), 1)
+		s = lipgloss.NewStyle().Width(inner).Render(strings.TrimRight(s, "\n"))
 		return clipLines(s, max(m.height-16, 5), "")
 	}
 	return clipLines(s, 10, " (ctrl+o shows all)")
