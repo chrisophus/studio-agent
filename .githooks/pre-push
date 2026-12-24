@@ -133,11 +133,16 @@ test_changed() {
 }
 
 test_tui_long_tmpdir() {
-  local base long rc
+  local base long pad rc
   base="$(mktemp -d)" || return 1
   [ -n "$base" ] && [ -d "$base" ] || return 1
-  long="$base/$(printf 'long-tmpdir-%.0s' 1 2 3 4)"
+  # Pad the path to 60 characters, no more: a unix socket path under it (the
+  # keep tests bind one) must stay within 108 bytes.
+  long="$base"
+  pad=$((59 - ${#base}))
+  [ "$pad" -lt 1 ] || long="$base/$(printf '%*s' "$pad" '' | tr ' ' x)"
   mkdir -p "$long" || { rm -rf "$base"; return 1; }
+  [ "${#long}" -ge 60 ] || { rm -rf "$base"; echo "long TMPDIR is only ${#long} characters" >&2; return 1; }
   TMPDIR="$long" go test ./cmd/studio-agent-tui/
   rc=$?
   rm -rf "$base"
