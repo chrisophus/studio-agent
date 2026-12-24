@@ -152,6 +152,13 @@ type Config struct {
 	// does after 5 minutes away). Each costs about one read of the prompt
 	// cache. Default: on. A recap the person asks for (/recap) runs anyway.
 	Recap *bool `json:"recap,omitempty"`
+	// AutoSub turns on the hand-off suggestion: after a prompt's second model
+	// call the decision model is asked whether the prompt is an exploration
+	// loop whose details are not needed afterwards, and if so the model is
+	// told to hand it to `studio-agent sub -tier cheap`. Needs a `decision`
+	// block. Default: off, until the cheap tier's quality is measured
+	// (`studio-agent stats -autosub`).
+	AutoSub bool `json:"auto_sub,omitempty"`
 }
 
 // Suggests reports whether next-message suggestions are on.

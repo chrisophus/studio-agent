@@ -411,3 +411,12 @@ func TestMaxCost(t *testing.T) {
 		t.Errorf("a negative max_cost: %v", err)
 	}
 }
+
+func TestAutoSubIsOffByDefault(t *testing.T) {
+	if load(t, `{}`).AutoSub {
+		t.Error("auto_sub is on by default")
+	}
+	if !load(t, `{"auto_sub": true}`).AutoSub {
+		t.Error("auto_sub: true not read")
+	}
+}

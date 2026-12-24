@@ -147,6 +147,16 @@ type Event struct {
 	Facts        []string `json:"facts,omitempty"`
 	// Answers are a checks event's.
 	Answers []CheckAnswer `json:"answers,omitempty"`
+	// Session and Turns are a sub_start or sub_end event's: the sub-agent's id
+	// and the model calls it made. Suggested says the hand-off followed an
+	// autosub_check note in the same prompt. MainCost is what the sub's tokens
+	// would have cost at the parent's model prices and Saved is MainCost less
+	// Cost: an estimate that leaves out the smaller context the parent keeps.
+	Session   string  `json:"session,omitempty"`
+	Turns     int     `json:"turns,omitempty"`
+	Suggested bool    `json:"suggested,omitempty"`
+	MainCost  float64 `json:"main_cost,omitempty"`
+	Saved     float64 `json:"saved_usd,omitempty"`
 }
 
 // ReadEvents reads the event log of the session in dir. A session from
