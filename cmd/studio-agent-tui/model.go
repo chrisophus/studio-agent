@@ -973,10 +973,19 @@ func (m *model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(k)
 		return m, cmd
-	case "pgup", "pgdown", "ctrl+u", "ctrl+f":
+	case "pgup", "pgdown", "ctrl+f":
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(k)
 		return m, cmd
+	case "ctrl+u", "ctrl+k":
+		// As in Claude Code and a shell, ctrl-u deletes to the start of the
+		// line and ctrl-k to its end. At the edge of a line they take the line
+		// break too, so that pressing on clears a pasted block.
+		if k.String() == "ctrl+u" && m.inputColumn() == 0 && m.input.Line() > 0 {
+			k = tea.KeyPressMsg{Code: tea.KeyBackspace}
+		} else if k.String() == "ctrl+k" && m.atLineEnd() {
+			k = tea.KeyPressMsg{Code: tea.KeyDelete}
+		}
 	case "enter":
 		if cs := m.completions(); m.pick >= 0 && m.pick < len(cs) {
 			m.input.SetValue("/" + cs[m.pick].Name + " ")
@@ -1034,8 +1043,13 @@ func (m *model) paste(p tea.PasteMsg) (tea.Model, tea.Cmd) {
 	if m.perm != nil || m.quitAsk != nil || m.jobView != nil || m.agentsOpen || m.sess.pickKind != "" {
 		return m, nil
 	}
+	m.growInputFor(p.Content)
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(p)
+	// This text box can scroll to the cursor only once it has drawn the new
+	// text: draw it, then let it scroll.
+	_ = m.input.View()
+	m.input, _ = m.input.Update(nil)
 	m.pick = -1
 	m.layout()
 	return m, cmd
@@ -2140,14 +2154,47 @@ func (m *model) fitInput() {
 	if m.width == 0 {
 		return
 	}
-	// room is left for the conversation: at most a third of the screen
-	limit := max(min(maxInputRows, m.height/3), 1)
-	w := m.input.Width() - 2 // the prompt mark
-	h := min(inputRows(m.input.Value(), w), limit)
+	h := m.inputHeightFor(m.input.Value())
 	if h != m.input.Height() {
 		m.input.SetHeight(h)
 		m.layout()
 	}
+}
+
+// inputHeightFor is how tall the input is with text in it.
+func (m *model) inputHeightFor(text string) int {
+	// room is left for the conversation: at most a third of the screen
+	limit := max(min(maxInputRows, m.height/3), 1)
+	w := m.input.Width() - 2 // the prompt mark
+	return min(inputRows(text, w), limit)
+}
+
+// growInputFor makes the input as tall as it will be once pasted is in it,
+// before it goes in. The text box scrolls to keep the cursor in view only
+// while it takes the text: grown after, it shows the rows the one-row box had
+// scrolled to (the blank ones past the end) or the top, without the cursor.
+func (m *model) growInputFor(pasted string) {
+	if m.width == 0 {
+		return
+	}
+	if h := m.inputHeightFor(m.input.Value() + pasted); h > m.input.Height() {
+		m.input.SetHeight(h)
+		m.layout()
+	}
+}
+
+// inputColumn is the cursor's column in its line of the input, in runes.
+func (m *model) inputColumn() int {
+	li := m.input.LineInfo()
+	return li.StartColumn + li.ColumnOffset
+}
+
+// atLineEnd says whether the cursor is at the end of a line of the input that
+// has another line after it.
+func (m *model) atLineEnd() bool {
+	lines := strings.Split(m.input.Value(), "\n")
+	row := m.input.Line()
+	return row < len(lines)-1 && m.inputColumn() >= len([]rune(lines[row]))
 }
 
 // shortDir is a directory for the footer: the home directory as ~, and the
