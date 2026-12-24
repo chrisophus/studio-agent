@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -39,14 +41,23 @@ const autoSubAsk = "The text is the start of a coding agent's work on one reques
 	"Answer no when the work involves merging, judging a review, changing code, or anything that needs the conversation's earlier context."
 
 // checkAutoSub is the hand-off check, called after a model call with the
-// number of the prompt's model calls so far (n) and the index in s.messages
-// of the prompt's first message. It leaves a note in s.autoSubPending when the
+// number of the prompt's model calls so far (n) and the prompt's first
+// message. The message is looked up by content, not by index, because
+// compaction or an adopted edit may have changed s.messages since the prompt
+// began; when it is gone the whole remaining conversation is read. It leaves a note in s.autoSubPending when the
 // decision model says yes. Failures leave none; each check is logged as an
 // autosub_check event.
-func (s *Session) checkAutoSub(ctx context.Context, n, start int) {
+func (s *Session) checkAutoSub(ctx context.Context, n int, first json.RawMessage) {
 	if n != autoSubAfter || !s.cfg.AutoSub || s.cfg.Decision == nil || s.client == nil ||
-		s.Meta.Parent != "" || s.noHelpers != "" || ctx.Err() != nil || start < 0 || start >= len(s.messages) {
+		s.Meta.Parent != "" || s.noHelpers != "" || ctx.Err() != nil || len(s.messages) == 0 {
 		return
+	}
+	start := 0
+	for i := len(s.messages) - 1; i >= 0; i-- {
+		if bytes.Equal(s.messages[i], first) {
+			start = i
+			break
+		}
 	}
 	text := strings.Join(newestEntries(s.entriesOf(s.messages[start:], false, autoSubResultBytes), autoSubInputBytes), "")
 	qs := []decide.Question{{Name: autoSubName, Ask: autoSubAsk}}

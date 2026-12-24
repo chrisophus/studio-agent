@@ -1477,7 +1477,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.autoSubPending = ""
 	s.autoSubOffered.Store(false)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
-	promptStart := len(s.messages) - 1
+	promptFirst := s.messages[len(s.messages)-1]
 	if err := s.save(); err != nil {
 		return Result{}, err
 	}
@@ -1703,7 +1703,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		cancelled := ctx.Err() != nil
 		tick()
-		s.checkAutoSub(ctx, promptTurns, promptStart)
+		s.checkAutoSub(ctx, promptTurns, promptFirst)
 
 		note := ""
 		edited, stat, editErr := s.readEdit(before)
