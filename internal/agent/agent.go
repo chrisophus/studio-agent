@@ -258,6 +258,10 @@ type Session struct {
 	// mv put something at (with its source): the facts of the gate's second
 	// stage read them (see noteMakes). Under confirmMu.
 	made, moved map[string]string
+	// typed are the commands the person ran with RunTyped that the model has
+	// not seen yet.
+	typedMu sync.Mutex
+	typed   []typedRan
 	// confirmNoted is set once the user has been told what the gate relies on.
 	confirmNoted bool
 	// refuseUnasked makes a flagged command count as declined when the driver
@@ -1194,7 +1198,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	// The event log gets the commands in call order, from this goroutine.
 	for i, call := range calls {
 		if exits[i] != nil {
-			s.commandEvent(call.Command, took[i], *exits[i], runs[i])
+			s.commandEvent(call.Command, took[i], *exits[i], runs[i], "")
 		}
 	}
 	return outputs, exits
@@ -1459,6 +1463,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// The harness line says nothing: the summary keeps what the news needs.
 			request = note
 		}
+	}
+	if note := s.typedNote(); note != "" {
+		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 	}
 	s.compactIdle(ctx, request, ev)
 	s.checkTrim(ctx)

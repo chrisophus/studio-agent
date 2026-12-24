@@ -952,6 +952,16 @@ const ContextMethod = "_studio-agent/context"
 // runs on the session. A usage update follows with the new size.
 const CompactMethod = "_studio-agent/compact"
 
+// RunMethod is the extension method a client sends to run a command the
+// person typed (the terminal's "!" line) in the session's directory, with no
+// model call. Params {"sessionId": ..., "command": ...}. The command runs as the
+// model's do, in the sandbox when there is one, but skips the confirm gate, and
+// shows as a tool call update like any command; the reply is {"output", "exit",
+// "seconds"}. The model reads it with the session's next prompt. It is refused
+// while a prompt runs on the session. A client that does not know it never
+// sends it, and an agent that does not know it answers method not found.
+const RunMethod = "_studio-agent/run"
+
 // SuggestMethod is the extension method a client sends, when a prompt has
 // ended, for the message the user would likely type next. Params
 // {"sessionId": ...}; the reply is {"text": ..., "costUSD": ...}, with text
@@ -1042,6 +1052,38 @@ type asideKey struct {
 	kind string
 }
 
+// runTyped runs a command the person typed on a session that is not working
+// on a prompt. A cancel for the session (session/cancel) stops it.
+func (s *server) runTyped(ctx context.Context, id acp.SessionId, sess *agent.Session, command string) (any, error) {
+	if strings.TrimSpace(command) == "" {
+		return nil, invalid("no command to run")
+	}
+	s.mu.Lock()
+	if s.busy[id] {
+		s.mu.Unlock()
+		return nil, invalid("session %s is working on a prompt; run commands between prompts", id)
+	}
+	s.busy[id] = true
+	ctx, end := s.promptContext(ctx, id)
+	s.stopAsides(id)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, id)
+		delete(s.waking, id)
+		adopted := s.adopted[id]
+		delete(s.adopted, id)
+		s.mu.Unlock()
+		if adopted {
+			// A client that loaded the session mid-command hears of its end.
+			s.notifyWoken(id, false)
+		}
+	}()
+	defer end()
+	r := sess.RunTyped(ctx, command, s.eventsFor(ctx, id, sess, time.Time{}, false))
+	return map[string]any{"output": r.Output, "exit": r.Exit, "seconds": r.Seconds}, nil
+}
+
 func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
 	s.mu.Lock()
 	if s.busy[id] {
@@ -1077,7 +1119,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	if method == DetachMethod {
 		return s.detach()
 	}
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != MCPMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != MCPMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -1088,6 +1130,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		Output    bool          `json:"output"`
 		ID        int           `json:"id"`
 		Force     bool          `json:"force"`
+		Command   string        `json:"command"`
 		SteerID   string        `json:"steerId"`
 		Server    string        `json:"server"`
 	}
@@ -1128,6 +1171,8 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return s.aside(ctx, p.SessionId, "suggest", sess.PrepareSuggest)
 	case RecapMethod:
 		return s.aside(ctx, p.SessionId, "recap", func() (*agent.SuggestCall, string) { return sess.PrepareRecap(p.Force) })
+	case RunMethod:
+		return s.runTyped(ctx, p.SessionId, sess, p.Command)
 	case UnsteerMethod:
 		return map[string]bool{"removed": sess.Unsteer(p.SteerID)}, nil
 	case JoinMethod:

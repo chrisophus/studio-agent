@@ -892,6 +892,17 @@ automatic compaction happens.
   instructions), `user`, `assistant`, `toolOutput` and `reasoning`, its
   `bytes` in the transcript and `tokens`, an estimate scaled so the parts sum
   to `used`.
+- `_studio-agent/run`, params `{"sessionId", "command"}`, runs a command the
+  person typed (the terminal app's `!` line) with no model call. It goes
+  through the path of the model's commands, so `--sandbox`, the environment, the
+  output cap, the timeout and backgrounding (`_studio-agent/background`) apply,
+  and it is shown as a tool call update; only the confirm gate is skipped,
+  since the person wrote it. It answers `{"output", "exit", "seconds"}` when the
+  command ends, and `session/cancel` stops it. The model reads the command and
+  its output with the session's next prompt (up to the last 10 such commands
+  not yet read). It is refused while a prompt runs on the session. A client
+  that does not know the method never sends it; an agent that does not
+  know it answers method not found.
 - `_studio-agent/compact`, params `{"sessionId", "note"}` (`note` optional),
   compacts now, whatever the level, as above and keeping the same last turns.
   `note` is added to the summarizing model's instruction as "Keep in
@@ -970,7 +981,7 @@ per event. Every line has `time` (UTC) and `type`:
 | --- | --- | --- |
 | `prompt` | a prompt starts and ends | `phase` (`start` or `end`); at the end `stop` (a stop reason, `cancelled` or `error`), `seconds`, `usage` and `cost` (this prompt's, helpers included), and `error` when it failed |
 | `model` | each request to the loop's model that got a reply or failed | `tier`, `model`, `turn`, `first_byte_s` (seconds to the first streamed byte), `seconds` (retries included), `usage` (`in` uncached, `cache_read`, `cache_write`, `out`), `cost`, `stop`, `tool_calls`, `retries`, `error` when it failed, and `prefix`, which compares the request with the session's last one: `system` (a hash of the model and system prompt), `same_system`, `messages` (sent), `last` (sent by the last request) and `kept` (unchanged from the start). A call that read nothing from the cache with `same_system` true and `kept` equal to `last` only added to the last request, so the API missed; otherwise the request changed from message `kept` on |
-| `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled` |
+| `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled`; `by: "person"` on a command the person typed with `!` in the terminal app (no model call; `seconds` is the run alone, with no wait; `studio-agent stats` leaves it out of its command count and time) |
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone), `unsettled` (the next request failed for another reason, such as a network or server error or a cancel; the edit stays in the transcript but is not measured or watched) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported), `results_tokens` (an estimate of the tokens of the command results that followed the edit, from their bytes at the conversation's tokens per byte) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
 | `steer` | a message sent to a running prompt (`_meta.steer` on `session/prompt`) was added to the conversation | `length` (of the text), `iteration` (the model call of this prompt it joined) |
 | `sub_start` | a session started a sub-agent (`studio-agent sub`) | `session` (the sub-agent's id), `tier`, `task` (first 200 characters) |
@@ -1670,7 +1681,7 @@ fold their commands and reasoning into one dim line each run, such as
 the replies stand out; the latest turn shows in full. A command that starts with
 `cd <dir> && ` shows without it, and the directory is named after the
 command, dim (`in <dir>`), only when it is not where the command before ran;
-`ctrl+o` shows commands as they were run. It starts sessions with `confirm: destructive`
+A multi-line command is one line: its first line, the first line of the body when that only starts a script (a heredoc, `python3 -`), and `(N lines)`; `ctrl+o` shows commands as they were run, in full. The "Allow this command?" box shows 10 lines of a long command and says how many more; `ctrl+o` shows more, up to the height of the terminal. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
 box: `y` or `enter` allows it once, `a` allows that command for the session,
 `n` or `esc` rejects it (or press the option's number). `enter` answers only
@@ -1684,7 +1695,7 @@ did not read.
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
-| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output (again: back to folded turns and the last 8 lines) |
+| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output, whole multi-line commands, and a long "Allow this command?" in full (again: back to folded turns and the last 8 lines) |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing hides it and emptying the input brings it back; sending something else drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |
@@ -1695,6 +1706,7 @@ did not read.
 | `/effort [value]` | the same for the `effort` option |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
 | `/mcp [server]` | the session's MCP servers, one line each: transport, `started` with its tool count, `failed` with why, or `not started yet` (they start with the first prompt; a failure also shows then as a thought). With a server, its tools and their descriptions (`_studio-agent/mcp`) |
+| `!<command>` | run a shell command yourself, with no model call, like `!` in Claude Code (`_studio-agent/run`). It runs in the session's directory the way the model's commands do (`--sandbox`, the environment, the output cap, the timeout and `ctrl+b` apply; esc stops it), is shown as a command in the transcript, and skips the confirm gate, since you wrote it. The model reads the command and its output with your next message. A bare `!` says what to type. While a turn runs (or another `!` command, or a compaction) the line is refused with a note and stays in the input; send it when the work is done. Not available in a sub-agent's view |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
 | (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |

@@ -292,6 +292,10 @@ turn counter in the job set; a stop by the user is done at once, its notice
 being quiet). Clients hide done jobs behind a count, as they hide a finished
 sub-agent; the job, its log and `job wait` stay.
 
+## Commands the person types
+
+The terminal app runs a line that starts with `!` as a shell command with no model call (`_studio-agent/run`, `Session.RunTyped`). It is a method of its own, not a marker on `session/prompt`: a client that does not know it never sends it, and an agent that does not answers method not found, where a marked prompt would reach an older agent as plain text and go to the model. The command goes through `runBash` with the session's sandbox prefix, environment, output cap, timeout and foreground registration, so `--sandbox` and ctrl+b apply unchanged; only the confirm gate is skipped, because the person wrote the command and the gate exists to check the model's. The box is built by `runBash`'s caller, not by the gate, so skipping the gate cannot skip the sandbox (a test runs a typed command under `--sandbox` and fails a write outside it). The method is refused while a prompt runs, so the terminal app refuses the line then instead of queuing it: a queued command would run at an unpredictable time against a tree the model is changing. What it printed reaches the model as a `[harness]` note appended to the next prompt, as job news is. The `command` event carries `by: "person"`; its `seconds` runs from the start of the command, with no wait before it, and `studio-agent stats` counts only the model's commands.
+
 ## Approach and self-knowledge are in the prompt
 
 Kept sessions showed the agent opening every task the same way (it never
