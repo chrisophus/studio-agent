@@ -244,7 +244,7 @@ func (m *model) setDone(msg setDoneMsg) {
 func isSessionCommand(text string) bool {
 	name, _, _ := strings.Cut(text, " ")
 	switch name {
-	case "/model", "/effort", "/context", "/compact", "/recap", "/clear", "/fork", "/join":
+	case "/model", "/effort", "/context", "/mcp", "/compact", "/recap", "/clear", "/fork", "/join":
 		return true
 	}
 	return false
@@ -314,6 +314,8 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			}
 			return ctxMsg{info, err}
 		}
+	case "/mcp":
+		return true, m.mcpCommand(rest)
 	case "/compact":
 		if !m.sess.compactOK {
 			m.note("this agent cannot compact its context")
@@ -361,7 +363,7 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			meta := acp.Meta{}
 			meta["confirm"], _ = json.Marshal("destructive")
 			meta["mode"], _ = json.Marshal("interactive")
-			resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, Meta: meta})
+			resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: m.mcpServers(), Meta: meta})
 			if err != nil {
 				return clearMsg{old: old, err: err}
 			}
@@ -409,6 +411,12 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 		m.cur().add(entry{kind: kindNote, text: m.contextBox(msg.info)})
 		m.refresh()
 		m.vp.GotoBottom()
+	case mcpMsg:
+		if msg.err != nil {
+			m.note(errText(msg.err))
+			break
+		}
+		m.note(mcpText(msg))
 	case compactMsg:
 		m.sess.working = ""
 		switch {

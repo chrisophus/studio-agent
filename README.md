@@ -1086,6 +1086,17 @@ servers. The prompt is written when the session starts, so a session resumed
 with other servers keeps its old prompt; the commands still work. Each call is
 an `mcp` event in the event log.
 
+`studio-agent-tui` takes part: `-mcp '<json>'` (repeatable) gives the sessions
+it opens a server (or a list of them) in the shape above, which the agent
+merges with the config's by name, the TUI's winning (`config.MergeMCP`); `/mcp`
+lists the session's servers (transport, started, failed and why, tool count)
+and `/mcp <server>` that server's tools. See "The terminal client". The
+extension method behind it is `_studio-agent/mcp`, params `{"sessionId",
+"server"}` (`server` optional), answering `{"servers": [{"name", "transport",
+"state": "pending"|"started"|"failed", "error", "tools", "toolList"}]}`
+(`toolList`, name and description of each tool, only when a server is named).
+It starts nothing: a server is `pending` until the session's first prompt.
+
 ### The session's browser
 
 A browser tool keeps its browser running between commands, but under
@@ -1644,7 +1655,7 @@ names one).
 
 ```sh
 go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
-studio-agent-tui [-C dir] [-tier tier] [-resume id|dir] [-agent path] [-- acp flags]
+studio-agent-tui [-C dir] [-tier tier] [-mcp json] [-resume id|dir] [-agent path] [-- acp flags]
 studio-agent-tui -list
 ```
 
@@ -1694,6 +1705,7 @@ did not read.
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
 | `/effort [value]` | the same for the `effort` option |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
+| `/mcp [server]` | the session's MCP servers, one line each: transport, `started` with its tool count, `failed` with why, or `not started yet` (they start with the first prompt; a failure also shows then as a thought). With a server, its tools and their descriptions (`_studio-agent/mcp`) |
 | `!<command>` | run a shell command yourself, with no model call, like `!` in Claude Code (`_studio-agent/run`). It runs in the session's directory the way the model's commands do (`--sandbox`, the environment, the output cap, the timeout and `ctrl+b` apply; esc stops it), is shown as a command in the transcript, and skips the confirm gate, since you wrote it. The model reads the command and its output with your next message. A bare `!` says what to type. While a turn runs (or another `!` command, or a compaction) the line is refused with a note and stays in the input; send it when the work is done. Not available in a sub-agent's view |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
 | (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
