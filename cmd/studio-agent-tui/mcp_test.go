@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -55,7 +56,7 @@ func TestMCPListsServersAndFailures(t *testing.T) {
 	good, broken := stubServer(t, "files"), config.MCPServer{Name: "broken", Command: "/nonexistent/mcp-server"}
 	r := newRigTuned(t, t.TempDir(), options{}, func(c *config.Config) { c.MCPServers = []config.MCPServer{good, broken} },
 		fakellm.Step{Text: "hi"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("/mcp\r")
 	r.waitFor("files · stdio · not started yet")
 	r.waitFor("servers start with the session's first prompt")
@@ -82,7 +83,7 @@ func TestMCPServerFromTheTUIReachesTheSession(t *testing.T) {
 	given := []config.MCPServer{stubServer(t, "shared"), stubServer(t, "mine")}
 	r := newRigTuned(t, t.TempDir(), options{mcp: given}, func(c *config.Config) { c.MCPServers = []config.MCPServer{cfgServer} },
 		fakellm.Step{Text: "hi"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("hello\r")
 	r.waitFor("Worked for") // the turn is over, so the servers have started
 	r.type_("/mcp\r")
