@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
@@ -68,9 +69,22 @@ func TestCtrlCStopsABangCommand(t *testing.T) {
 	r.waitFor("ctrl+b backgrounds it")
 	r.type_("\x03")
 	r.waitFor("stopped")
-	r.waitConnected()
-	r.type_("go-marker\r")
-	r.waitForAfter("go-marker", "sleep 30")
+	// Nothing on screen says the stopped command has finished resetting its
+	// state (the buffer only grows), so a refused line stays in the input and
+	// enter is pressed again until the turn starts.
+	r.type_("go-marker")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		r.type_("\r")
+		time.Sleep(100 * time.Millisecond)
+		txt := r.scr.text()
+		if i := strings.LastIndex(txt, "go-marker"); i >= 0 && strings.Contains(txt[i:], "sleep 30") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the line was never accepted after the command was stopped:\n%s", tail(txt, 1500))
+		}
+	}
 	r.type_("\x1b")
 	r.waitForAfter("go-marker", "stopped")
 }
