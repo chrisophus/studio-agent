@@ -471,7 +471,7 @@ func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID st
 			if err != nil && steerID != "" {
 				return steerFailedMsg{steerID, err}
 			}
-			return nil // the running turn took it; that turn's end is what matters
+			return steerAcceptedMsg{} // the running turn took it; that turn's end is what matters
 		}
 		if isSub {
 			return subTurnDoneMsg{sid, resp.StopReason, err}
@@ -639,6 +639,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.takeBackDone(msg)
 		return m, nil
 
+	case steerAcceptedMsg:
+		// Nothing to do: the queued line stays until the model reads it.
+		return m, nil
 	case steerFailedMsg:
 		m.steerFailed(msg)
 		return m, nil

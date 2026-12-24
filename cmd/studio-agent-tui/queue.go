@@ -52,6 +52,9 @@ type (
 		removed []bool
 		err     error
 	}
+	// steerAcceptedMsg is the agent's answer to a steer it queued for the
+	// running turn. Nothing on screen changes; tests wait for it.
+	steerAcceptedMsg struct{}
 	// steerFailedMsg is a steer the agent refused.
 	steerFailedMsg struct {
 		id  string

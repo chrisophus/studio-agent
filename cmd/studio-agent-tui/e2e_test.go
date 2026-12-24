@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,11 +52,16 @@ type drawn struct {
 	m    *model
 	scr  *screen
 	last string
+	// accepted counts the steers the agent has queued for the running turn.
+	accepted atomic.Int32
 }
 
 func (d *drawn) Init() tea.Cmd { return d.m.Init() }
 
 func (d *drawn) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(steerAcceptedMsg); ok {
+		defer d.accepted.Add(1)
+	}
 	_, cmd := d.m.Update(msg)
 	return d, cmd
 }
@@ -77,6 +83,7 @@ type rig struct {
 	keys   io.Writer
 	p      *tea.Program
 	m      *model
+	d      *drawn
 	cwd    string
 	result chan error
 	llm    *fakellm.Model
@@ -151,7 +158,8 @@ func startRig(t *testing.T, w io.Writer, rd io.Reader, o options, hangUp func())
 	keysR, keysW := io.Pipe()
 	r.keys = keysW
 	r.m = newModel(connection, o)
-	r.p = tea.NewProgram(&drawn{m: r.m, scr: r.scr}, tea.WithInput(keysR), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30))
+	r.d = &drawn{m: r.m, scr: r.scr}
+	r.p = tea.NewProgram(r.d, tea.WithInput(keysR), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30))
 	cl.send = r.p.Send
 	r.result = make(chan error, 1)
 	ran := make(chan struct{})
@@ -186,6 +194,17 @@ func (r *rig) waitConnected() {
 	r.t.Helper()
 	r.waitFor("Message (enter sends")
 	r.waitFor(shortDir(r.cwd))
+}
+
+// waitSteerAccepted waits until the agent has queued n steers for the running
+// turn, so a test that then lets the turn's command end cannot beat them.
+func (r *rig) waitSteerAccepted(n int32) {
+	r.t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); r.d.accepted.Load() < n; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("the agent never accepted steer %d", n)
+		}
+	}
 }
 
 func (r *rig) waitFor(want string) {
