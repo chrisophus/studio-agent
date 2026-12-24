@@ -232,8 +232,10 @@ func replaySession(calls []replayCall, bounds [][2]int, o ReplayOptions, subPric
 		// Later calls read less: what the loop added no longer sits in the
 		// main context, until the context next drops.
 		removed := max(ctxOf(calls[hi-1].usage)-ctxOf(calls[lo].usage)-o.ResultTokens, 0)
+		// Calls inside a later handed-off prompt are already replaced above, so
+		// the subtraction stops at the next such prompt.
 		for j := hi; j < len(calls); j++ {
-			if ctxOf(calls[j].usage) < ctxOf(calls[j-1].usage) {
+			if ctxOf(calls[j].usage) < ctxOf(calls[j-1].usage) || inHandedOff(bounds, j, o.MinCalls) {
 				break
 			}
 			p, _ := price(calls[j])
@@ -241,6 +243,16 @@ func replaySession(calls []replayCall, bounds [][2]int, o ReplayOptions, subPric
 		}
 	}
 	return base, with, true
+}
+
+// inHandedOff reports whether call j lies in a prompt that is handed off.
+func inHandedOff(bounds [][2]int, j, minCalls int) bool {
+	for _, b := range bounds {
+		if b[1]-b[0] >= minCalls && j >= b[0] && j < b[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // WriteReplay prints a replay as text.
