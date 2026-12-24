@@ -393,10 +393,10 @@ func TestListPrintsSessionsNewestFirst(t *testing.T) {
 }
 
 func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
-	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"})
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"})
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
-	r.waitFor("started")
+	r.waitFor("started-2") // only the running command prints this, not its echoed text
 	r.type_("\x02") // ctrl+b
 	r.waitFor("moved 1 running command")
 	r.waitFor("carrying on")        // the turn went on without waiting for the command
@@ -404,13 +404,12 @@ func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
 }
 
 func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
-	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 20"}}, fakellm.Step{Text: "carrying on"})
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 20"}}, fakellm.Step{Text: "carrying on"})
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
-	r.waitFor("started")
-	// "started" also matches the echoed command text, so it can be on screen
-	// before the command runs; a ctrl+b sent then moves nothing. Only the
-	// note below says the command really went to the background.
+	// The echoed command text contains "started-$((1+1))", never "started-2":
+	// only the running command prints it, so ctrl+b finds it in the foreground.
+	r.waitFor("started-2")
 	r.type_("\x02") // ctrl+b
 	r.waitFor("moved 1 running command")
 	r.waitFor("carrying on")
