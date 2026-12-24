@@ -69,8 +69,8 @@ func TestCtrlCStopsABangCommand(t *testing.T) {
 	r.type_("\x03")
 	r.waitFor("stopped")
 	r.waitFor("ready")
-	r.type_("go\r")
-	r.waitFor("sleep 30")
+	r.type_("go-marker\r")
+	r.waitForAfter("go-marker", "sleep 30")
 	r.type_("\x1b")
-	r.waitFor("stopped")
+	r.waitForAfter("go-marker", "stopped")
 }
