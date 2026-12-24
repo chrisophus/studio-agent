@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -27,10 +27,10 @@ func TestFinishedSubAgentsLeaveTheListWhenMainsTurnEnds(t *testing.T) {
 		t.Fatalf("after main's turn listed = %v, want only agent 2", listed)
 	}
 	runCmd(typeLine(m, "/agents"))
-	if v := m.View(); strings.Contains(v, "agent 1 · ") || !strings.Contains(v, "agent 2 · running") {
+	if v := m.View().Content; strings.Contains(v, "agent 1 · ") || !strings.Contains(v, "agent 2 · running") {
 		t.Errorf("the list shows the finished agent or lacks the running one:\n%s", v)
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
 
 	runCmd(typeLine(m, "/agents 1"))
 	if m.viewing == nil || m.viewing.n != 1 {

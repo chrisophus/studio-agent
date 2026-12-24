@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
@@ -274,6 +274,7 @@ func run() error {
 		_ = cmd.Wait()
 		return err
 	}
+	darkBackground() // asked before the program takes over the keyboard
 	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, mcp: mcp.servers, historyFile: defaultHistoryFile(),
 		agentErr: func() string { return agentErr.detail(connection.Done()) }})
 	guard := &mouseGuard{}
@@ -298,7 +299,7 @@ func run() error {
 		}
 		m.reporter.resume = newResumeInfo(flags, cwd)
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithFilter(guard.filter))
+	p := tea.NewProgram(m, tea.WithFilter(guard.filter))
 	cl.send = p.Send
 	go func() {
 		<-connection.Done()

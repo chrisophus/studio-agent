@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/config"

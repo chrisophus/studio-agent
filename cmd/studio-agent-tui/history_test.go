@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
-func press(m *model, t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
+func press(m *model, t rune) { m.key(tea.KeyPressMsg{Code: t}) }
 
 func TestUpAndDownWalkSentMessages(t *testing.T) {
 	m := newModel(nil, options{})
@@ -54,7 +54,7 @@ func TestDownFromEmptyInputOpensAgentsAndJobs(t *testing.T) {
 	if !m.agentsOpen {
 		t.Fatal("down from an empty input should open the list")
 	}
-	v := m.View()
+	v := m.View().Content
 	for _, want := range []string{"agent 1", "agent 2", "job 3: sleep 99"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("list lacks %q:\n%s", want, v)
@@ -83,8 +83,8 @@ func TestOpenListReplacesJobAndAgentLines(t *testing.T) {
 	m, _ := subRig(t, true)
 	m.running = []string{"job 3: sleep 99"}
 	press(m, tea.KeyDown)
-	if n := strings.Count(m.View(), "job 3: sleep 99"); n != 1 {
-		t.Fatalf("job shown %d times:\n%s", n, m.View())
+	if n := strings.Count(m.View().Content, "job 3: sleep 99"); n != 1 {
+		t.Fatalf("job shown %d times:\n%s", n, m.View().Content)
 	}
 }
 
@@ -102,4 +102,17 @@ func TestUpWalksPastARecalledMultiLineEntry(t *testing.T) {
 	if got := m.input.Value(); got != "next" {
 		t.Fatalf("down: %q", got)
 	}
+}
+
+// runes is a key press that types s.
+func runes(s string) tea.KeyPressMsg {
+	r := []rune(s)
+	return tea.KeyPressMsg{Code: r[0], Text: s}
+}
+
+// altRunes is the same with alt held.
+func altRunes(s string) tea.KeyPressMsg {
+	k := runes(s)
+	k.Text, k.Mod = "", tea.ModAlt
+	return k
 }

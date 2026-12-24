@@ -1692,7 +1692,8 @@ did not read.
 | key | does |
 | --- | --- |
 | `enter` | send; while the agent works, the message steers it: it waits above the input on a dim `queued:` line of its own (the newest four show; older ones are counted) until the model reads it, then shows in the conversation marked `(steer)` |
-| `alt+enter` | a new line |
+| `shift+enter` | a new line, in a terminal that reports the key (the kitty keyboard protocol: Ghostty, kitty, WezTerm, iTerm2 and others). Elsewhere, and often through a terminal multiplexer, the terminal sends the same byte as for `enter`, which sends |
+| `alt+enter`, `ctrl+j` | a new line in any terminal |
 | `ctrl+u` / `ctrl+k` | delete to the start / end of the line, as in a shell and Claude Code; at the start / end of a line, the line break, so holding the key clears a pasted block |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |

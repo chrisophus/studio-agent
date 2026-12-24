@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -17,7 +17,7 @@ import (
 
 const (
 	subsMethod      = "_studio-agent/subs"
-	mainPlaceholder = "Message (enter sends, alt+enter adds a line)"
+	mainPlaceholder = "Message (enter sends, shift+enter or alt+enter adds a line)"
 )
 
 // agentListsSubs says whether the agent declared the method that lists sub-agents.
@@ -576,7 +576,7 @@ func (m *model) agentsCommand(arg string, isMain bool) {
 }
 
 // agentsKey handles keys while the list is open.
-func (m *model) agentsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) agentsKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "up":
 		if m.agentsPick == 0 {

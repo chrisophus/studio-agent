@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/color"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -120,12 +121,14 @@ type (
 	}
 )
 
+// boxBorder is the width of the box's two side borders: a style's Width counts
+// them (lipgloss v2), and the boxes are sized by what is inside.
+const boxBorder = 2
+
 var (
 	dim      = lipgloss.NewStyle().Faint(true)
 	italic   = lipgloss.NewStyle().Faint(true).Italic(true)
 	userSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
-	userBg   = lipgloss.AdaptiveColor{Light: "254", Dark: "236"}
-	userText = lipgloss.NewStyle().Background(userBg)
 	toolSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	okSty    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	failSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
@@ -221,12 +224,20 @@ type model struct {
 	rec   recapState
 }
 
+// userBg is the shade behind what the user wrote: light or dark to match the
+// terminal.
+func userBg() color.Color {
+	return lipgloss.LightDark(darkBackground())(lipgloss.Color("254"), lipgloss.Color("236"))
+}
+
+func userText() lipgloss.Style { return lipgloss.NewStyle().Background(userBg()) }
+
 func newModel(c conn, o options) *model {
 	ta := textarea.New()
 	ta.Placeholder = mainPlaceholder
 	// the prompt mark is on the first row only; the others are indented under it
-	ta.SetPromptFunc(2, func(line int) string {
-		if line == 0 {
+	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
 			return "❯ "
 		}
 		return "  "
@@ -235,10 +246,14 @@ func newModel(c conn, o options) *model {
 	ta.SetHeight(1)
 	// The default marks the cursor's line with a background (ANSI 0 in dark
 	// mode) that many dark themes draw almost as the text's own colour.
-	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	st := ta.Styles()
+	st.Focused.CursorLine = lipgloss.NewStyle()
+	ta.SetStyles(st)
 	ta.Focus()
-	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
-	m := &model{conn: c, opts: o, input: ta, vp: viewport.New(80, 20), connecting: true, pick: -1}
+	// shift+enter arrives only in a terminal that reports it (the kitty keyboard
+	// protocol); alt+enter and ctrl+j arrive everywhere.
+	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
+	m := &model{conn: c, opts: o, input: ta, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), connecting: true, pick: -1}
 	m.hist.load(o.historyFile)
 	return m
 }
@@ -456,7 +471,7 @@ func (m *model) promptCmd(sid acp.SessionId, text string, steer bool, steerID st
 			if err != nil && steerID != "" {
 				return steerFailedMsg{steerID, err}
 			}
-			return nil // the running turn took it; that turn's end is what matters
+			return steerAcceptedMsg{} // the running turn took it; that turn's end is what matters
 		}
 		if isSub {
 			return subTurnDoneMsg{sid, resp.StopReason, err}
@@ -495,8 +510,8 @@ func (m *model) layout() {
 	// shorter view (a queued message, the jobs line) would otherwise end above
 	// the bottom and stop following what comes in.
 	atBottom := m.vp.AtBottom()
-	m.vp.Width = m.width
-	m.vp.Height = max(m.height-inputH-1, 3)
+	m.vp.SetWidth(m.width)
+	m.vp.SetHeight(max(m.height-inputH-1, 3))
 	m.vp.SetContent(m.render())
 	if atBottom {
 		m.vp.GotoBottom()
@@ -624,6 +639,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.takeBackDone(msg)
 		return m, nil
 
+	case steerAcceptedMsg:
+		// Nothing to do: the queued line stays until the model reads it.
+		return m, nil
 	case steerFailedMsg:
 		m.steerFailed(msg)
 		return m, nil
@@ -852,9 +870,13 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp, cmd = m.vp.Update(msg)
 		return m, cmd
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		m.recapInput()
 		return m.key(msg)
+
+	case tea.PasteMsg:
+		m.recapInput()
+		return m.paste(msg)
 
 	case suggestMsg:
 		m.showSuggestion(msg)
@@ -892,7 +914,7 @@ func (m *model) cancel() {
 	go func() { _ = m.conn.Cancel(context.Background(), acp.CancelNotification{SessionId: sid}) }()
 }
 
-func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.perm != nil {
 		return m.permKey(k)
 	}
@@ -960,9 +982,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// line and ctrl-k to its end. At the edge of a line they take the line
 		// break too, so that pressing on clears a pasted block.
 		if k.String() == "ctrl+u" && m.inputColumn() == 0 && m.input.Line() > 0 {
-			k = tea.KeyMsg{Type: tea.KeyBackspace}
+			k = tea.KeyPressMsg{Code: tea.KeyBackspace}
 		} else if k.String() == "ctrl+k" && m.atLineEnd() {
-			k = tea.KeyMsg{Type: tea.KeyDelete}
+			k = tea.KeyPressMsg{Code: tea.KeyDelete}
 		}
 	case "enter":
 		if cs := m.completions(); m.pick >= 0 && m.pick < len(cs) {
@@ -1005,20 +1027,30 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if k.Paste {
-		m.growInputFor(string(k.Runes))
-	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
-	if k.Paste {
-		// This text box can scroll to the cursor only once it has drawn the
-		// new text: draw it, then let it scroll.
-		_ = m.input.View()
-		m.input, _ = m.input.Update(nil)
-	}
 	m.pick = -1
 	// A suggestion stays while something is typed over it (the placeholder is
 	// not shown then) and is back when the input is emptied again.
+	m.layout()
+	return m, cmd
+}
+
+// paste puts pasted text in the message box, as typing it would; while a
+// question (permission, quit, a list) is open it is ignored, as keys other than
+// its answers are.
+func (m *model) paste(p tea.PasteMsg) (tea.Model, tea.Cmd) {
+	if m.perm != nil || m.quitAsk != nil || m.jobView != nil || m.agentsOpen || m.sess.pickKind != "" {
+		return m, nil
+	}
+	m.growInputFor(p.Content)
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(p)
+	// This text box can scroll to the cursor only once it has drawn the new
+	// text: draw it, then let it scroll.
+	_ = m.input.View()
+	m.input, _ = m.input.Update(nil)
+	m.pick = -1
 	m.layout()
 	return m, cmd
 }
@@ -1086,7 +1118,7 @@ func (m *model) quitStops() []string {
 }
 
 // quitKey answers the question of whether to quit and stop what still runs.
-func (m *model) quitKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) quitKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.keeping {
 		// The agent is being detached: any answer now would leave the TUI
 		// and the agent disagreeing. The reply decides.
@@ -1141,7 +1173,7 @@ func (m *model) quitView() string {
 	} else {
 		b.WriteString("y) quit and stop it all   k) keep it running   n) stay")
 	}
-	return boxSty.Width(max(m.width-4, 20)).Render(b.String())
+	return boxSty.Width(max(m.width-4, 20) + boxBorder).Render(b.String())
 }
 
 // backgroundCmd asks the agent to move the foreground commands to jobs.
@@ -1557,7 +1589,7 @@ const permEnterDelay = 700 * time.Millisecond
 // first letter of one of its kinds. Enter allows once, the answer most
 // often given, once the question has been up for permEnterDelay with no
 // other key pressed; any key that does not answer starts that wait again.
-func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) permKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	opts := m.perm.req.Options
 	choose := func(i int) (tea.Model, tea.Cmd) {
 		m.perm.reply <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(opts[i].OptionId)}
@@ -1636,7 +1668,7 @@ func (m *model) permView() string {
 		b.WriteString("\n" + italic.Render(fmt.Sprintf("%d more to answer after this one", n)))
 	}
 	w := max(m.width-4, 20)
-	return boxSty.Width(w).Render(strings.TrimRight(b.String(), " "))
+	return boxSty.Width(w + boxBorder).Render(strings.TrimRight(b.String(), " "))
 }
 
 // clip is a question's text, cut to its first lines unless ctrl+o shows all.
@@ -1775,17 +1807,18 @@ func renderUser(text string, w int) string {
 	for i, l := range lines {
 		if i == 0 {
 			l = strings.TrimPrefix(l, label)
-			lines[i] = userSty.Background(userBg).Render(label) + userText.Render(l)
+			lines[i] = userSty.Background(userBg()).Render(label) + userText().Render(l)
 			continue
 		}
-		lines[i] = userText.Render(l)
+		lines[i] = userText().Render(l)
 	}
 	return strings.Join(lines, "\n")
 }
 
 var helpKeys = [][2]string{
 	{"enter", "send the message"},
-	{"alt+enter", "new line"},
+	{"shift+enter", "new line (Ghostty, kitty, WezTerm, iTerm2 and others; not through every multiplexer)"},
+	{"alt+enter, ctrl+j", "new line in any terminal"},
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
 	{"ctrl+o", "show everything: older turns' commands and thoughts, all command output"},
@@ -1823,7 +1856,7 @@ func (m *model) helpView(w int) string {
 		b.WriteString(fmt.Sprintf("%d skills: type / to list them, keep typing to filter\n", n))
 	}
 	b.WriteString("\nA message sent while the agent works steers it.")
-	return boxSty.Width(max(w-4, 20)).Render(b.String())
+	return boxSty.Width(max(w-4, 20) + boxBorder).Render(b.String())
 }
 
 // splitCd splits a command title that starts with "cd <dir> && " (or ";")
@@ -1943,7 +1976,18 @@ func (m *model) statusLine() string {
 	return footerSt.Width(max(m.width, 1)).Render(strings.Join(parts, " · "))
 }
 
-func (m *model) View() string {
+// View is the screen: the text from render, on the alternate screen, with mouse
+// reports for clicks, wheel and motion with a button down, and focus reports.
+func (m *model) View() tea.View {
+	v := tea.NewView(m.screen())
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.ReportFocus = true
+	return v
+}
+
+// screen is the text of the screen.
+func (m *model) screen() string {
 	if !m.ready {
 		return "starting…"
 	}
@@ -1981,7 +2025,7 @@ func (m *model) activityLine() string {
 		parts = append(parts, t)
 	}
 	if !m.vp.AtBottom() {
-		n := m.vp.TotalLineCount() - m.vp.YOffset - m.vp.Height
+		n := m.vp.TotalLineCount() - m.vp.YOffset() - m.vp.Height()
 		parts = append(parts, toolSty.Render(fmt.Sprintf("↓ %d more lines below · pgdown or scroll down", n)))
 	}
 	if len(parts) == 0 {

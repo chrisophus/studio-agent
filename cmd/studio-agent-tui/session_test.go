@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -151,24 +151,24 @@ func TestModelCommand(t *testing.T) {
 func TestModelList(t *testing.T) {
 	m, f := cfgRig(t, true)
 	runLine(m, "/model")
-	if v := m.View(); !strings.Contains(v, "✓ strong: claude-opus-5-5") || !strings.Contains(v, "cheap: claude-haiku-5-5") {
+	if v := m.View().Content; !strings.Contains(v, "✓ strong: claude-opus-5-5") || !strings.Contains(v, "cheap: claude-haiku-5-5") {
 		t.Errorf("list:\n%s", v)
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyDown})
-	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	m.key(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(cmd())
 	if len(f.sets) != 1 || f.sets[0].Value != "cheap" || f.sets[0].Meta != nil {
 		t.Fatalf("sets: %+v", f.sets)
 	}
 	runLine(m, "/model")
-	_, cmd = m.key(tea.KeyMsg{Type: tea.KeyUp})
-	_, cmd = m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	_, cmd = m.key(tea.KeyPressMsg{Code: tea.KeyUp})
+	_, cmd = m.key(runes("k"))
 	m.Update(cmd())
 	if len(f.sets) != 2 || f.sets[1].Value != "strong" || string(f.sets[1].Meta["trim"]) != "false" {
 		t.Fatalf("sets: %+v", f.sets)
 	}
 	runLine(m, "/effort")
-	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.sess.pickKind != "" || len(f.sets) != 2 {
 		t.Error("esc did not close the list")
 	}
@@ -280,7 +280,7 @@ func TestWorkingRefusesMessagesAndCommands(t *testing.T) {
 	for _, c := range []string{"hello", "/model cheap", "/effort high", "/compact", "/clear"} {
 		n := len(m.tr.entries)
 		m.input.SetValue(c)
-		_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter})
+		_, cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 		if cmd != nil {
 			t.Errorf("%s: sent something", c)
 		}

@@ -2,18 +2,18 @@ package main
 
 import (
 	"bytes"
+	"charm.land/lipgloss/v2"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/charmbracelet/lipgloss"
 	"io"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -195,10 +195,10 @@ func TestWrappedStatusBarStillFitsTheWindow(t *testing.T) {
 	m.Update(connectedMsg{sid: "s"})
 	m.sessionCwd = "/tmp"
 	m.layout()
-	want := strings.Count(m.View(), "\n") + 1
+	want := strings.Count(m.View().Content, "\n") + 1
 	m.sessionCwd = "/tmp/" + strings.Repeat("long-directory-name/", 6)
 	m.layout()
-	if got := strings.Count(m.View(), "\n") + 1; got != want || got > 20 {
+	if got := strings.Count(m.View().Content, "\n") + 1; got != want || got > 20 {
 		t.Errorf("view is %d lines, want %d (window 20)", got, want)
 	}
 }
@@ -212,15 +212,15 @@ func TestStatusBarGrowingWhileWorkingStillFitsTheWindow(t *testing.T) {
 	m.busy = true
 	m.busySince = time.Now()
 	m.layout()
-	before := m.vp.Height
+	before := m.vp.Height()
 	m.busySince = time.Now().Add(-10 * time.Minute)
 	m.agentStatus = strings.Repeat("word ", 30) // long enough to wrap the footer
 	m.Update(workTickMsg{gen: m.workGen})
 	if h := lipgloss.Height(m.statusLine()); h < 2 {
 		t.Fatalf("test setup: status bar did not wrap (%d line)", h)
 	}
-	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
-		t.Errorf("view is %d lines, window is 20 (viewport was %d, now %d)", got, before, m.vp.Height)
+	if got := strings.Count(m.View().Content, "\n") + 1; got > 20 {
+		t.Errorf("view is %d lines, window is 20 (viewport was %d, now %d)", got, before, m.vp.Height())
 	}
 }
 
@@ -238,7 +238,7 @@ func TestWrappedStatusBarWithQuitBoxStillFitsTheWindow(t *testing.T) {
 	if h := lipgloss.Height(m.statusLine()); h < 2 {
 		t.Fatalf("test setup: status bar did not wrap (%d line)", h)
 	}
-	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+	if got := strings.Count(m.View().Content, "\n") + 1; got > 20 {
 		t.Errorf("view is %d lines, window is 20", got)
 	}
 }

@@ -2,15 +2,16 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 
+	"charm.land/glamour/v2"
+	glamouransi "charm.land/glamour/v2/ansi"
+	"charm.land/glamour/v2/styles"
+	"charm.land/lipgloss/v2"
 	"github.com/AlexanderGrooff/mermaid-ascii/pkg/diagram"
 	mermaid "github.com/AlexanderGrooff/mermaid-ascii/pkg/render"
-	"github.com/charmbracelet/glamour"
-	glamouransi "github.com/charmbracelet/glamour/ansi"
-	"github.com/charmbracelet/glamour/styles"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // mdRenderer draws the agent's markdown replies. It keeps the glamour
@@ -25,12 +26,26 @@ type mdRenderer struct {
 // mdMaxCached bounds the memory of drawn replies; past it the cache starts over.
 const mdMaxCached = 400
 
+var (
+	darkOnce sync.Once
+	darkBG   = true
+)
+
+// darkBackground says whether the terminal's background is dark, asked of the
+// terminal once. It is asked before the program starts reading the keyboard
+// (see main), because the answer comes in on the same input. Without a
+// terminal it is dark.
+func darkBackground() bool {
+	darkOnce.Do(func() { darkBG = lipgloss.HasDarkBackground(os.Stdin, os.Stdout) })
+	return darkBG
+}
+
 // mdStyle is glamour's light or dark style, matched to the terminal as the
 // rest of the TUI's colours are, without the page margin and blank lines
 // around the document, so a reply lines up with everything else on screen.
 func mdStyle() glamouransi.StyleConfig {
 	cfg := styles.DarkStyleConfig
-	if !lipgloss.HasDarkBackground() {
+	if !darkBackground() {
 		cfg = styles.LightStyleConfig
 	}
 	zero := uint(0)

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // The input is one row when empty and grows with what is typed, up to a limit;
@@ -15,33 +15,33 @@ func TestInputGrowsWithTheText(t *testing.T) {
 	if h := m.input.Height(); h != 1 {
 		t.Fatalf("empty input is %d rows, want 1", h)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("one")})
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("two")})
+	m.Update(runes("one"))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
+	m.Update(runes("two"))
 	if h := m.input.Height(); h != 2 {
 		t.Fatalf("two lines: input is %d rows, want 2", h)
 	}
-	v := stripANSI(m.View())
+	v := stripANSI(m.View().Content)
 	if !strings.Contains(v, "one") || !strings.Contains(v, "two") {
 		t.Errorf("a typed line is out of sight:\n%s", v)
 	}
 	// a long line wraps onto more rows
 	m.input.SetValue(strings.Repeat("word ", 60))
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m.Update(runes("x"))
 	if h := m.input.Height(); h < 3 {
 		t.Errorf("a wrapped line is %d rows, want 3 or more", h)
 	}
 	// the limit
 	m.input.SetValue(strings.Repeat("l\n", 40))
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m.Update(runes("x"))
 	if h := m.input.Height(); h > maxInputRows {
 		t.Errorf("input grew to %d rows, past %d", h, maxInputRows)
 	}
 	// sending empties it and it shrinks
 	m.input.Reset()
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m.Update(runes("x"))
 	m.input.Reset()
-	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	if h := m.input.Height(); h != 1 {
 		t.Errorf("emptied input is %d rows, want 1", h)
 	}
@@ -66,7 +66,7 @@ func TestInputRows(t *testing.T) {
 // dark themes.
 func TestInputHasNoCursorLineBackground(t *testing.T) {
 	m := newModel(nil, options{})
-	if bg := m.input.FocusedStyle.CursorLine.GetBackground(); bg != (lipgloss.NoColor{}) {
+	if bg := m.input.Styles().Focused.CursorLine.GetBackground(); bg != (lipgloss.NoColor{}) {
 		t.Errorf("cursor line background %v, want none", bg)
 	}
 }

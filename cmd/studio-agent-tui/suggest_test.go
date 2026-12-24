@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
@@ -40,7 +40,7 @@ func TestSuggestionShowsAndTabTakesIt(t *testing.T) {
 }
 
 func keyRunes(m *model, s string) {
-	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+	m.key(runes(s))
 }
 
 func suggModel() *model {
@@ -58,12 +58,12 @@ func TestSuggestionComesBackWhenTypingIsDeleted(t *testing.T) {
 		t.Fatalf("placeholder %q", m.input.Placeholder)
 	}
 	keyRunes(m, "ab")
-	m.key(tea.KeyMsg{Type: tea.KeyBackspace})
-	m.key(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.key(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m.key(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	if m.input.Value() != "" || m.sugg.text != "commit this" || m.sugg.ignored != 0 || !strings.Contains(m.input.Placeholder, "commit this   (tab to use)") {
 		t.Fatalf("after deleting: %+v %q", m.sugg, m.input.Placeholder)
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	m.key(tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.input.Value() != "commit this" {
 		t.Errorf("tab filled %q", m.input.Value())
 	}

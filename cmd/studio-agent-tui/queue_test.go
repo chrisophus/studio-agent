@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
@@ -49,6 +49,7 @@ func TestUpTakesBackAQueuedSteer(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // the agent gives it back
 	r.type_(" edited\r")
 	r.waitFor(`queued: drop this edited`)
+	r.waitSteerAccepted(2)
 	r.touch("go")
 	r.waitFor("all done")
 	r.waitFor("drop this edited  (steer)")
@@ -120,7 +121,7 @@ func TestUpTakesBackAQueuedFork(t *testing.T) {
 	if m.queuedFork == nil || !strings.Contains(m.queueLine(), "/fork") {
 		t.Fatalf("not queued: %q", m.queueLine())
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.queuedFork != nil || m.input.Value() != "/fork look elsewhere" || m.queueLine() != "" {
 		t.Fatalf("not taken back: queued %v, input %q", m.queuedFork != nil, m.input.Value())
 	}
@@ -171,12 +172,16 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("first note\r")
+	r.waitFor("queued: first note")
 	r.type_("second note\r")
 	r.waitFor("queued: second note")
+	r.waitSteerAccepted(2) // both are the agent's to give back
 	r.type_("draft")
+	r.waitFor("draft")
 	r.type_(upKey)
-	time.Sleep(300 * time.Millisecond)
-	r.type_("\r") // sends the three lines as one steer
+	r.waitForAfter("queued: second note", "first note") // the queued lines are back in the input
+	r.type_("\r")                                       // sends the three lines as one steer
+	r.waitSteerAccepted(3)                              // else the command may end first and the steer start a turn of its own
 	r.touch("go")
 	r.waitForAfter("all done", "· done ")
 	msgs := r.llm.Messages(1)

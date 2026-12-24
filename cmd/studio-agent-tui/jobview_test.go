@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 const fourJobs = `{"jobs":["job 4: sleep 99"],"details":[
@@ -43,7 +43,7 @@ func TestJobDetailsPanel(t *testing.T) {
 		t.Fatalf("jobs %+v running %q", m.jobs, m.running)
 	}
 	press(m, tea.KeyDown)
-	v := m.View()
+	v := m.View().Content
 	for _, want := range []string{"job 3 · exited 1 · 12s · make test", "job 4 · running · 1m5s · sleep 99"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("list lacks %q:\n%s", want, v)
@@ -55,12 +55,12 @@ func TestJobDetailsPanel(t *testing.T) {
 	if m.agentsPick != 4 { // main, 2 agents, 2 jobs
 		t.Fatalf("pick = %d, want 4", m.agentsPick)
 	}
-	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.jobView == nil || m.jobView.id != 4 {
 		t.Fatalf("enter on job 4 did not open it: %+v", m.jobView)
 	}
 	feed(m, cmd)
-	v = m.View()
+	v = m.View().Content
 	for _, want := range []string{"Job details", "running", "1m5s", "sleep 99", "line three", "Showing 3 lines", "x to stop"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("panel lacks %q:\n%s", want, v)
@@ -69,7 +69,7 @@ func TestJobDetailsPanel(t *testing.T) {
 	if strings.Contains(v, "agent 1 ·") {
 		t.Errorf("the list is still drawn under the panel:\n%s", v)
 	}
-	_, cmd = m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	_, cmd = m.key(runes("x"))
 	feed(m, cmd)
 	if len(f.stops) != 1 {
 		t.Fatalf("stops sent: %v", f.stops)
@@ -77,7 +77,7 @@ func TestJobDetailsPanel(t *testing.T) {
 	if p, _ := f.stops[0].(map[string]any); p["id"] != 4 {
 		t.Errorf("stop params: %v", f.stops[0])
 	}
-	if v = m.View(); !strings.Contains(v, "stopped") || strings.Contains(v, "x to stop") {
+	if v = m.View().Content; !strings.Contains(v, "stopped") || strings.Contains(v, "x to stop") {
 		t.Errorf("after the stop:\n%s", v)
 	}
 	if !strings.Contains(text(m, m.cur()), "stopped job 4") {
@@ -88,9 +88,25 @@ func TestJobDetailsPanel(t *testing.T) {
 		t.Errorf("left should go back to the list at job 4: view %v open %v pick %d", m.jobView, m.agentsOpen, m.agentsPick)
 	}
 	press(m, tea.KeyEnter)
-	press(m, tea.KeyEsc)
+	press(m, tea.KeyEscape)
 	if m.jobView != nil || m.agentsOpen {
 		t.Error("esc should close the panel and the list")
+	}
+}
+
+// The panel's hint says esc/enter/space closes it; v2 names the space key
+// "space", so it is pressed as a real key here.
+func TestSpaceClosesJobPanel(t *testing.T) {
+	m, f := subRig(t, true)
+	f.jobs = fourJobs
+	feed(m, m.fetchJobs())
+	feed(m, m.openJob(3))
+	if m.jobView == nil {
+		t.Fatal("panel did not open")
+	}
+	m.key(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if m.jobView != nil {
+		t.Error("space should close the job panel")
 	}
 }
 
@@ -100,10 +116,10 @@ func TestFinishedJobCannotBeStopped(t *testing.T) {
 	f.jobs = fourJobs
 	feed(m, m.fetchJobs())
 	feed(m, m.openJob(3))
-	if v := m.View(); strings.Contains(v, "x to stop") || !strings.Contains(v, "exited 1") {
+	if v := m.View().Content; strings.Contains(v, "x to stop") || !strings.Contains(v, "exited 1") {
 		t.Errorf("panel:\n%s", v)
 	}
-	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	_, cmd := m.key(runes("x"))
 	feed(m, cmd)
 	if len(f.stops) != 0 {
 		t.Error("x stopped a finished job")
