@@ -443,22 +443,33 @@ func TestListPrintsSessionsNewestFirst(t *testing.T) {
 }
 
 func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
-	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"})
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"},
+		// A turn that ends while a job runs gets a harness note and one more
+		// model call (internal/agent: "You are ending your turn while job"):
+		// without this step that call fails and the turn shows as failed.
+		fakellm.Step{Text: "leaving it running"})
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
-	r.waitFor("started")
-	r.type_("\x02") // ctrl+b
+	r.waitFor("started-2") // only the running command prints this, not its echoed text
+	r.type_("\x02")        // ctrl+b
 	r.waitFor("moved 1 running command")
 	r.waitFor("carrying on")        // the turn went on without waiting for the command
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 }
 
 func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
-	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 20"}}, fakellm.Step{Text: "carrying on"})
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 20"}}, fakellm.Step{Text: "carrying on"},
+		// A turn that ends while a job runs gets a harness note and one more
+		// model call (internal/agent: "You are ending your turn while job"):
+		// without this step that call fails and the turn shows as failed.
+		fakellm.Step{Text: "leaving it running"})
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
-	r.waitFor("started")
+	// The echoed command text contains "started-$((1+1))", never "started-2":
+	// only the running command prints it, so ctrl+b finds it in the foreground.
+	r.waitFor("started-2")
 	r.type_("\x02") // ctrl+b
+	r.waitFor("moved 1 running command")
 	r.waitFor("carrying on")
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 
