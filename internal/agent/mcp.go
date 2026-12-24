@@ -137,6 +137,75 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 	s.mcp = h
 }
 
+// MCP states of a server, as MCPServerInfo gives them.
+const (
+	MCPPending = "pending" // configured; started with the session's first prompt
+	MCPStarted = "started"
+	MCPFailed  = "failed"
+)
+
+// MCPToolInfo is a tool of an MCP server.
+type MCPToolInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// MCPServerInfo is what a client is told of one of the session's MCP servers.
+type MCPServerInfo struct {
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	State     string `json:"state"`
+	// Error is why a server did not start, or why its tools could not be listed.
+	Error string `json:"error,omitempty"`
+	// Tools is the number of tools of a started server.
+	Tools int `json:"tools"`
+	// ToolList is set when one server was asked for.
+	ToolList []MCPToolInfo `json:"toolList,omitempty"`
+}
+
+// MCPStatus reports the session's MCP servers: the config's and the client's,
+// whether they started, and how many tools each offers. With a name, only that
+// server, with its tools. Servers start with the first prompt, so before it
+// they are pending.
+func (s *Session) MCPStatus(ctx context.Context, name string) ([]MCPServerInfo, error) {
+	s.mcpMu.Lock()
+	servers := append([]config.MCPServer(nil), s.mcpServers...)
+	h := s.mcp
+	s.mcpMu.Unlock()
+	var out []MCPServerInfo
+	for _, m := range servers {
+		if name != "" && m.Name != name {
+			continue
+		}
+		info := MCPServerInfo{Name: m.Name, Transport: m.Transport(), State: MCPPending}
+		if h != nil {
+			if hs := h.find(m.Name); hs != nil {
+				switch {
+				case hs.err != nil:
+					info.State, info.Error = MCPFailed, hs.err.Error()
+				default:
+					info.State = MCPStarted
+					tools, err := hs.tools(ctx)
+					info.Tools = len(tools)
+					if err != nil {
+						info.Error = "tools/list failed: " + err.Error()
+					}
+					if name != "" {
+						for _, t := range tools {
+							info.ToolList = append(info.ToolList, MCPToolInfo{Name: t.Name, Description: t.Description})
+						}
+					}
+				}
+			}
+		}
+		out = append(out, info)
+	}
+	if name != "" && len(out) == 0 {
+		return nil, fmt.Errorf("no MCP server %q (there are: %s)", name, strings.Join(mcpNames(servers), ", "))
+	}
+	return out, nil
+}
+
 // mcpEnv is the environment of an MCP server: the agent's own without the
 // model keys, which no server needs.
 func (s *Session) mcpEnv() []string {
@@ -242,41 +311,51 @@ func (h *mcpHub) list(ctx context.Context, name string) (string, error) {
 			fmt.Fprintf(&b, "did not start: %v\n", s.err)
 			continue
 		}
-		cursor := ""
-		for {
-			params := map[string]any{}
-			if cursor != "" {
-				params["cursor"] = cursor
+		tools, err := s.tools(ctx)
+		for _, t := range tools {
+			var line bytes.Buffer
+			enc := json.NewEncoder(&line)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(t)
+			b.Write(line.Bytes())
+		}
+		if err != nil {
+			if name != "" {
+				return b.String(), err
 			}
-			raw, err := s.c.call(ctx, "tools/list", params)
-			if err != nil {
-				if name != "" {
-					return b.String(), err
-				}
-				fmt.Fprintf(&b, "tools/list failed: %v\n", err)
-				break
-			}
-			var page struct {
-				Tools      []mcpTool `json:"tools"`
-				NextCursor string    `json:"nextCursor"`
-			}
-			if err := json.Unmarshal(raw, &page); err != nil {
-				return b.String(), fmt.Errorf("%s: unreadable tools/list answer: %w", s.name, err)
-			}
-			for _, t := range page.Tools {
-				var line bytes.Buffer
-				enc := json.NewEncoder(&line)
-				enc.SetEscapeHTML(false)
-				_ = enc.Encode(t)
-				b.Write(line.Bytes())
-			}
-			if page.NextCursor == "" || page.NextCursor == cursor {
-				break
-			}
-			cursor = page.NextCursor
+			fmt.Fprintf(&b, "tools/list failed: %v\n", err)
 		}
 	}
 	return b.String(), nil
+}
+
+// tools asks a started server for all its tools, page by page. On an error it
+// returns the tools of the pages read before it.
+func (s *mcpServer) tools(ctx context.Context) ([]mcpTool, error) {
+	var out []mcpTool
+	cursor := ""
+	for {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := s.c.call(ctx, "tools/list", params)
+		if err != nil {
+			return out, err
+		}
+		var page struct {
+			Tools      []mcpTool `json:"tools"`
+			NextCursor string    `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return out, fmt.Errorf("%s: unreadable tools/list answer: %w", s.name, err)
+		}
+		out = append(out, page.Tools...)
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			return out, nil
+		}
+		cursor = page.NextCursor
+	}
 }
 
 type mcpContent struct {

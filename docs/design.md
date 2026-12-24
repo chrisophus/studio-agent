@@ -238,6 +238,11 @@ first prompt, not in `New`, because there is no event sink yet to report a
 failure to; the prompt lists their names from the configuration, before they
 have started.
 
+The terminal client can pass servers (`-mcp`, in the config file's shape) and
+shows them (`/mcp`, from the extension method `_studio-agent/mcp`). That is
+still commands: the method only reports what the agent holds, and starts
+nothing, so a server stays pending until the first prompt.
+
 ## The session's browser
 
 Under `--sandbox` each command runs in its own box, and everything it started
