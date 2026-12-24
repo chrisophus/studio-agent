@@ -408,7 +408,11 @@ func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	r.waitFor("started")
+	// "started" also matches the echoed command text, so it can be on screen
+	// before the command runs; a ctrl+b sent then moves nothing. Only the
+	// note below says the command really went to the background.
 	r.type_("\x02") // ctrl+b
+	r.waitFor("moved 1 running command")
 	r.waitFor("carrying on")
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 
