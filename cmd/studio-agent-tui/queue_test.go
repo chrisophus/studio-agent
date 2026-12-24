@@ -178,6 +178,7 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 	r.waitFor("draft")
 	time.Sleep(300 * time.Millisecond)
 	r.type_(upKey)
+	r.waitForAfter("queued: second note", "first note") // the queued lines are back in the input
 	time.Sleep(300 * time.Millisecond)
 	r.type_("\r") // sends the three lines as one steer
 	r.touch("go")
