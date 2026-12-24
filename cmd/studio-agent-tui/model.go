@@ -1566,6 +1566,10 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if s == "ctrl+c" {
 		m.cancel()
 	}
+	if s == "ctrl+o" {
+		m.expanded = !m.expanded // shows all of a long command
+		m.layout()
+	}
 	m.perm.shown = time.Now()
 	return m, nil
 }
@@ -1588,11 +1592,11 @@ func (m *model) permView() string {
 		// it in full, so the box does not repeat it. The reason and directory
 		// are not clipped with the command, so its tail is not hidden by them.
 		b.WriteString(toolSty.Render("Allow this command?") + "\n")
-		b.WriteString(head + "\n\n" + clipLines(command, 10) + "\n")
+		b.WriteString(head + "\n\n" + m.clip(command) + "\n")
 	} else {
 		b.WriteString(toolSty.Render(title) + "\n")
 		if hasContent {
-			b.WriteString(clipLines(text, 10) + "\n")
+			b.WriteString(m.clip(text) + "\n")
 		}
 	}
 	enter := true
@@ -1611,12 +1615,26 @@ func (m *model) permView() string {
 	return boxSty.Width(w).Render(strings.TrimRight(b.String(), " "))
 }
 
-func clipLines(s string, n int) string {
+// clip is a question's text, cut to its first lines unless ctrl+o shows all.
+func (m *model) clip(s string) string {
+	if m.expanded {
+		// Never taller than the terminal: the title, reason and options stay
+		// on screen, so the rest of the command is cut, with its count.
+		// The budget counts screen rows, so the text is wrapped to the box's
+		// inner width first.
+		inner := max(max(m.width-4, 20)-boxSty.GetHorizontalFrameSize(), 1)
+		s = lipgloss.NewStyle().Width(inner).Render(strings.TrimRight(s, "\n"))
+		return clipLines(s, max(m.height-16, 5), "")
+	}
+	return clipLines(s, 10, " (ctrl+o shows all)")
+}
+
+func clipLines(s string, n int, hint string) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) <= n {
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines", len(lines)-n)
+	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines%s", len(lines)-n, hint)
 }
 
 // render draws the whole conversation.
@@ -1814,8 +1832,14 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool, dir *stri
 	where := ""
 	if m.expanded {
 		cmd = e.title
+		if e.command != "" {
+			cmd = e.command // all of it, lines and all
+		}
 	} else if d != *dir && d != "" {
 		where = dim.Render("  in " + d)
+	}
+	if !m.expanded && e.command != "" {
+		cmd = collapsedCommand(cmd, e.command)
 	}
 	*dir = d
 	s := sty.Render(mark) + " " + toolSty.Render("$ "+cmd) + where
