@@ -49,7 +49,7 @@ built-in list, or one the decision model scores at or above
 `session/request_permission` before it runs, unless a second question to the decision model, which reads the
 conversation and facts the program works out (the person's last messages,
 what was printed, whether an `rm` target is scratch made in this session, what
-kind of force push), says the person need not be asked (`not_asked`, under 0.6). It is a net, not a boundary: a
+kind of force push), says the person need not be asked (`not_asked`, under 0.7). It is a net, not a boundary: a
 rejection, no answer or a client that cannot answer all mean the command does
 not run, and a decision model that fails lets the command through (the built-in
 list still applies). `job start` is gated the same way, and refused when

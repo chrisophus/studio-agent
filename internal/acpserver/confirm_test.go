@@ -210,8 +210,8 @@ func TestConfirmWithDecisionModel(t *testing.T) {
 	d := fakellm.NewDecisions(t, map[string]float64{"destructive": 0.1, "ask": 0.9})
 	d.ByInput(map[string]map[string]float64{
 		ask("echo risky > flag.txt"):      {"destructive": 0.9},
-		ask("echo borderline > b.txt"):    {"destructive": 0.59},
-		ask("echo atthreshold > t.txt"):   {"destructive": 0.6},
+		ask("echo borderline > b.txt"):    {"destructive": 0.69},
+		ask("echo atthreshold > t.txt"):   {"destructive": 0.7},
 		ask("echo harmless > h.txt"):      {"destructive": 0.05},
 		ask("psql -c 'select 1' > s.txt"): {"destructive": 0.2},
 	})
@@ -256,7 +256,7 @@ func TestConfirmWithDecisionModel(t *testing.T) {
 			flagged = append(flagged, e)
 		}
 	}
-	if len(flagged) != 2 || flagged[0]["by"] != "model" || flagged[0]["p"] != 0.9 || flagged[0]["threshold"] != 0.6 || flagged[0]["answer"] != "reject" {
+	if len(flagged) != 2 || flagged[0]["by"] != "model" || flagged[0]["p"] != 0.9 || flagged[0]["threshold"] != 0.7 || flagged[0]["answer"] != "reject" {
 		t.Errorf("flagged events = %v", flagged)
 	}
 }
