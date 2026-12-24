@@ -393,7 +393,11 @@ func TestListPrintsSessionsNewestFirst(t *testing.T) {
 }
 
 func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
-	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"})
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"},
+		// A turn that ends while a job runs gets a harness note and one more
+		// model call (internal/agent: "You are ending your turn while job"):
+		// without this step that call fails and the turn shows as failed.
+		fakellm.Step{Text: "leaving it running"})
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	r.waitFor("started-2") // only the running command prints this, not its echoed text
@@ -404,7 +408,11 @@ func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
 }
 
 func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
-	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 20"}}, fakellm.Step{Text: "carrying on"})
+	r := newRig(t, fakellm.Step{Commands: []string{"echo started-$((1+1)); sleep 20"}}, fakellm.Step{Text: "carrying on"},
+		// A turn that ends while a job runs gets a harness note and one more
+		// model call (internal/agent: "You are ending your turn while job"):
+		// without this step that call fails and the turn shows as failed.
+		fakellm.Step{Text: "leaving it running"})
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	// The echoed command text contains "started-$((1+1))", never "started-2":
