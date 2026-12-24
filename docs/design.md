@@ -400,6 +400,18 @@ it through a Unix socket that it opens at the detach.
 
 See `docs/plans/detach.md` for the steps it was built in.
 
+## Testing the TUI end to end
+
+Screen text depends on width and environment: the footer shortens a long
+directory to its last 40 characters, lines wrap, and `~` stands for home. An e2e
+test therefore waits for a stable fragment, such as `filepath.Base(dir)` of a
+`t.TempDir()`, and checks exact values (the full path) in the model's state
+(`m.sessionCwd`). `TestWaitForTakesNoFullTempPath` fails a test that waits for a
+full temporary path, and pre-push and CI run `./cmd/studio-agent-tui/` with a
+`TMPDIR` of 60 or more characters so a test that depends on a short one fails.
+When a change truncates, wraps or elides displayed text, search the tests for
+assertions on the untruncated value and fix them in the same change.
+
 ## Not built yet
 
 - MCP servers that need OAuth sign-in, and the `sse` transport.

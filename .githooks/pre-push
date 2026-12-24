@@ -124,7 +124,22 @@ test_changed() {
     return 0
   fi
   # shellcheck disable=SC2086 # import paths, one a line, have no spaces
-  go test $pkgs
+  go test $pkgs || return 1
+  # The TUI's tests also run with a long TMPDIR: the footer shortens a long directory, so a test
+  # that waits for a full t.TempDir() path passes only where the temporary directory is short.
+  case "$pkgs" in
+    *cmd/studio-agent-tui*) test_tui_long_tmpdir ;;
+  esac
+}
+
+test_tui_long_tmpdir() {
+  local long rc
+  long="$(mktemp -d)/$(printf 'long-tmpdir-%.0s' 1 2 3 4)" || return 1
+  mkdir -p "$long" || return 1
+  TMPDIR="$long" go test ./cmd/studio-agent-tui/
+  rc=$?
+  rm -rf "$(dirname "$long")"
+  return "$rc"
 }
 
 gofmt_all() {
@@ -151,6 +166,7 @@ if [ "$go" = 1 ]; then
   else
     step "go test (changed packages)" test_changed
   fi
+  if [ "$full" = 1 ]; then step "tui tests, long TMPDIR" test_tui_long_tmpdir; fi
 fi
 
 if [ "$go" = 0 ] && [ "${#scripts[@]}" = 0 ]; then
