@@ -1487,6 +1487,10 @@ func (m *model) permKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if s == "ctrl+c" {
 		m.cancel()
 	}
+	if s == "ctrl+o" {
+		m.expanded = !m.expanded // shows all of a long command
+		m.layout()
+	}
 	m.perm.shown = time.Now()
 	return m, nil
 }
@@ -1509,11 +1513,11 @@ func (m *model) permView() string {
 		// it in full, so the box does not repeat it. The reason and directory
 		// are not clipped with the command, so its tail is not hidden by them.
 		b.WriteString(toolSty.Render("Allow this command?") + "\n")
-		b.WriteString(head + "\n\n" + clipLines(command, 10) + "\n")
+		b.WriteString(head + "\n\n" + m.clip(command) + "\n")
 	} else {
 		b.WriteString(toolSty.Render(title) + "\n")
 		if hasContent {
-			b.WriteString(clipLines(text, 10) + "\n")
+			b.WriteString(m.clip(text) + "\n")
 		}
 	}
 	enter := true
@@ -1532,12 +1536,20 @@ func (m *model) permView() string {
 	return boxSty.Width(w).Render(strings.TrimRight(b.String(), " "))
 }
 
+// clip is a question's text, cut to its first lines unless ctrl+o shows all.
+func (m *model) clip(s string) string {
+	if m.expanded {
+		return strings.TrimRight(s, "\n")
+	}
+	return clipLines(s, 10)
+}
+
 func clipLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) <= n {
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines", len(lines)-n)
+	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n… %d more lines (ctrl+o shows all)", len(lines)-n)
 }
 
 // render draws the whole conversation.
@@ -1734,8 +1746,14 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool, dir *stri
 	where := ""
 	if m.expanded {
 		cmd = e.title
+		if e.command != "" {
+			cmd = e.command // all of it, lines and all
+		}
 	} else if d != *dir && d != "" {
 		where = dim.Render("  in " + d)
+	}
+	if !m.expanded && e.command != "" {
+		cmd = collapsedCommand(cmd, e.command)
 	}
 	*dir = d
 	s := sty.Render(mark) + " " + toolSty.Render("$ "+cmd) + where

@@ -1659,7 +1659,7 @@ fold their commands and reasoning into one dim line each run, such as
 the replies stand out; the latest turn shows in full. A command that starts with
 `cd <dir> && ` shows without it, and the directory is named after the
 command, dim (`in <dir>`), only when it is not where the command before ran;
-`ctrl+o` shows commands as they were run. It starts sessions with `confirm: destructive`
+A multi-line command is one line: its first line, the first line of the body when that only starts a script (a heredoc, `python3 -`), and `(N lines)`; `ctrl+o` shows commands as they were run, in full. The "Allow this command?" box shows 10 lines of a long command and says how many more; `ctrl+o` shows all. It starts sessions with `confirm: destructive`
 and `mode: interactive`, so a command that looks destructive is put to you in a
 box: `y` or `enter` allows it once, `a` allows that command for the session,
 `n` or `esc` rejects it (or press the option's number). `enter` answers only
@@ -1673,7 +1673,7 @@ did not read.
 | `alt+enter` | a new line |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
-| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output (again: back to folded turns and the last 8 lines) |
+| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output, whole multi-line commands, and a long "Allow this command?" in full (again: back to folded turns and the last 8 lines) |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing hides it and emptying the input brings it back; sending something else drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll |

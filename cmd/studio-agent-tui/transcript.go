@@ -24,9 +24,12 @@ type entry struct {
 	kind kind
 	text string // the message, the note, or a tool call's output so far
 	// Tool calls only.
-	id     string
-	title  string
-	status acp.ToolCallStatus
+	id    string
+	title string
+	// command is the whole command from the call's raw input, when it has
+	// one; the title is cut to its first line.
+	command string
+	status  acp.ToolCallStatus
 	// ofCall marks a note about a call (a permission answer), folded with
 	// the calls of an older turn.
 	ofCall bool
@@ -112,7 +115,7 @@ func (t *transcript) apply(u acp.SessionUpdate) {
 		t.stream(kindThought, blockText(u.AgentThoughtChunk.Content))
 	case u.ToolCall != nil:
 		c := u.ToolCall
-		e := entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, status: c.Status, text: toolText(c.Content)}
+		e := entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, command: rawCommand(c.RawInput), status: c.Status, text: toolText(c.Content)}
 		// A client that loads a session mid-turn may be told of a call twice.
 		if old := t.tool(e.id); old != nil && old.status == acp.ToolCallStatusInProgress {
 			*old = e
