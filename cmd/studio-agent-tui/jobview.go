@@ -175,7 +175,7 @@ func (m *model) jobViewKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "left":
 		m.jobView = nil
 		m.layout()
-	case "esc", "enter", " ":
+	case "esc", "enter", "space", " ":
 		m.jobView, m.agentsOpen = nil, false
 		m.layout()
 	case "x":

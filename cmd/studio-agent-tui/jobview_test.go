@@ -94,6 +94,22 @@ func TestJobDetailsPanel(t *testing.T) {
 	}
 }
 
+// The panel's hint says esc/enter/space closes it; v2 names the space key
+// "space", so it is pressed as a real key here.
+func TestSpaceClosesJobPanel(t *testing.T) {
+	m, f := subRig(t, true)
+	f.jobs = fourJobs
+	feed(m, m.fetchJobs())
+	feed(m, m.openJob(3))
+	if m.jobView == nil {
+		t.Fatal("panel did not open")
+	}
+	m.key(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if m.jobView != nil {
+		t.Error("space should close the job panel")
+	}
+}
+
 // A finished job's panel has no stop key, and x does nothing.
 func TestFinishedJobCannotBeStopped(t *testing.T) {
 	m, f := subRig(t, true)

@@ -171,9 +171,12 @@ func TestUpAndEscTakeBackAllQueuedMessages(t *testing.T) {
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("first note\r")
+	r.waitFor("queued: first note")
 	r.type_("second note\r")
 	r.waitFor("queued: second note")
 	r.type_("draft")
+	r.waitFor("draft")
+	time.Sleep(300 * time.Millisecond)
 	r.type_(upKey)
 	time.Sleep(300 * time.Millisecond)
 	r.type_("\r") // sends the three lines as one steer
