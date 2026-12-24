@@ -397,7 +397,7 @@ func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	r.waitFor("started-2") // only the running command prints this, not its echoed text
-	r.type_("\x02") // ctrl+b
+	r.type_("\x02")        // ctrl+b
 	r.waitFor("moved 1 running command")
 	r.waitFor("carrying on")        // the turn went on without waiting for the command
 	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
