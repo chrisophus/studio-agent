@@ -27,7 +27,7 @@ func TestKeepItRunningThenAttachGetsTheReply(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(home) })
 	wait := "touch started; while [ ! -f go ]; do sleep 0.05; done; echo done-$((6*7))"
 	first := newRigWith(t, home, options{}, fakellm.Step{Commands: []string{wait}}, fakellm.Step{Text: "the turn's reply"})
-	first.waitFor("ready")
+	first.waitFor(filepath.Base(first.cwd))
 	first.type_("work on it\r")
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(first.cwd, "started")); err == nil {
@@ -95,7 +95,7 @@ func (f closerFunc) Close() error { f(); return nil }
 func TestQuitCancelsTheTurnAndSavesTheQueuedMessage(t *testing.T) {
 	home := t.TempDir()
 	r := newRigWith(t, home, options{}, fakellm.Step{Commands: []string{"echo $$ > pid; touch started; sleep 60"}})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd))
 	r.type_("long work\r")
 	r.waitForFile("started")
 	r.type_("do this next\r")
@@ -144,7 +144,7 @@ func TestQuitCancelsTheTurnAndSavesTheQueuedMessage(t *testing.T) {
 func TestResumeShowsTheSavedQueuedMessageOnceBeforeItsAnswer(t *testing.T) {
 	home := t.TempDir()
 	first := newRigWith(t, home, options{}, fakellm.Step{Commands: []string{"touch started; sleep 60"}})
-	first.waitFor("ready")
+	first.waitFor(filepath.Base(first.cwd))
 	first.type_("long work\r")
 	first.waitForFile("started")
 	first.type_("do this next\r")
@@ -166,7 +166,7 @@ func TestResumeShowsTheSavedQueuedMessageOnceBeforeItsAnswer(t *testing.T) {
 	// macOS's default TMPDIR), stays on one line: "ready" is its first word.
 	second.p.Send(tea.WindowSizeMsg{Width: 250, Height: 30})
 	second.waitFor("the queued answer")
-	second.waitForAfter("the queued answer", "ready")
+	second.waitForAfter("the queued answer", "context ")
 	second.type_("/quit\r")
 	select {
 	case <-second.result:

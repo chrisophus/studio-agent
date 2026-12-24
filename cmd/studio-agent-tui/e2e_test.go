@@ -188,7 +188,7 @@ func tail(s string, n int) string {
 
 func TestPromptShowsCommandOutputAndReply(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"echo marker-out"}}, fakellm.Step{Text: "all done"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("hello there\r")
 	r.waitFor("echo marker-out")
 	r.waitFor("marker-out")
@@ -202,7 +202,7 @@ func TestDestructiveCommandAsksAndAllowRuns(t *testing.T) {
 	if err := os.Mkdir(victim, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("clean up\r")
 	r.waitFor("looks destructive")
 	r.waitFor("waiting for you")
@@ -222,7 +222,7 @@ func TestDestructiveCommandRejected(t *testing.T) {
 	if err := os.Mkdir(victim, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("clean up\r")
 	r.waitFor("looks destructive")
 	r.type_("n")
@@ -234,18 +234,18 @@ func TestDestructiveCommandRejected(t *testing.T) {
 
 func TestEscStopsARunningTurn(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"sleep 30"}})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("wait for it\r")
 	r.waitFor("sleep 30")
 	r.waitFor("working")
 	r.type_("\x1b")
 	r.waitFor("stopped")
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 }
 
 func TestHelpShowsKeys(t *testing.T) {
 	r := newRig(t)
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("/help\r")
 	r.waitFor("alt+enter")
 }
@@ -331,10 +331,10 @@ func TestHelpIsABoxWithEveryKeyOnItsOwnLine(t *testing.T) {
 func resumeRig(t *testing.T, resume func(sid string) string, other bool) (*rig, *rig) {
 	home := t.TempDir()
 	first := newRigWith(t, home, options{}, fakellm.Step{Text: "first answer"})
-	first.waitFor("ready")
+	first.waitFor(filepath.Base(first.cwd))
 	first.type_("remember this\r")
 	first.waitFor("first answer")
-	first.waitForAfter("first answer", "ready") // the turn has ended and the history is saved
+	first.waitForAfter("first answer", "done ") // the turn has ended and the history is saved
 	sid := string(first.m.sid)
 	o := options{resume: resume(sid)}
 	if other {
@@ -385,23 +385,23 @@ func TestListPrintsSessionsNewestFirst(t *testing.T) {
 
 func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 2; echo finished-late"}}, fakellm.Step{Text: "carrying on"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	r.waitFor("started")
 	r.type_("\x02") // ctrl+b
 	r.waitFor("moved 1 running command")
-	r.waitFor("carrying on") // the turn went on without waiting for the command
-	r.waitFor("ready")
+	r.waitFor("carrying on")        // the turn went on without waiting for the command
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 }
 
 func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 20"}}, fakellm.Step{Text: "carrying on"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	r.waitFor("started")
 	r.type_("\x02") // ctrl+b
 	r.waitFor("carrying on")
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 
 	r.type_("/quit\r")
 	r.waitFor("quitting stops what still runs here")
@@ -427,7 +427,7 @@ func TestQuitWithBackgroundJobsAsksFirst(t *testing.T) {
 
 func TestQuitWithNoJobsQuitsAtOnce(t *testing.T) {
 	r := newRig(t)
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("/quit\r")
 	select {
 	case <-r.result:
@@ -535,7 +535,7 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
-	if !strings.Contains(v, "› ") || !strings.Contains(v, "… 44 more") {
+	if !strings.Contains(v, "❯ ") || !strings.Contains(v, "… 44 more") {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
 	for i := 0; i < 19; i++ {
@@ -545,7 +545,7 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines after choosing", h)
 	}
-	if !strings.Contains(v, "/skill-06") || strings.Contains(v, "/help") || !strings.Contains(v, "› ") {
+	if !strings.Contains(v, "/skill-06") || strings.Contains(v, "/help") || !strings.Contains(v, "❯ ") {
 		t.Errorf("window does not follow the choice:\n%s", v)
 	}
 }
@@ -570,7 +570,7 @@ func TestJobsLineShowsABackgroundedCommand(t *testing.T) {
 	jobsPoll = 100 * time.Millisecond
 	t.Cleanup(func() { jobsPoll = old })
 	r := newRig(t, fakellm.Step{Commands: []string{"echo started; sleep 20"}}, fakellm.Step{Text: "carrying on"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("run it\r")
 	r.waitFor("started")
 	r.type_("\x02") // ctrl+b
@@ -578,7 +578,7 @@ func TestJobsLineShowsABackgroundedCommand(t *testing.T) {
 	r.waitFor("job 1: echo started; sleep 20")
 }
 
-func TestUserMessageStartsWithPromptMarkAndStatusBarHasBlankLineAbove(t *testing.T) {
+func TestUserMessageStartsWithPromptMark(t *testing.T) {
 	m := newModel(nil, options{})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.Update(connectedMsg{sid: "s"})
@@ -596,15 +596,6 @@ func TestUserMessageStartsWithPromptMarkAndStatusBarHasBlankLineAbove(t *testing
 	}
 	if !strings.Contains(plain, "> hello") || strings.Contains(plain, "you hello") {
 		t.Errorf("user line lacks the > mark:\n%s", plain)
-	}
-	status := -1
-	for i, l := range lines {
-		if strings.Contains(l, "ready") && i > 0 && strings.TrimSpace(lines[i-1]) == "" {
-			status = i
-		}
-	}
-	if status < 0 {
-		t.Errorf("no blank line above the status bar:\n%s", plain)
 	}
 }
 
@@ -660,6 +651,7 @@ func TestWheelAndArrowKeysScrollTheConversation(t *testing.T) {
 func TestArrowKeysStayWithTheCursorInAMultiLineInput(t *testing.T) {
 	m := scrollModel(t)
 	m.input.SetValue("one\ntwo")
+	m.fitInput()
 	at := m.vp.YOffset
 	m.Update(tea.KeyMsg{Type: tea.KeyUp})
 	if m.vp.YOffset != at {
@@ -675,9 +667,9 @@ func TestQuitWithAnOpenForkOrABusyTurnAsksFirst(t *testing.T) {
 		fakellm.Step{Text: "the fork answers"},
 		fakellm.Step{Commands: []string{"touch started; sleep 20"}},
 		fakellm.Step{Text: "stopped early"})
-	r.waitFor("ready")
+	r.waitFor(filepath.Base(r.cwd)) // the footer names the directory once the session is up
 	r.type_("main work\r")
-	r.waitForAfter("first answer", "ready")
+	r.waitForAfter("first answer", "· done ")
 	r.type_("/fork a side question\r")
 	r.waitFor("started: forked from this conversation")
 	r.type_("/agents 1\r")
