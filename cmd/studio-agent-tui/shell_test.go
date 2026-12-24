@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
@@ -11,7 +12,7 @@ import (
 // reads it with the next message.
 func TestBangRunsACommandWithNoModelCall(t *testing.T) {
 	r := newRig(t, fakellm.Step{Text: "saw it"})
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!echo bang-marker\r")
 	r.waitFor("$ echo bang-marker")
 	r.waitFor("bang-marker")
@@ -29,7 +30,7 @@ func TestBangRunsACommandWithNoModelCall(t *testing.T) {
 
 func TestBareBangSaysWhatToType(t *testing.T) {
 	r := newRig(t)
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!\r")
 	r.waitFor("type a command after !")
 	if n := r.llm.Requests(); n != 0 {
@@ -40,7 +41,7 @@ func TestBareBangSaysWhatToType(t *testing.T) {
 // ctrl+b backgrounds a typed command like any other.
 func TestBangCommandCanBeBackgrounded(t *testing.T) {
 	r := newRig(t)
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!sleep 30\r")
 	r.waitFor("ctrl+b backgrounds it")
 	r.type_("\x02")
@@ -50,7 +51,7 @@ func TestBangCommandCanBeBackgrounded(t *testing.T) {
 // While a turn runs, a ! line is refused and stays in the input.
 func TestBangRefusedWhileATurnRuns(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"sleep 30"}})
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("go\r")
 	r.waitFor("sleep 30")
 	r.type_("!echo nope\r")
@@ -63,14 +64,27 @@ func TestBangRefusedWhileATurnRuns(t *testing.T) {
 // be stopped with esc (cancelling is reset when the command ends).
 func TestCtrlCStopsABangCommand(t *testing.T) {
 	r := newRig(t, fakellm.Step{Commands: []string{"sleep 30"}})
-	r.waitFor("Message (enter sends")
+	r.waitConnected()
 	r.type_("!sleep 30\r")
 	r.waitFor("ctrl+b backgrounds it")
 	r.type_("\x03")
 	r.waitFor("stopped")
-	r.waitFor("Message (enter sends")
-	r.type_("go-marker\r")
-	r.waitForAfter("go-marker", "sleep 30")
+	// Nothing on screen says the stopped command has finished resetting its
+	// state (the buffer only grows), so a refused line stays in the input and
+	// enter is pressed again until the turn starts.
+	r.type_("go-marker")
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		r.type_("\r")
+		time.Sleep(100 * time.Millisecond)
+		txt := r.scr.text()
+		if i := strings.LastIndex(txt, "go-marker"); i >= 0 && strings.Contains(txt[i:], "sleep 30") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the line was never accepted after the command was stopped:\n%s", tail(txt, 1500))
+		}
+	}
 	r.type_("\x1b")
 	r.waitForAfter("go-marker", "stopped")
 }
