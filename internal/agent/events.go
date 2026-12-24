@@ -127,7 +127,8 @@ type Event struct {
 	TurnsKept int `json:"turns_kept,omitempty"`
 	// A confirm event's: Flagged says the command was put to the gate's
 	// answer (false: the decision model scored it below the limit, and there
-	// is no Answer); By is "list", "model" or "model_error"; Answer is
+	// is no Answer); on a command event By is "person" for a command the
+	// person typed (no model call), and unset for the model's. On a confirm event By is "list", "model" or "model_error"; Answer is
 	// "allow_once", "allow_session", "reject", "not_asked", "unattended" or "no_prompt" (refused, no one to ask); "asked" and AskedP
 	// are older sessions': the person's own message asked for it. P,
 	// Threshold and Reason are shared with the tier event. Sessions from before
@@ -290,13 +291,18 @@ func (s *Session) modelEvent(c *modelCall, took time.Duration, reply *llm.Reply,
 	s.event("model", f)
 }
 
-// commandEvent records one bash call.
-func (s *Session) commandEvent(command string, took time.Duration, exit int, run bashRun) {
+// commandEvent records one bash call. by is "person" for a command the person
+// typed (RunTyped), and "" for the model's.
+func (s *Session) commandEvent(command string, took time.Duration, exit int, run bashRun, by string) {
 	if len(command) > maxEventCommand {
 		command = strings.ToValidUTF8(command[:maxEventCommand], "")
 	}
-	s.event("command", map[string]any{"turn": s.Meta.Turn, "command": command, "seconds": took.Seconds(),
-		"exit": exit, "output_bytes": run.OutputBytes, "cut": run.Cut, "timed_out": run.TimedOut, "cancelled": run.Cancelled})
+	f := map[string]any{"turn": s.Meta.Turn, "command": command, "seconds": took.Seconds(),
+		"exit": exit, "output_bytes": run.OutputBytes, "cut": run.Cut, "timed_out": run.TimedOut, "cancelled": run.Cancelled}
+	if by != "" {
+		f["by"] = by
+	}
+	s.event("command", f)
 }
 
 // editStat describes an edit of transcript.json for the event log.

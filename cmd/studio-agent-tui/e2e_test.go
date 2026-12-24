@@ -283,7 +283,7 @@ func submitText(m *model, text string) {
 
 func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 34}) // the help box is 29 lines
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 36}) // the help box is 30 lines
 	m.Update(connectedMsg{sid: "s"})
 	for i := 0; i < 100; i++ {
 		m.tr.add(entry{kind: kindNote, text: "filler"})
@@ -298,7 +298,7 @@ func TestHelpScrollsToBottomWhenViewIsScrolledUp(t *testing.T) {
 
 func TestNoSessionAndConnectingKeepInputAndSayWhy(t *testing.T) {
 	m := newModel(nil, options{})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 34}) // the help box is 29 lines
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 36}) // the help box is 30 lines
 	submitText(m, "hello")
 	if m.input.Value() != "hello" || !strings.Contains(m.vp.View(), "still connecting") {
 		t.Fatalf("connecting: input %q\n%s", m.input.Value(), m.vp.View())

@@ -308,3 +308,32 @@ func TestLoadBeforeTheTurnAddsItsPromptShowsThePrompt(t *testing.T) {
 	}
 	<-done
 }
+
+// A command the person typed runs between prompts with no model call.
+func TestRunMethodRunsWithoutTheModel(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"})
+	conn, _, _ := confirmSetup(t, f, nil, choose(optReject))
+	id := newSession(t, conn, t.TempDir(), nil).SessionId
+	raw, err := conn.CallExtension(context.Background(), RunMethod, map[string]any{"sessionId": id, "command": "echo hi"})
+	if err != nil || !strings.Contains(string(raw), `"output":"hi`) || !strings.Contains(string(raw), `"exit":0`) {
+		t.Fatalf("run: %s, %v", raw, err)
+	}
+	if f.Requests() != 0 {
+		t.Errorf("the model was called %d times", f.Requests())
+	}
+	if _, err := conn.CallExtension(context.Background(), RunMethod, map[string]any{"sessionId": id, "command": "  "}); err == nil {
+		t.Error("a blank command ran")
+	}
+}
+
+func TestRunMethodRefusedWhileBusy(t *testing.T) {
+	conn, id, done := startBusy(t)
+	_, err := conn.CallExtension(context.Background(), RunMethod, map[string]any{"sessionId": id, "command": "echo hi"})
+	if err == nil || !strings.Contains(err.Error(), "working on a prompt") {
+		t.Errorf("run on a busy session: %v", err)
+	}
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
