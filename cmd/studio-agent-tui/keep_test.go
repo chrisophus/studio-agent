@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )

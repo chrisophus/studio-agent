@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // A terminal reports a wheel turn as ESC [ < 65 ; col ; row M. Bubbletea reads
@@ -45,18 +45,19 @@ func (g *mouseGuard) filter(_ tea.Model, msg tea.Msg) tea.Msg {
 	switch k := msg.(type) {
 	case tea.MouseMsg:
 		g.last = now
-	case tea.KeyMsg:
-		text := string(k.Runes)
+	case tea.KeyPressMsg:
+		text := k.Text
+		bracket := k.Code == '[' && k.Mod == tea.ModAlt // alt+[: ESC read with the [ after it
 		switch {
-		case k.Type == tea.KeyEsc && now.Sub(g.frag) < guardWindow:
+		case k.Code == tea.KeyEscape && k.Mod == 0 && now.Sub(g.frag) < guardWindow:
 			return nil
-		case k.Type == tea.KeyRunes && k.Alt && text == "[":
+		case bracket:
 			g.last, g.frag, g.pending = now, now, true
 			return nil
-		case k.Type == tea.KeyRunes && !k.Paste && focusRest.MatchString(text):
+		case text != "" && focusRest.MatchString(text):
 			g.last, g.frag, g.pending = now, now, false
 			return nil
-		case k.Type == tea.KeyRunes && !k.Paste && (reportStart.MatchString(text) || g.pending && reportRest.MatchString(text) && text != ""):
+		case text != "" && (reportStart.MatchString(text) || g.pending && reportRest.MatchString(text)):
 			g.last, g.frag = now, now
 			g.pending = !reportEnd.MatchString(text)
 			return nil

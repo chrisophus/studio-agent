@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // jobDetail is one job as the agent describes it (agent.JobDetail).
@@ -170,7 +170,7 @@ func (m *model) jobViewUpdate(msg tea.Msg) (cmd tea.Cmd, ok bool) {
 
 // jobViewKey handles keys while the panel is open: left goes back to the
 // list, esc, enter and space close both, x stops the job.
-func (m *model) jobViewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) jobViewKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "left":
 		m.jobView = nil
@@ -243,7 +243,7 @@ func (m *model) jobViewView() string {
 				body[i] = cut(shown[i], max(w-6, 10))
 			}
 		}
-		b.WriteString(boxSty.Width(max(w-4, 20)).Render(strings.Join(body, "\n")) + "\n")
+		b.WriteString(boxSty.Width(max(w-4, 20)+boxBorder).Render(strings.Join(body, "\n")) + "\n")
 		switch {
 		case len(lines) == 0:
 			b.WriteString(dim.Render("no output yet") + "\n")

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -467,7 +467,7 @@ func (m *model) contextBox(c ctxInfo) string {
 }
 
 // pickKey handles keys while a /model or /effort list is open.
-func (m *model) pickKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) pickKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	kind := m.sess.pickKind
 	vals := m.sess.vals(kind)
 	switch k.String() {

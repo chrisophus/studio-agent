@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // scrolledModel is a busy session with a long conversation, viewed at the
@@ -33,7 +33,7 @@ func TestQueuedSteerKeepsTheViewAtTheBottom(t *testing.T) {
 		t.Fatalf("not queued: %d", len(m.queue.steers))
 	}
 	if !m.vp.AtBottom() {
-		t.Fatalf("queueing a steer left the view off the bottom (offset %d)", m.vp.YOffset)
+		t.Fatalf("queueing a steer left the view off the bottom (offset %d)", m.vp.YOffset())
 	}
 	m.tr.add(entry{kind: kindNote, text: "the reply"})
 	m.refresh()
@@ -69,14 +69,14 @@ func TestSendScrollsToTheBottom(t *testing.T) {
 // how to get there; at the bottom it is blank.
 func TestScrolledUpSaysThereIsMoreBelow(t *testing.T) {
 	m := scrolledModel(t)
-	if strings.Contains(m.View(), "more lines below") {
+	if strings.Contains(m.View().Content, "more lines below") {
 		t.Fatal("at the bottom, yet it says there is more below")
 	}
 	m.vp.GotoTop()
-	if !strings.Contains(m.View(), "more lines below") {
-		t.Fatalf("scrolled up, nothing says so:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "more lines below") {
+		t.Fatalf("scrolled up, nothing says so:\n%s", m.View().Content)
 	}
-	if h := strings.Count(m.View(), "\n"); h != strings.Count(func() string { m.vp.GotoBottom(); return m.View() }(), "\n") {
+	if h := strings.Count(m.View().Content, "\n"); h != strings.Count(func() string { m.vp.GotoBottom(); return m.View().Content }(), "\n") {
 		t.Fatal("the hint changed the screen's height")
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
@@ -522,7 +522,7 @@ func TestAJoinedForkLeavesTheList(t *testing.T) {
 		t.Errorf("height %d, want main and agent 2", h)
 	}
 	m.agentsPick = 1
-	m.agentsKey(tea.KeyMsg{Type: tea.KeyEnter})
+	m.agentsKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.viewing == nil || m.viewing.id != "fork2" {
 		t.Errorf("enter on the second line opened %+v", m.viewing)
 	}

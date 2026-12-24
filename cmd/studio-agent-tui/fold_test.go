@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -52,7 +52,7 @@ func TestOlderTurnsFoldTheirWork(t *testing.T) {
 		t.Errorf("the fold line is out of place:\n%s", out)
 	}
 
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	out = m.render()
 	for _, s := range []string{"old thinking", "grep old", "old output", "old failure", "answered: Allow once", "more old thinking"} {
 		if !strings.Contains(out, s) {
@@ -62,7 +62,7 @@ func TestOlderTurnsFoldTheirWork(t *testing.T) {
 	if strings.Contains(out, "▸") {
 		t.Errorf("ctrl+o still folds:\n%s", out)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	if out := m.render(); strings.Contains(out, "old thinking") {
 		t.Errorf("a second ctrl+o does not fold again:\n%s", out)
 	}

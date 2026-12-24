@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // splitReader hands out its chunks one read at a time, pausing between them,
@@ -39,14 +39,14 @@ func (c collector) Init() tea.Cmd {
 }
 func (c collector) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		c.mu.Lock()
 		*c.seen = append(*c.seen, m.String())
 		c.mu.Unlock()
 	}
 	return c, nil
 }
-func (c collector) View() string { return "" }
+func (c collector) View() tea.View { return tea.NewView("") }
 
 // runSplit feeds chunks to a program and returns the keys it received.
 func runSplit(t *testing.T, chunks []string, opts ...tea.ProgramOption) string {
@@ -83,26 +83,26 @@ func TestSplitMouseReportsNeverReachTheInputAsText(t *testing.T) {
 func TestMouseGuardLeavesTypingAlone(t *testing.T) {
 	g := &mouseGuard{}
 	for _, text := range []string{"<", "a < b", "65;59;47M", "M", "5", "[", "hello"} {
-		msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}
+		msg := runes(text)
 		if got := g.filter(nil, msg); got == nil {
 			t.Errorf("typed %q was dropped", text)
 		}
 	}
-	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got == nil {
+	if got := g.filter(nil, tea.KeyPressMsg{Code: tea.KeyEscape}); got == nil {
 		t.Error("esc was dropped with no mouse activity before it")
 	}
 	// A whole wheel turn does not make the next esc suspect: it must cancel.
-	g.filter(nil, tea.MouseMsg{Type: tea.MouseWheelUp})
-	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got == nil {
+	g.filter(nil, tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if got := g.filter(nil, tea.KeyPressMsg{Code: tea.KeyEscape}); got == nil {
 		t.Error("esc right after a whole wheel turn was dropped")
 	}
 	// Right after a piece of a cut report an esc is taken for part of it.
-	g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[<65;59;4"), Alt: false})
-	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got != nil {
+	g.filter(nil, runes("[<65;59;4"))
+	if got := g.filter(nil, tea.KeyPressMsg{Code: tea.KeyEscape}); got != nil {
 		t.Error("esc right after a report piece was kept")
 	}
 	g.frag = time.Now().Add(-time.Second)
-	if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyEsc}); got == nil {
+	if got := g.filter(nil, tea.KeyPressMsg{Code: tea.KeyEscape}); got == nil {
 		t.Error("esc a second after the wheel was dropped")
 	}
 }
@@ -114,7 +114,7 @@ func TestEscWaitsForACutMouseReport(t *testing.T) {
 	g := &mouseGuard{}
 	m.guard = g
 	m.busy = true
-	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	_, cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if cmd == nil || m.cancelling {
 		t.Fatalf("esc stopped the turn at once (cmd=%v cancelling=%v)", cmd != nil, m.cancelling)
 	}
@@ -135,19 +135,19 @@ func TestEscWaitsForACutMouseReport(t *testing.T) {
 func TestMouseGuardDropsCutFocusReports(t *testing.T) {
 	g := &mouseGuard{}
 	for _, text := range []string{"O", "I"} {
-		g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("["), Alt: true})
-		if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}); got != nil {
+		g.filter(nil, altRunes("["))
+		if got := g.filter(nil, runes(text)); got != nil {
 			t.Errorf("alt+[ then %q: the %q reached the input", text, text)
 		}
 	}
 	for _, text := range []string{"[O", "[I"} {
-		if got := g.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}); got != nil {
+		if got := g.filter(nil, runes(text)); got != nil {
 			t.Errorf("%q reached the input", text)
 		}
 	}
 	g2 := &mouseGuard{}
 	for _, text := range []string{"O", "I", "5"} {
-		if got := g2.filter(nil, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)}); got == nil {
+		if got := g2.filter(nil, runes(text)); got == nil {
 			t.Errorf("typed %q was dropped", text)
 		}
 	}

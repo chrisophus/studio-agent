@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
@@ -120,7 +120,7 @@ func TestUpTakesBackAQueuedFork(t *testing.T) {
 	if m.queuedFork == nil || !strings.Contains(m.queueLine(), "/fork") {
 		t.Fatalf("not queued: %q", m.queueLine())
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.queuedFork != nil || m.input.Value() != "/fork look elsewhere" || m.queueLine() != "" {
 		t.Fatalf("not taken back: queued %v, input %q", m.queuedFork != nil, m.input.Value())
 	}

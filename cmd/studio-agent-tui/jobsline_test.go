@@ -11,27 +11,27 @@ func TestJobsLineShowsOnlyWhileJobsRun(t *testing.T) {
 	m := newModel(nil, options{})
 	m.width, m.height, m.ready = 100, 30, true
 	m.layout()
-	h := m.vp.Height
-	lines := strings.Count(m.View(), "\n") + 1 // the screen's height without the line
-	if strings.Contains(m.View(), "job") {
+	h := m.vp.Height()
+	lines := strings.Count(m.View().Content, "\n") + 1 // the screen's height without the line
+	if strings.Contains(m.View().Content, "job") {
 		t.Fatal("a jobs line with no jobs running")
 	}
 
 	m.Update(runningJobsMsg{[]string{"job 1: sleep 120", "job 2: make test"}})
-	v := m.View()
+	v := m.View().Content
 	if !strings.Contains(v, "jobs: 1: sleep 120 · 2: make test") {
 		t.Errorf("no jobs line:\n%s", v)
 	}
-	if m.vp.Height != h-1 {
-		t.Errorf("the conversation is %d lines tall, want %d (one less for the jobs line)", m.vp.Height, h-1)
+	if m.vp.Height() != h-1 {
+		t.Errorf("the conversation is %d lines tall, want %d (one less for the jobs line)", m.vp.Height(), h-1)
 	}
 	if got := strings.Count(v, "\n") + 1; got != lines {
 		t.Errorf("the screen is %d lines with the jobs line, %d without: it must not grow", got, lines)
 	}
 
 	m.Update(runningJobsMsg{nil})
-	if strings.Contains(m.View(), "jobs:") || m.vp.Height != h {
-		t.Errorf("the line stays after the jobs ended (height %d, want %d)", m.vp.Height, h)
+	if strings.Contains(m.View().Content, "jobs:") || m.vp.Height() != h {
+		t.Errorf("the line stays after the jobs ended (height %d, want %d)", m.vp.Height(), h)
 	}
 }
 
@@ -40,7 +40,7 @@ func TestJobsLineOneJob(t *testing.T) {
 	m.width, m.height, m.ready = 100, 30, true
 	m.layout()
 	m.Update(runningJobsMsg{[]string{"job 1: sleep 120"}})
-	v := m.View()
+	v := m.View().Content
 	if !strings.Contains(v, "job 1: sleep 120") || strings.Contains(v, "job: ") || strings.Contains(v, "jobs:") {
 		t.Errorf("one job misprinted:\n%s", v)
 	}

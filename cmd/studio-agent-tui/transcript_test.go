@@ -4,8 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"charm.land/lipgloss/v2"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -62,9 +61,6 @@ func TestUsageUpdate(t *testing.T) {
 }
 
 func TestUserLineHasBackgroundAndFullWidth(t *testing.T) {
-	prev := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.ANSI256)
-	defer lipgloss.SetColorProfile(prev)
 	out := renderUser("hello\nsecond line that wraps around", 20)
 	lines := strings.Split(out, "\n")
 	if len(lines) < 3 {

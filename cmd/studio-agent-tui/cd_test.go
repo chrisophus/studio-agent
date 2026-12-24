@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -24,7 +24,7 @@ func TestCallsDropTheirLeadingCd(t *testing.T) {
 		id := acp.ToolCallId(string(rune('a' + i)))
 		m.tr.apply(acp.StartToolCall(id, title, acp.WithStartStatus(acp.ToolCallStatusCompleted)))
 	}
-	out := m.render()
+	out := ansi.ReplaceAllString(m.render(), "")
 	if n := strings.Count(out, "cd /tmp"); n != 0 {
 		t.Errorf("%d calls show their cd:\n%s", n, out)
 	}
@@ -36,7 +36,7 @@ func TestCallsDropTheirLeadingCd(t *testing.T) {
 	if strings.Contains(out, "a.go  in") {
 		t.Errorf("the directory is named again though it did not change:\n%s", out)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	if out := m.render(); !strings.Contains(out, "$ cd /tmp/wt/cmd && sed -n 1,9p a.go") {
 		t.Errorf("ctrl+o does not show the command as run:\n%s", out)
 	}

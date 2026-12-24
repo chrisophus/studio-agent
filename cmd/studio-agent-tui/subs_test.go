@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -125,7 +125,7 @@ func text(m *model, tr *transcript) string {
 
 func typeLine(m *model, s string) tea.Cmd {
 	m.input.SetValue(s)
-	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	return cmd
 }
 
@@ -176,7 +176,7 @@ func TestSubsRoutedByID(t *testing.T) {
 	if got := text(m, &m.subs[0].tr); !strings.Contains(got, "sub one says hi") {
 		t.Errorf("sub transcript:\n%s", got)
 	}
-	if v := m.View(); !strings.Contains(v, "agent 1: read the docs · agent 2: write the tests") {
+	if v := m.View().Content; !strings.Contains(v, "agent 1: read the docs · agent 2: write the tests") {
 		t.Errorf("no agents line:\n%s", v)
 	}
 
@@ -187,7 +187,7 @@ func TestSubsRoutedByID(t *testing.T) {
 	if !strings.Contains(main, "agent 1 done · 4 turns · $0.03") || !strings.Contains(main, "agent 2 stopped · 1 turn · $0.00") {
 		t.Errorf("no end lines:\n%s", main)
 	}
-	if strings.Contains(m.View(), "agent 1: read") {
+	if strings.Contains(m.View().Content, "agent 1: read") {
 		t.Error("the line stays after the agents ended")
 	}
 }
@@ -210,9 +210,9 @@ func TestAgentsSwitchSteerContinueAndCancel(t *testing.T) {
 	if p := f.prompts[1]; p.SessionId != "s1" || p.Meta != nil {
 		t.Errorf("ended: %+v", p)
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyCtrlB}) // ignored
+	m.key(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl}) // ignored
 	m.viewing.state = "running"
-	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
 	for i := 0; i < 100 && len(f.cancelsCopy()) == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -239,20 +239,20 @@ func (f *fakeAgent) cancelsCopy() []acp.SessionId {
 func TestAgentsListChooseAndPermissionSwitchesBack(t *testing.T) {
 	m, _ := subRig(t, true)
 	runCmd(typeLine(m, "/agents"))
-	v := m.View()
+	v := m.View().Content
 	for _, want := range []string{"main", "agent 1 · running · 1 turn · $0.01 · read the docs", "agent 2 · running"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("list lacks %q:\n%s", want, v)
 		}
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyDown})
-	m.key(tea.KeyMsg{Type: tea.KeyDown})
-	m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	m.key(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.key(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.viewing == nil || m.viewing.n != 2 || m.agentsOpen {
 		t.Fatalf("enter did not switch to agent 2: %+v", m.viewing)
 	}
 	runCmd(typeLine(m, "/agents"))
-	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.agentsOpen || m.viewing == nil {
 		t.Error("esc should close the list and stay")
 	}
@@ -285,7 +285,7 @@ func TestStalePollDoesNotEndASubAgentWeContinued(t *testing.T) {
 	runCmd(typeLine(m, "/agents 1"))
 	sb := m.viewing
 	m.input.SetValue("go on")
-	_, cmd := m.key(tea.KeyMsg{Type: tea.KeyEnter}) // a new turn; not run yet: the turn is still going
+	_, cmd := m.key(tea.KeyPressMsg{Code: tea.KeyEnter}) // a new turn; not run yet: the turn is still going
 	if sb.pending != 1 {
 		t.Fatalf("pending %d", sb.pending)
 	}

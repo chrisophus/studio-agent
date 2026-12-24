@@ -6,21 +6,21 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // lineAboveStatus is the screen line just above the status bar.
 func lineAboveStatus(t *testing.T, m *model) string {
 	t.Helper()
-	lines := strings.Split(m.View(), "\n")
+	lines := strings.Split(m.View().Content, "\n")
 	st := strings.TrimSpace(stripANSI(m.statusLine()))
 	for i, l := range lines {
 		if i > 0 && strings.TrimSpace(stripANSI(l)) == st {
 			return stripANSI(lines[i-1])
 		}
 	}
-	t.Fatalf("no status line in the view:\n%s", m.View())
+	t.Fatalf("no status line in the view:\n%s", m.View().Content)
 	return ""
 }
 
@@ -86,7 +86,7 @@ func TestTheLineFitsANarrowWindow(t *testing.T) {
 	if got := lipgloss.Width(m.activityLine()); got > 40 {
 		t.Errorf("line is %d wide in a 40 window: %q", got, stripANSI(m.activityLine()))
 	}
-	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+	if got := strings.Count(m.View().Content, "\n") + 1; got > 20 {
 		t.Errorf("view is %d lines, window is 20", got)
 	}
 }

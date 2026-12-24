@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/acpserver"
@@ -41,6 +41,32 @@ func (s *screen) text() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return ansi.ReplaceAllString(s.b.String(), "")
+}
+
+// drawn is the program's model as the screen sees it: every frame the program
+// draws (its View) is written whole to scr. Bubble Tea v2 writes only the cells
+// that changed, as cursor moves and fragments, which a test cannot read as the
+// text on the screen.
+type drawn struct {
+	m    *model
+	scr  *screen
+	last string
+}
+
+func (d *drawn) Init() tea.Cmd { return d.m.Init() }
+
+func (d *drawn) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := d.m.Update(msg)
+	return d, cmd
+}
+
+func (d *drawn) View() tea.View {
+	v := d.m.View()
+	if v.Content != d.last {
+		d.last = v.Content
+		_, _ = d.scr.Write([]byte(v.Content + "\n"))
+	}
+	return v
 }
 
 // rig runs the real agent (in process, over pipes) behind the real program,
@@ -125,7 +151,7 @@ func startRig(t *testing.T, w io.Writer, rd io.Reader, o options, hangUp func())
 	keysR, keysW := io.Pipe()
 	r.keys = keysW
 	r.m = newModel(connection, o)
-	r.p = tea.NewProgram(r.m, tea.WithInput(keysR), tea.WithOutput(r.scr))
+	r.p = tea.NewProgram(&drawn{m: r.m, scr: r.scr}, tea.WithInput(keysR), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30))
 	cl.send = r.p.Send
 	r.result = make(chan error, 1)
 	ran := make(chan struct{})
@@ -445,14 +471,14 @@ func TestSlashCompletion(t *testing.T) {
 			{Name: "mct-plan", Description: "Plan it"},
 			{Name: "alpha", Description: "Alpha"},
 		}}}})
-	key := func(s string) { m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
-	special := func(t tea.KeyType) { m.key(tea.KeyMsg{Type: t}) }
+	key := func(s string) { m.key(runes(s)) }
+	special := func(t rune) { m.key(tea.KeyPressMsg{Code: t}) }
 
 	key("/")
 	if n := len(m.completions()); n != 15 {
 		t.Fatalf("/ matches %d, want 15", n)
 	}
-	if v := m.View(); !strings.Contains(v, "/help") {
+	if v := m.View().Content; !strings.Contains(v, "/help") {
 		t.Errorf("list not shown:\n%s", v)
 	}
 	key("mc")
@@ -506,13 +532,13 @@ func TestCompletionMatchesAnywhereStartsFirst(t *testing.T) {
 	if len(cs) != 2 || cs[0].Name != "setup-x" || cs[1].Name != "redline-setup" {
 		t.Errorf("completions = %v", cs)
 	}
-	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	m.key(tea.KeyPressMsg{Code: tea.KeyTab})
 	if got := m.input.Value(); got != "/SETUP" {
 		t.Errorf("tab changed typed text to %q", got)
 	}
 	m.input.SetValue("/tup-")
 	m.pick = -1
-	m.key(tea.KeyMsg{Type: tea.KeyTab})
+	m.key(tea.KeyPressMsg{Code: tea.KeyTab})
 	if got := m.input.Value(); got != "/setup-x" {
 		t.Errorf("tab on a single middle match gave %q, want /setup-x", got)
 	}
@@ -530,8 +556,8 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 	m := newModel(nil, options{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	manyCommands(m, 40)
-	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	v := m.View()
+	m.key(runes("/"))
+	v := m.View().Content
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines on a 24-line screen", h)
 	}
@@ -539,9 +565,9 @@ func TestCompletionListIsCappedAndFollowsTheChoice(t *testing.T) {
 		t.Errorf("input box or more-line missing:\n%s", v)
 	}
 	for i := 0; i < 19; i++ {
-		m.key(tea.KeyMsg{Type: tea.KeyDown})
+		m.key(tea.KeyPressMsg{Code: tea.KeyDown})
 	}
-	v = m.View()
+	v = m.View().Content
 	if h := lipgloss.Height(v); h > 24 {
 		t.Errorf("view is %d lines after choosing", h)
 	}
@@ -554,12 +580,12 @@ func TestUpFromNothingChosenPicksTheLast(t *testing.T) {
 	m := newModel(nil, options{})
 	manyCommands(m, 5)
 	m.input.SetValue("/skill")
-	m.key(tea.KeyMsg{Type: tea.KeyUp})
+	m.key(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.pick != 4 {
 		t.Errorf("up from nothing chose %d, want 4", m.pick)
 	}
 	m.pick = -1
-	m.key(tea.KeyMsg{Type: tea.KeyDown})
+	m.key(tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.pick != 0 {
 		t.Errorf("down from nothing chose %d, want 0", m.pick)
 	}
@@ -589,7 +615,7 @@ func TestUserMessageStartsWithPromptMarkAndStatusBarHasBlankLineAbove(t *testing
 	m.tr.add(entry{kind: kindNote, text: "last line"})
 	m.refresh()
 	m.vp.GotoBottom()
-	plain := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(m.View(), "")
+	plain := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(m.View().Content, "")
 	lines := strings.Split(plain, "\n")
 	if len(lines) > 30 {
 		t.Errorf("view is %d lines, more than the window's 30", len(lines))
@@ -640,30 +666,30 @@ func scrollModel(t *testing.T) *model {
 
 func TestWheelAndArrowKeysScrollTheConversation(t *testing.T) {
 	m := scrollModel(t)
-	bottom := m.vp.YOffset
-	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress, Type: tea.MouseWheelUp})
-	wheel := m.vp.YOffset
+	bottom := m.vp.YOffset()
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	wheel := m.vp.YOffset()
 	if wheel >= bottom {
 		t.Errorf("wheel up did not scroll: %d -> %d", bottom, wheel)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if m.vp.YOffset != wheel-1 {
-		t.Errorf("up did not scroll one line: %d -> %d", wheel, m.vp.YOffset)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.vp.YOffset() != wheel-1 {
+		t.Errorf("up did not scroll one line: %d -> %d", wheel, m.vp.YOffset())
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress, Type: tea.MouseWheelDown})
-	if m.vp.YOffset <= wheel-1 {
-		t.Errorf("down and wheel down did not scroll back: %d", m.vp.YOffset)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if m.vp.YOffset() <= wheel-1 {
+		t.Errorf("down and wheel down did not scroll back: %d", m.vp.YOffset())
 	}
 }
 
 func TestArrowKeysStayWithTheCursorInAMultiLineInput(t *testing.T) {
 	m := scrollModel(t)
 	m.input.SetValue("one\ntwo")
-	at := m.vp.YOffset
-	m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if m.vp.YOffset != at {
-		t.Errorf("up scrolled the conversation from a multi-line input: %d -> %d", at, m.vp.YOffset)
+	at := m.vp.YOffset()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.vp.YOffset() != at {
+		t.Errorf("up scrolled the conversation from a multi-line input: %d -> %d", at, m.vp.YOffset())
 	}
 }
 

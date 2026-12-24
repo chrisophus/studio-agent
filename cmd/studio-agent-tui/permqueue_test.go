@@ -6,7 +6,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func askRig(t *testing.T) *model {
@@ -51,14 +51,14 @@ func TestASecondQuestionWaitsForTheFirstAnswer(t *testing.T) {
 	if v := m.permView(); !strings.Contains(v, "rm -r a") || strings.Contains(v, "rm -r b") || !strings.Contains(v, "1 more to answer") {
 		t.Fatalf("the first question is not the one shown:\n%s", v)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m.Update(runes("1"))
 	if answered(first) != "yes" || answered(second) != "" {
 		t.Fatal("the first answer did not go to the first question only")
 	}
 	if m.perm == nil || !strings.Contains(m.permView(), "rm -r b") || strings.Contains(m.permView(), "more to answer") {
 		t.Fatalf("the second question is not shown after the first answer: %+v", m.perm)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	m.Update(runes("2"))
 	if answered(second) != "no" || m.perm != nil {
 		t.Fatal("the second question did not get its own answer")
 	}
@@ -76,7 +76,7 @@ func TestAForksQuestionOutlivesTheMainTurn(t *testing.T) {
 	if m.perm == nil || m.perm.req.SessionId != "fork" || len(m.permWait) != 0 {
 		t.Fatalf("after the main turn: shown %+v, waiting %d", m.perm, len(m.permWait))
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m.Update(runes("1"))
 	if answered(fork) != "yes" {
 		t.Fatal("the fork's question was not answered")
 	}
@@ -88,7 +88,7 @@ func TestAForksQuestionOutlivesTheMainTurn(t *testing.T) {
 	if m.perm == nil || m.perm.req.SessionId != "main" {
 		t.Fatalf("after the fork's turn the main question is not shown: %+v", m.perm)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m.Update(runes("1"))
 	if answered(main) != "yes" {
 		t.Fatal("the main question was not answered")
 	}
@@ -147,19 +147,19 @@ func TestEnterAllowsOnceAfterAMoment(t *testing.T) {
 	if !strings.Contains(m.permView(), "Allow (enter)") {
 		t.Errorf("the box does not say enter allows:\n%s", m.permView())
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := answered(reply); got != "" || m.perm == nil {
 		t.Fatalf("an enter right away answered %q", got)
 	}
 	// Typing on after the question came up starts the wait again.
 	m.perm.shown = m.perm.shown.Add(-permEnterDelay)
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(runes("x"))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := answered(reply); got != "" || m.perm == nil {
 		t.Fatalf("an enter right after typing answered %q", got)
 	}
 	m.perm.shown = m.perm.shown.Add(-permEnterDelay)
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := answered(reply); got != "yes" || m.perm != nil {
 		t.Fatalf("enter answered %q; question still shown: %v", got, m.perm != nil)
 	}
