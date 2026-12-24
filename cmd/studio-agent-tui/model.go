@@ -84,6 +84,11 @@ type (
 		jobs []string
 		err  error
 	}
+	// shellMsg is the end of a command the person typed with "!".
+	shellMsg struct {
+		sid acp.SessionId
+		err error
+	}
 	backgroundMsg struct {
 		count int
 		err   error
@@ -158,6 +163,8 @@ type model struct {
 	// so it is shown once whichever of the start error and the death is first.
 	stderrAsked bool
 	busy        bool
+	// shell is true while a command typed with "!" runs on the main session.
+	shell bool
 	// agentStatus is what the agent says it is doing between model calls
 	// (_studio-agent/status: "compacting context"), shown while busy.
 	agentStatus string
@@ -726,6 +733,19 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case shellMsg:
+		m.shell = false
+		m.cancelling = false
+		if msg.err != nil {
+			if re, ok := msg.err.(*acp.RequestError); ok && re.Code == -32601 {
+				m.note("this agent cannot run commands for you")
+			} else {
+				m.note(errText(msg.err))
+			}
+		}
+		m.refresh()
+		return m, nil
+
 	case backgroundMsg:
 		switch {
 		case msg.err != nil:
@@ -859,7 +879,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) cancel() {
-	if !m.busy || m.cancelling {
+	if !(m.busy || m.shell) || m.cancelling {
 		return
 	}
 	m.cancelling = true
@@ -892,7 +912,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cancelSub()
 			return m, m.takeSteers()
 		}
-		if m.busy && !m.cancelling {
+		if (m.busy || m.shell) && !m.cancelling {
 			m.cancel()
 			return m, m.takeSteers()
 		}
@@ -920,7 +940,7 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if sb.state == "running" && !sb.over() {
 				return m, m.backgroundCmd(sb.id)
 			}
-		} else if m.busy && m.sid != "" {
+		} else if (m.busy || m.shell) && m.sid != "" {
 			return m, m.backgroundCmd(m.sid)
 		}
 		var cmd tea.Cmd
@@ -1299,9 +1319,24 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.note("this applies to the main session; /main switches back")
 		return m, nil
 	}
+	if strings.HasPrefix(text, "!") {
+		if m.viewing != nil {
+			m.input.Reset()
+			m.note("this applies to the main session; /main switches back")
+			return m, nil
+		}
+		if !m.connecting && m.sid != "" {
+			return m, m.shellLine(text)
+		}
+	}
 	if m.sess.working != "" && m.viewing == nil && !m.connecting && m.sid != "" {
 		// The message stays in the input box to send when the work is done.
 		m.note("wait for " + m.sess.working + " to finish")
+		return m, nil
+	}
+	if m.shell && m.viewing == nil && !m.connecting && m.sid != "" {
+		// The message (or session command) stays in the input box.
+		m.note("wait for your command to finish")
 		return m, nil
 	}
 	if strings.HasPrefix(text, "/") && !m.connecting && m.sid != "" && m.viewing == nil {
@@ -1321,6 +1356,37 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	}
 	m.input.Reset()
 	return m, m.send(text)
+}
+
+// shellLine runs a line that starts with "!" as a shell command on the main
+// session, with no model call. The agent runs it as it does the model's
+// commands, so --sandbox and the job rules apply, and shows it as a command in
+// the transcript; the model reads it with the next message. While a turn runs
+// (or another such command), it is refused and the line stays in the input.
+func (m *model) shellLine(text string) tea.Cmd {
+	command := strings.TrimSpace(strings.TrimPrefix(text, "!"))
+	if command == "" {
+		m.input.Reset()
+		m.note("type a command after !, for example !ls")
+		return nil
+	}
+	if m.busy || m.shell || m.sess.working != "" {
+		m.note("the session is working; run the command when it is done")
+		return nil
+	}
+	m.input.Reset()
+	m.hist.add(text)
+	m.dropSuggestion(true)
+	m.shell = true
+	m.tr.add(entry{kind: kindUser, text: text})
+	m.vp.GotoBottom()
+	m.refresh()
+	m.layout()
+	sid := m.sid
+	return func() tea.Msg {
+		_, err := m.conn.CallExtension(context.Background(), runMethod, map[string]any{"sessionId": sid, "command": command})
+		return shellMsg{sid, err}
+	}
 }
 
 // send sends text to the session on screen: a prompt, or a steer while a turn
@@ -1560,7 +1626,7 @@ func (m *model) render() string {
 	var parts []string
 	// A replayed call that never got its result stays in progress: only a
 	// session at work can have a command running.
-	working := m.busy
+	working := m.busy || m.shell
 	if m.viewing != nil {
 		working = m.viewing.state == "running"
 	}
@@ -1684,6 +1750,7 @@ var helpKeys = [][2]string{
 	{"tab or →", "take the suggested message shown in the empty input"},
 	{"pgup/pgdn", "scroll a page"},
 	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
+	{"!<command>", "run a shell command yourself, with no model call; the model sees its output next turn"},
 	{"/help", "show this list"},
 	{"/quit or ctrl+c", "leave"},
 }

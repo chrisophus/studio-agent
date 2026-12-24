@@ -11,10 +11,12 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// Extension methods the agent declares at initialize.
+// Extension methods the TUI calls on the agent (the first two it checks for at
+// initialize; an agent without the last answers method not found).
 const (
 	contextMethod = "_studio-agent/context"
 	compactMethod = "_studio-agent/compact"
+	runMethod     = "_studio-agent/run"
 )
 
 // choice is one value of a config option.

@@ -62,3 +62,25 @@ func TestUnpricedCostShowsAsUnknown(t *testing.T) {
 		t.Errorf("row %+v\n%s", r, out.String())
 	}
 }
+
+// A command the person typed (by "person") is not the model's work.
+func TestPersonCommandsAreNotTheModelsCommands(t *testing.T) {
+	dir := t.TempDir()
+	events := []string{
+		`{"type":"command","command":"ls","seconds":2,"exit":0}`,
+		`{"type":"command","command":"make","seconds":30,"exit":0,"by":"person"}`,
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"id":"s"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(strings.Join(events, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *r.Commands != 1 || *r.CommandSeconds != 2 {
+		t.Errorf("commands %d, seconds %v; want 1 and 2", *r.Commands, *r.CommandSeconds)
+	}
+}

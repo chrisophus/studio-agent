@@ -199,6 +199,10 @@ func Read(dir string) (Row, error) {
 				peak = max(peak, e.Usage.In+e.Usage.CacheRead+e.Usage.CacheWrite+e.Usage.Out)
 			}
 		case "command":
+			if e.By == "person" {
+				// Typed by the person with no model call: not the model's work.
+				continue
+			}
 			commands++
 			commandS += e.Seconds
 			for _, name := range ToolNames(e.Command) {
