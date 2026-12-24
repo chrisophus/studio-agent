@@ -47,7 +47,7 @@ type Decision struct {
 	AutoThreshold float64 `json:"auto_threshold,omitempty"`
 	// ConfirmThreshold is how sure the decision model must be that a command
 	// is destructive before the client is asked (see Config.Confirm). Zero
-	// means 0.6.
+	// means 0.7.
 	ConfirmThreshold float64 `json:"confirm_threshold,omitempty"`
 	// AutoStrongThreshold is how sure the decision model must be that a task
 	// is large, open-ended or high-risk before a session started with tier
@@ -87,7 +87,7 @@ const ConfirmDestructive = "destructive"
 
 // DefaultConfirmThreshold applies when the decision model gives no
 // confirm_threshold.
-const DefaultConfirmThreshold = 0.6
+const DefaultConfirmThreshold = 0.7
 
 // Check is one yes/no question about how the model ended a prompt. A yes at
 // or above Threshold sends the model back to look again.

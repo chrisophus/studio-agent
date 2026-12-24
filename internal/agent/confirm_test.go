@@ -556,7 +556,7 @@ func TestCommandThePersonAskedForRunsWithoutAsking(t *testing.T) {
 	if len(asked) != 0 {
 		t.Fatalf("the person was asked: %+v", asked)
 	}
-	if len(outs) != 1 || !strings.HasPrefix(outs[0], "[confirm] Ran without asking the person: the decision model scores 0.05 that they should be asked, under 0.60 (it was flagged: git branch -D") {
+	if len(outs) != 1 || !strings.HasPrefix(outs[0], "[confirm] Ran without asking the person: the decision model scores 0.05 that they should be asked, under 0.70 (it was flagged: git branch -D") {
 		t.Errorf("command output %q", outs)
 	}
 	inputs, names := d.Calls()
@@ -603,7 +603,7 @@ func TestAskCheck(t *testing.T) {
 	}
 	call := llm.ToolCall{ID: "1", Command: cmd}
 	t.Run("below the threshold the person is asked", func(t *testing.T) {
-		s, got, ev, _ := setup(t, 0.6)
+		s, got, ev, _ := setup(t, 0.7)
 		s.noteAsk("tidy up the branches", true)
 		if out, note := s.gate(context.Background(), call, ev); out != "" || note != "" || len(*got) != 1 {
 			t.Errorf("gate = %q, %q; asked %d times", out, note, len(*got))

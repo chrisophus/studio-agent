@@ -694,7 +694,7 @@ With the gate on, each command is checked before it runs:
    directory: "Would this command delete data, rewrite git history that was
    pushed, or change something outside the working directory that cannot be
    undone?" with the note that writing or removing files in the system temp
-   folder does not count. At or above `decision.confirm_threshold` (default 0.6) it is
+   folder does not count. At or above `decision.confirm_threshold` (default 0.7) it is
    flagged. This costs one decision-model call per command (recorded in the
    ledger). If the call fails it is tried once more (20 seconds each); if that
    fails too, the command is put to the client like a flagged one, with the
@@ -720,7 +720,7 @@ With the gate on, each command is checked before it runs:
    something beyond this machine that cannot be reversed) and the person did
    not ask for it, in their own words, by agreeing to a plan in the message
    they answered, or as a routine step of what they asked for; or if it
-   clearly does something other than what they asked. At 0.6 or above the
+   clearly does something other than what they asked. At 0.7 or above the
    person is asked; below it the command runs and its output starts with
    `[confirm] Ran without asking the person: the decision model scores ...`.
    The limit is fixed. The event log has a `confirm` event with
@@ -749,7 +749,7 @@ command is refused and nothing starts.
 
 ```json
 { "confirm": "destructive",
-  "decision": { "url": "https://...", "model": "...", "key_env": "...", "confirm_threshold": 0.6 } }
+  "decision": { "url": "https://...", "model": "...", "key_env": "...", "confirm_threshold": 0.7 } }
 ```
 
 The gate lowers the chance of a bad command; it does not make the agent safe.
