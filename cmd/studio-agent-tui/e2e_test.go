@@ -179,6 +179,15 @@ func (r *rig) type_(s string) {
 	}
 }
 
+// waitConnected waits until the session exists: the prompt is drawn while the
+// program still connects, and a line sent then is refused. The footer names
+// the session's directory only once it is connected.
+func (r *rig) waitConnected() {
+	r.t.Helper()
+	r.waitFor("Message (enter sends")
+	r.waitFor(shortDir(r.cwd))
+}
+
 func (r *rig) waitFor(want string) {
 	r.t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
