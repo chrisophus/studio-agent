@@ -262,7 +262,7 @@ run it. Its ledger line (`"kind": "search"`) carries the tier, the number of
 ## Guidance
 
 Uses of the decision model, each a few cheap yes/no questions: the finish
-checks and the tier choice below, the confirmation gate, and reading
+checks, the hand-off check and the tier choice below, the confirmation gate, and reading
 background jobs' output ("Background jobs"). All do nothing when the config
 has no `decision` block.
 
@@ -309,6 +309,24 @@ tokens, and what share of the context, are old command results, and that
 `$STUDIO_AGENT_SESSION/out` keeps every command's full output. Every check is
 logged as a `trim_check` event, a failed one with its error; errors are also
 ledgered (`trim`) and ignored. It is not affected by `checks`.
+
+**Hand-off check.** Off unless the config has `"auto_sub": true` (and a
+`decision` block). A replay of one session priced a sub-agent on the cheap tier
+at 33% to 52% less than running the same loops in the main agent, almost all
+of it the price gap between models; a sub on the main agent's own tier saved
+little or lost. So the check only suggests the cheap tier. Once per prompt,
+after its second model call, the decision model reads the prompt so far and is
+asked whether the rest is an exploration loop whose details will not be needed
+afterwards (watching CI, polling, digging through logs, searching history,
+reading code to answer a question), and not a merge, a review judgement, a code
+change, or anything that needs the conversation's context. At 0.7 or more the
+next tool results carry a `[harness]` note suggesting
+`studio-agent sub -tier cheap "<task>"`; the harness starts nothing, and the
+model may ignore it. Each check is an `autosub_check` event and a ledger line
+(`autosub`); a failed one is ignored. `-tier cheap` runs on the `cheap` tier,
+which is Haiku 5.5 when the config does not define one. It is off by default
+until the redo rate of cheap subs is measured: see `stats -autosub` under
+"Stats".
 
 **Decision input size.** The decision endpoint refuses more than 32,768 input
 tokens a request, questions included. Inputs are sized to about 90% of that
@@ -374,6 +392,7 @@ studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; k
 studio-agent stats -curve <session dir>       # context size of each model call
 studio-agent version [-json]                  # which build runs: version, commit, modified, commit time, Go version
 studio-agent stats [-json] [-since 24h] [dir ...]  # where sessions spent their time and money
+studio-agent stats -autosub [-autosub-calls 4] [-autosub-model claude-haiku-5-5] [-autosub-extra 1] [dir ...]  # replay: cost and redo rate with long prompts handed to a cheap sub
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
 studio-agent attach <session>                 # acp, through the agent kept running for the session if there is one (see "Keeping the agent running")
@@ -984,9 +1003,10 @@ per event. Every line has `time` (UTC) and `type`:
 | `command` | each command run, written in call order once all the calls of its reply have ended | `turn`, `command` (its first 200 bytes), `seconds`, `exit`, `output_bytes`, `cut` (the model saw only the two ends), `timed_out`, `cancelled`; `by: "person"` on a command the person typed with `!` in the terminal app (no model call; `seconds` is the run alone, with no wait; `studio-agent stats` leaves it out of its command count and time) |
 | `edit` | the model's edit of `transcript.json` is settled | `outcome`: `adopted` (the next request used it), `refused` (the API refused it and it was undone), `unsettled` (the next request failed for another reason, such as a network or server error or a cancel; the edit stays in the transcript but is not measured or watched) or `unusable` (not readable as a transcript); `messages_before`, `bytes_before`, `bytes_after`, and for a usable edit `messages_after`, `first_changed` (the index of the first changed message), and what it took out, in numbers only and never the content: `messages_removed`, `messages_shortened`, `messages_added`; `tool_results`, `assistant_texts` and `user_texts` (how many removed or shortened) with `tool_result_bytes`, `assistant_text_bytes` and `user_text_bytes` (bytes lost; the turn footer is not user text); `image_removed`; `context_before` (tokens the model call before the edit reported), `results_tokens` (an estimate of the tokens of the command results that followed the edit, from their bytes at the conversation's tokens per byte) and, once the next call has answered, `context_after` (the first call after it); on an adopted edit `price_cache_write` and `price_cache_read` (the tier's dollars per million tokens) |
 | `steer` | a message sent to a running prompt (`_meta.steer` on `session/prompt`) was added to the conversation | `length` (of the text), `iteration` (the model call of this prompt it joined) |
-| `sub_start` | a session started a sub-agent (`studio-agent sub`) | `session` (the sub-agent's id), `tier`, `task` (first 200 characters) |
+| `sub_start` | a session started a sub-agent (`studio-agent sub`) | `session` (the sub-agent's id), `tier`, `task` (first 200 characters), `suggested` (a hand-off note was sent earlier in the prompt) |
 | `unsteer` | the client took back a steer the model had not read (`_studio-agent/unsteer`) | `length` |
-| `sub_end` | that sub-agent's first turn ended | `session`, `stop`, `turns`, `cost` |
+| `sub_end` | that sub-agent's first turn ended | `session`, `stop`, `turns`, `cost`, `suggested`, and when both prices are known `main_cost` (its tokens at the parent's model prices) and `saved_usd` (`main_cost` less `cost`; an estimate that leaves out the smaller context the parent keeps) |
+| `autosub_check` | the decision model was asked whether the prompt is a loop to hand to a cheap sub-agent (`auto_sub`) | `p`, `threshold`, `turn`, `input_bytes`, `input_tokens`, `cost`, `flagged` (a note was sent), `error` |
 | `steer_kept` | a prompt ended with steers still queued; they are saved with the session and a turn is started for them | `count`, `note` |
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
@@ -1016,6 +1036,22 @@ starts with a `start` event that has the commit, and each `prompt` start event
 in `events.jsonl` has it too.
 
 ### Stats
+
+`studio-agent stats -autosub [dir ...]` replays the sessions' prompts with
+the hand-off (see "Hand-off check"): each prompt with at least
+`-autosub-calls` (4) model calls keeps its first call in the main loop and
+hands the rest to a sub-agent on `-autosub-model` (Haiku 5.5, list prices).
+The sub starts with 5k tokens of context, grows by what the main loop added,
+needs `-autosub-extra` (1) times the main loop's calls, and hands back 1.5k
+tokens, which the main loop reads in one more call; later calls read the
+loop's output no more, until the context next drops. It prints the main
+loop's cost without and with (sessions with an unpriced model are left out;
+sub-agent sessions are not counted twice, `-since` does not apply), and, from
+the `sub_start`/`sub_end` events of sessions where subs really ran, the
+number of subs, their cost, the estimated saving, and the redo rate: the
+share of subs that did not end with `stop: end`. A sub that ended cleanly but
+whose work the main agent repeated is not seen in the log. `-json` prints it
+all.
 
 `studio-agent stats` reads every session under `$STUDIO_AGENT_HOME/sessions`,
 or the directories given, each a session or a directory of sessions, and

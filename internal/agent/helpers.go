@@ -273,7 +273,11 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		if len(task) > subTaskChars {
 			task = CutBytes(task, subTaskChars)
 		}
-		parent.event("sub_start", map[string]any{"session": s.Meta.ID, "tier": tier, "task": task})
+		start := map[string]any{"session": s.Meta.ID, "tier": tier, "task": task}
+		if parent.autoSubOffered.Load() {
+			start["suggested"] = true
+		}
+		parent.event("sub_start", start)
 		if parent.subHost != nil {
 			ctx, ev, done = parent.subHost.SubStart(ctx, parent, s, req.Text, tier)
 		}
@@ -292,6 +296,12 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		end := map[string]any{"session": s.Meta.ID, "stop": stop, "turns": s.Meta.Turn, "cost": s.Cost()}
 		if byDriver {
 			end["by"] = "driver"
+		}
+		if parent.autoSubOffered.Load() {
+			end["suggested"] = true
+		}
+		if mainCost, saved, ok := subSaving(parent, s); ok {
+			end["main_cost"], end["saved_usd"] = mainCost, saved
 		}
 		parent.event("sub_end", end)
 	}

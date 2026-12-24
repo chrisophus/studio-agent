@@ -162,7 +162,8 @@ func usage() {
                                           its reply (-nowait: the reply arrives later)
   studio-agent about                      what this agent is, its models, commands and sandbox
   studio-agent version [-json]
-  studio-agent stats [-json] [-since 24h] [dir ...]
+  studio-agent stats [-json] [-since 24h] [-autosub] [dir ...]
+                                          (-autosub: what long prompts would cost handed to a cheap sub)
                                           (-curve <session>: context size of each model call)
                                           one row per session: prompts, calls, cost, time;
                                           dir is a session or a directory of sessions
@@ -636,6 +637,10 @@ func cmdStats(args []string) error {
 	asJSON := fs.Bool("json", false, "print the sessions and their totals as JSON")
 	curve := fs.String("curve", "", "print the context size of each model call of this session")
 	sinceFlag := fs.String("since", "", "only sessions active within this long, such as 24h or 7d")
+	autosub := fs.Bool("autosub", false, "replay the sessions with long prompts handed to a cheap sub-agent, and report cost and redo rate")
+	minCalls := fs.Int("autosub-calls", stats.DefaultReplay.MinCalls, "with -autosub: hand off prompts with at least this many model calls")
+	subModel := fs.String("autosub-model", stats.DefaultReplay.SubModel, "with -autosub: the model the sub-agent runs on")
+	extra := fs.Float64("autosub-extra", stats.DefaultReplay.Extra, "with -autosub: how many times the calls the main loop made the sub needs")
 	_ = fs.Parse(args)
 	if *curve != "" {
 		return stats.WriteCurve(os.Stdout, *curve)
@@ -650,6 +655,23 @@ func cmdStats(args []string) error {
 		if home := filepath.Join(agent.Home(), "sessions"); dirExists(home) {
 			paths = []string{home}
 		}
+	}
+	if *autosub {
+		o := stats.DefaultReplay
+		o.MinCalls, o.SubModel, o.Extra = *minCalls, *subModel, *extra
+		r, err := stats.ReplayAutoSub(paths, o)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			b, err := json.MarshalIndent(r, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
+		}
+		return stats.WriteReplay(os.Stdout, r)
 	}
 	rep, err := stats.Collect(paths, since)
 	if err != nil {

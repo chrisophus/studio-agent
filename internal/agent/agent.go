@@ -298,6 +298,11 @@ type Session struct {
 	// trimPending is the trim note waiting for the next tool results (see
 	// checkTrim).
 	trimPending string
+	// autoSubPending is the hand-off note waiting for the next tool results
+	// (see checkAutoSub); autoSubOffered is set once one was sent this prompt,
+	// for the sub_start event.
+	autoSubPending string
+	autoSubOffered atomic.Bool
 	// lastUsage is the last model call's tokens, for the status line.
 	lastUsage llm.Usage
 	// lastPromptOK is whether the last prompt ended with the model's reply,
@@ -1469,7 +1474,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	}
 	s.compactIdle(ctx, request, ev)
 	s.checkTrim(ctx)
+	s.autoSubPending = ""
+	s.autoSubOffered.Store(false)
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
+	promptStart := len(s.messages) - 1
 	if err := s.save(); err != nil {
 		return Result{}, err
 	}
@@ -1695,6 +1703,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		cancelled := ctx.Err() != nil
 		tick()
+		s.checkAutoSub(ctx, promptTurns, promptStart)
 
 		note := ""
 		edited, stat, editErr := s.readEdit(before)
@@ -1732,6 +1741,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// After an edit the context figure is stale until the next call.
 			note += s.takeTrimNote()
 		}
+		note += s.takeAutoSubNote()
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()
