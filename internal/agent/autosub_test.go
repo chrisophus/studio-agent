@@ -132,3 +132,33 @@ func TestSubEndLogsWhatTheHandOffSaved(t *testing.T) {
 		t.Errorf("sub_end %+v: want the saving about equal to the sub's cost", *end)
 	}
 }
+
+// The check finds the prompt's first message by content: when earlier messages
+// were dropped after the prompt began (a compaction or an adopted edit), the
+// decision model still reads this prompt, from its text on, and not what came
+// before it.
+func TestAutoSubReadsFromThePromptEvenWhenEarlierMessagesWereDropped(t *testing.T) {
+	f := fakellm.New(t)
+	d := autoSubDecisions(t, 0.9)
+	cfg := guidedConfig(t, f, nil, d)
+	cfg.AutoSub = true
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := s.client.UserMessage("PROMPT-TEXT watch CI", nil)
+	// At prompt start the prompt sat at index 3; two earlier messages are gone.
+	s.messages = append(s.messages,
+		s.client.UserMessage("EARLIER-ONE", nil),
+		prompt,
+		s.client.UserMessage("FIRST-COMMAND-RESULT", nil))
+	s.checkAutoSub(context.Background(), autoSubAfter, prompt)
+	inputs, _ := d.Calls()
+	if len(inputs) != 1 {
+		t.Fatalf("%d questions, want 1", len(inputs))
+	}
+	in := inputs[0]
+	if !strings.Contains(in, "PROMPT-TEXT") || !strings.Contains(in, "FIRST-COMMAND-RESULT") || strings.Contains(in, "EARLIER-ONE") {
+		t.Errorf("the decision model was given %q: want this prompt's text and first result, not earlier messages", in)
+	}
+}

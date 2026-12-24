@@ -2,8 +2,11 @@ package stats
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
+
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 func modelEvent(ctx int) string {
@@ -58,5 +61,35 @@ func TestReplayLeavesOutUnpricedModelsAndUnknownSubModel(t *testing.T) {
 	o.SubModel = "mystery"
 	if _, err := ReplayAutoSub([]string{dir}, o); err == nil {
 		t.Error("an unpriced sub model should be refused")
+	}
+}
+
+// Two long prompts back to back, with no drop in context between them: the
+// second is replaced by its sub in full, so what the first one removed from the
+// context must not be taken off its calls again.
+func TestReplayDoesNotSubtractTwiceAcrossBackToBackHandedOffPrompts(t *testing.T) {
+	call := func(ctx int64) replayCall {
+		return replayCall{usage: llm.Usage{In: 10, CacheRead: ctx, CacheWrite: 200, Out: 100}, model: "claude-sonnet-5-5"}
+	}
+	first := []replayCall{call(20000), call(23000), call(26000), call(29000)}
+	second := []replayCall{call(30000), call(33000), call(36000), call(39000)}
+	o := DefaultReplay
+	o.MinCalls = 3
+	price := llm.Model{Model: o.SubModel}.PriceOf()
+	run := func(calls []replayCall, bounds [][2]int) (base, with float64) {
+		var handed int
+		base, with, ok := replaySession(calls, bounds, o, price, &handed)
+		if !ok {
+			t.Fatal("unpriced model")
+		}
+		return base, with
+	}
+	b1, w1 := run(first, [][2]int{{0, 4}})
+	b2, w2 := run(second, [][2]int{{0, 4}})
+	both := append(append([]replayCall{}, first...), second...)
+	b, w := run(both, [][2]int{{0, 4}, {4, 8}})
+	want := b + (w1 - b1) + (w2 - b2)
+	if math.Abs(w-want) > 1e-9 {
+		t.Errorf("with = %.6f, want %.6f: each handed-off prompt's saving counts once", w, want)
 	}
 }
