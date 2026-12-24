@@ -415,7 +415,12 @@ func TestResumeByPathAndDifferingCNotes(t *testing.T) {
 	first, second := resumeRig(t, func(sid string) string { return "/some/where/sessions/" + sid + "/" }, true)
 	second.waitFor("first answer")
 	second.waitFor("is ignored")
-	second.waitFor(first.cwd)
+	// The footer shortens a directory that does not fit, so wait for its last
+	// part and check the whole path in the model.
+	second.waitFor(filepath.Base(first.cwd))
+	if second.m.sessionCwd != first.cwd {
+		t.Fatalf("directory %q, want %q", second.m.sessionCwd, first.cwd)
+	}
 }
 
 func TestSessionID(t *testing.T) {
