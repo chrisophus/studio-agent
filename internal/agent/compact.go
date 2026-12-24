@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -201,9 +202,19 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 	}
 	var messages []json.RawMessage
 	var thought string
+	// Compaction loses the older turns for good unless they are kept. The
+	// copy is made before the notes message so that it can name the file.
+	saved, savedDone := "", false
+	save := func() {
+		if !savedDone {
+			savedDone = true
+			saved = s.saveConversation(s.messages, fmt.Sprintf("-compact%d", s.Meta.Compactions+1))
+		}
+	}
 	switch {
 	case cut > 0 && err == nil:
-		first := s.client.UserMessage(summary, nil)
+		save()
+		first := s.client.UserMessage(summary+savedNote(saved), nil)
 		messages = s.client.StripThinking(append([]json.RawMessage{first}, s.messages[cut:]...), 0)
 		f["messages_removed"], f["summary_bytes"], f["summary_by"], f["turns_kept"] = cut, len(summary), by, turnsKept
 		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%): the %d earlier messages were replaced by notes of %d bytes (written by the %s model), and the last %d turns kept.\n",
@@ -254,9 +265,9 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 		thought = fmt.Sprintf("The context was at %d of %d tokens (%d%%) and %s: the oldest command results were cut to their first and last %d bytes instead (%d bytes saved).\n",
 			before, limit, pct, why, compactKeepBytes, saved)
 	}
-	// Compaction loses the older turns for good unless they are kept.
-	if rel := s.saveConversation(s.messages, fmt.Sprintf("-compact%d", s.Meta.Compactions+1)); rel != "" {
-		f["saved"] = rel
+	save()
+	if saved != "" {
+		f["saved"] = saved
 	}
 	s.messages = messages
 	s.Meta.Compactions++
@@ -273,6 +284,19 @@ func (s *Session) compact(ctx context.Context, ev Events, note string, byDriver 
 	}
 	_ = s.save()
 	return res, true
+}
+
+// savedNote ends the message that replaces compacted turns: where the
+// conversation before the cut is, so that it is searched before anything is
+// re-read or re-run. rel is the saved copy relative to the session directory;
+// when it is empty (the save failed) no file is named, only out/.
+func savedNote(rel string) string {
+	where := "Each command's full output stays in $" + SessionEnv + "/out"
+	if rel != "" {
+		where = "The full conversation before this point is in $" + SessionEnv + "/" + filepath.ToSlash(rel) +
+			" (earlier compactions' copies are beside it in $" + SessionEnv + "/edits), and each command's full output stays in $" + SessionEnv + "/out"
+	}
+	return "\n\n" + where + ". Search them (grep, or studio-agent ask -tier cheap with the file on stdin) before re-reading or re-running something."
 }
 
 // summarize writes the note that replaces messages. The loop's own model is

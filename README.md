@@ -771,6 +771,15 @@ $STUDIO_AGENT_SESSION/out.` So the model can judge an edit by its real cost,
 and an edit loses nothing for good: the conversation as it was is saved in
 `edits/` before each one.
 
+A compaction saves the conversation the same way, as
+`edits/NNNN-compactN.json`, before the notes message is built, and that
+message ends with where it is: `The full conversation before this point is in
+$STUDIO_AGENT_SESSION/edits/NNNN-compactN.json (earlier compactions' copies
+are beside it in $STUDIO_AGENT_SESSION/edits), and each command's full output
+stays in $STUDIO_AGENT_SESSION/out. Search them … before re-reading or
+re-running something.` When the save fails the line names only `out`.
+`studio-agent about` mentions `edits/` too.
+
 With `--sandbox`, the system prompt lists only the tools that run inside the
 box (each is tried there once, when the session starts) and states the box's
 rules in one sentence: where commands may write, and that `/tmp` is private
