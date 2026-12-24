@@ -133,12 +133,14 @@ test_changed() {
 }
 
 test_tui_long_tmpdir() {
-  local long rc
-  long="$(mktemp -d)/$(printf 'long-tmpdir-%.0s' 1 2 3 4)" || return 1
-  mkdir -p "$long" || return 1
+  local base long rc
+  base="$(mktemp -d)" || return 1
+  [ -n "$base" ] && [ -d "$base" ] || return 1
+  long="$base/$(printf 'long-tmpdir-%.0s' 1 2 3 4)"
+  mkdir -p "$long" || { rm -rf "$base"; return 1; }
   TMPDIR="$long" go test ./cmd/studio-agent-tui/
   rc=$?
-  rm -rf "$(dirname "$long")"
+  rm -rf "$base"
   return "$rc"
 }
 
