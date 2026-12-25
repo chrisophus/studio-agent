@@ -51,6 +51,19 @@ jobs:
         run: go build ./...
       - name: Test
         run: go test -race -count=1 ./...
+      # Screen text depends on width and environment: the footer shortens a long
+      # directory, so a test that waits for a full t.TempDir() path passes only
+      # where the temporary directory is short. Run the TUI tests with a long one.
+      - name: TUI tests with a long TMPDIR
+        run: |
+          # Pad to 60 characters, no more: a unix socket path under it must
+          # stay within 108 bytes.
+          long="$RUNNER_TEMP"
+          pad=$((59 - ${#long}))
+          if [ "$pad" -ge 1 ]; then long="$long/$(printf '%*s' "$pad" '' | tr ' ' x)"; fi
+          mkdir -p "$long"
+          [ "${#long}" -ge 60 ]
+          TMPDIR="$long" go test -count=1 ./cmd/studio-agent-tui/
       - name: GoReleaser config
         uses: goreleaser/goreleaser-action@v6
         with:
