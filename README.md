@@ -238,7 +238,8 @@ command.
   items as the API gave them (reasoning, message, function calls). Results
   are `{"role": "tool", "tool_call_id": ..., "content": ...}` entries, as on
   chat completions. The agent lays these out as input items when it sends
-  them. When the transcript is edited or the session moves to another model,
+  them. The system prompt of a Responses tier describes this layout, since
+  an edit that puts a bare item at the top level is refused. When the transcript is edited or the session moves to another model,
   the reasoning items after the change are dropped, with the ids of the items
   beside them.
 - Not there: `search` (it uses Anthropic's search tool, so it needs an

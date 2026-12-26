@@ -82,8 +82,14 @@ func (s *Session) setTier(tier string, setup Setup) error {
 	if s.Meta.Previous != "" {
 		previous = fmt.Sprintf(previousPrompt, PreviousEnv)
 	}
+	// A client that keeps the conversation in a shape of its own says so,
+	// or the model edits the file as if it were the API's input.
+	layout := ""
+	if l, ok := client.(llm.Layouter); ok {
+		layout = l.Layout(transcriptRef)
+	}
 	s.Meta.System = systemPrompt(s.Meta.Mode, transcriptRef, client.ImagePart(), selfName(), tiers,
-		s.cfg.Decision != nil && !setup.NoHelpers, !setup.NoHelpers && SearchTier(s.cfg) != "", mcp, previous, setup.Project, s.cfg.Instructions, setup.Instructions)
+		s.cfg.Decision != nil && !setup.NoHelpers, !setup.NoHelpers && SearchTier(s.cfg) != "", mcp, layout, previous, setup.Project, s.cfg.Instructions, setup.Instructions)
 	s.Meta.System = s.fitPromptToSandbox(s.Meta.System)
 	return nil
 }

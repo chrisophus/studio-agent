@@ -32,6 +32,18 @@ func (c *responsesClient) ImagePart() string {
 	return `{"type":"input_image","image_url":"data:image/png;base64,<base64>"} in a user message's content array`
 }
 
+// Layout tells the model how the conversation is kept. It knows the Responses
+// input items; the entries around them are this client's, and an edit that
+// leaves an item outside one is refused when the file is read back.
+func (c *responsesClient) Layout(path string) string {
+	return path + ` is not the Responses API's input list. It is a JSON array of entries, each an object with a role: ` +
+		`{"role":"user","content":...} for a user message; ` +
+		`{"role":"assistant","output":[...]} for one reply of yours, where output holds that reply's items as the API returned them (reasoning, message, function_call); ` +
+		`{"role":"tool","tool_call_id":"<the function_call's call_id>","content":"<text>"} for a command's result. ` +
+		`The framework turns these into input items when it sends them. When you edit the file, keep every top-level entry in one of these three shapes: ` +
+		`an edit that puts a bare item (function_call_output, function_call, reasoning) at the top level is refused. Keep each function_call together with its result.`
+}
+
 func (c *responsesClient) UserMessage(text string, images []Image) json.RawMessage {
 	if len(images) == 0 {
 		return mustJSON(map[string]any{"role": "user", "content": text})

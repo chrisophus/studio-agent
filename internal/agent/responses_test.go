@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/fakellm"
 	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
@@ -145,5 +146,52 @@ EOF`
 	}
 	if _, ok := in[4]["id"]; ok {
 		t.Errorf("a call whose reasoning was removed kept its id: %v", in[4])
+	}
+}
+
+// A Responses tier's system prompt describes how the transcript is kept; the
+// other formats keep the API's own messages and say nothing.
+func TestResponsesPromptDescribesTheTranscript(t *testing.T) {
+	s := responsesSession(t, &responsesFake{})
+	for _, want := range []string{
+		"$STUDIO_AGENT_SESSION/transcript.json is not the Responses API's input list",
+		`{"role":"assistant","output":[...]}`,
+		`{"role":"tool","tool_call_id":"<the function_call's call_id>","content":"<text>"}`,
+	} {
+		if !strings.Contains(s.Meta.System, want) {
+			t.Errorf("system prompt lacks %q", want)
+		}
+	}
+	a := newSession(t, fakellm.New(t))
+	if strings.Contains(a.Meta.System, "input list") {
+		t.Errorf("an Anthropic session's prompt describes the Responses layout")
+	}
+}
+
+// The layout the prompt gives is the one the framework accepts: an edit in
+// those shapes is sent, and a bare item at the top level is refused.
+func TestResponsesEditShapes(t *testing.T) {
+	for _, tc := range []struct{ name, entry, want string }{
+		{"wrapped", `{"role": "tool", "tool_call_id": "c0", "content": "short"}`, "short"},
+		{"bare", `{"type": "function_call_output", "call_id": "c0", "output": "short"}`, "one\n[exit code: 0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edit := `python3 - <<'EOF'
+import json, os
+p = os.environ["STUDIO_AGENT_SESSION"] + "/transcript.json"
+m = json.load(open(p))
+m[2] = json.loads('` + tc.entry + `')
+json.dump(m, open(p, "w"))
+EOF`
+			f := &responsesFake{commands: []string{"echo one", edit}}
+			s := responsesSession(t, f)
+			if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := f.inputs[2][3]["output"].(string)
+			if f.inputs[2][3]["type"] != "function_call_output" || !strings.Contains(out, tc.want) {
+				t.Errorf("first result as sent = %v", f.inputs[2][3])
+			}
+		})
 	}
 }

@@ -385,6 +385,13 @@ type Client interface {
 	History(messages []json.RawMessage) []Part
 }
 
+// Layouter is a Client that keeps the conversation in a shape other than its
+// API's own input. Layout describes that shape, for the system prompt of a
+// model that may edit the file at path.
+type Layouter interface {
+	Layout(path string) string
+}
+
 // WebSearchTool is the type of Anthropic's web search server tool.
 const WebSearchTool = "web_search_20260209"
 
