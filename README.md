@@ -151,8 +151,9 @@ token, sent as a bearer token. A decision model whose `key_env` is
 bearer token), and commands get neither.
 
 Each tier names a wire format, so any tier can go through an LLM proxy:
-`"api": "anthropic"` posts to `{base_url}/v1/messages` (or to `base_url` itself when it already ends in `/messages`, for a relay that serves the endpoint at its own path), and `"api": "openai"`
-posts to `{base_url}/chat/completions`. Both stream the reply, so a long one
+`"api": "anthropic"` posts to `{base_url}/v1/messages` (or to `base_url` itself when it already ends in `/messages`, for a relay that serves the endpoint at its own path), `"api": "openai"`
+posts to `{base_url}/chat/completions`, and `"api": "responses"` posts to
+`{base_url}/responses` (see "The Responses format" below). All stream the reply, so a long one
 does not run into a proxy's timeout; chat completions asks for
 `stream_options.include_usage` to get the token counts. Keys are named by
 environment variable and never stored in the file.
@@ -172,8 +173,8 @@ error says to set `key_env`.
 }
 ```
 
-Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks), `stream` (`"off"`
-asks a chat completions proxy that cannot stream for the whole reply),
+Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks; a Responses tier asks for them only with `"on"`), `stream` (`"off"`
+asks a chat completions or Responses proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
 know; `cache_write_1h` sets the one-hour cache write price; `long` is optional
 and gives the rates for a request whose prompt, input plus cache-read plus
@@ -206,6 +207,47 @@ Two providers behind one relay:
   "cheap":  {"api": "openai", "base_url_env": "RELAY_OPENAI", "key_env": "RELAY_TOKEN", "model": "gpt-6-luna"}
 }}
 ```
+
+**The Responses format.** `"api": "responses"` is OpenAI's Responses API, for
+OpenAI's models and any provider that serves the same endpoint. With no `base_url` it posts to
+`https://api.openai.com/v1/responses`; a `base_url` that already ends in
+`/responses` is used as given.
+
+```json
+{"tiers": {
+  "strong": {"api": "responses", "key_env": "OPENAI_API_KEY", "model": "<an OpenAI model>", "effort": "high",
+             "price": {"in": 0, "out": 0, "cache_read": 0}}
+}}
+```
+
+What it does that `"api": "openai"` does not: the model's reasoning is kept
+between the calls of a turn. Every request sends `store: false` and
+`include: ["reasoning.encrypted_content"]`, so nothing is stored with OpenAI
+and each reply carries its reasoning in a form only the API can read; the
+agent keeps it in the transcript and sends it back with the next request. On
+chat completions a reasoning model starts its thinking over after each
+command.
+
+- `effort` is sent as `reasoning.effort`. `"thinking_display": "on"` adds
+  `reasoning.summary: "auto"`, so a client can show the thinking; it is off by
+  default because some accounts are refused summaries.
+- `"thinking": "off"` leaves `reasoning` and `include` out, for a model or a
+  relay that refuses them. Reasoning is then not sent back.
+- `transcript.json` holds one entry for each reply,
+  `{"role": "assistant", "output": [...]}`, whose `output` is the reply's
+  items as the API gave them (reasoning, message, function calls). Results
+  are `{"role": "tool", "tool_call_id": ..., "content": ...}` entries, as on
+  chat completions. The agent lays these out as input items when it sends
+  them. When the transcript is edited or the session moves to another model,
+  the reasoning items after the change are dropped, with the ids of the items
+  beside them.
+- Not there: `search` (it uses Anthropic's search tool, so it needs an
+  Anthropic tier), `cache_ttl` (OpenAI's prompt cache has no marks), and the
+  requests that reuse a warm Anthropic cache (suggestions and the warm
+  compaction summary). The transcript of a session cannot move between this
+  format and another one.
+- The price table knows only `gpt-6-luna`; give any other model a `price`, or
+  its calls count as $0.
 
 `cache_ttl` is how long Anthropic keeps the prompt cache: `"5m"` (the default)
 or `"1h"`. With `"1h"` both cache marks, on the system prompt and on the last

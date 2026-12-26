@@ -762,7 +762,7 @@ func firstUserText(path string) string {
 			}
 			_ = json.Unmarshal(m.Content, &blocks)
 			for _, b := range blocks {
-				if b.Type == "text" && b.Text != "" {
+				if (b.Type == "text" || b.Type == "input_text") && b.Text != "" {
 					text = b.Text
 					break
 				}

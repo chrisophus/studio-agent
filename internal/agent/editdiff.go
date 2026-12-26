@@ -35,8 +35,8 @@ type resultInfo struct {
 	n  int
 }
 
-// msgInfo is the part of a message that an edit can remove. It reads both the
-// Anthropic and the chat completions formats.
+// msgInfo is the part of a message that an edit can remove. It reads the
+// Anthropic, chat completions and Responses formats.
 type msgInfo struct {
 	role    string
 	results []resultInfo
@@ -93,14 +93,14 @@ func inspect(m json.RawMessage) msgInfo {
 	}
 	for _, b := range blocks {
 		switch b.Type {
-		case "text":
+		case "text", "input_text":
 			// The turn footer is the framework's, not the user's text.
 			if !strings.HasPrefix(b.Text, footerMark) {
 				info.text += len(b.Text)
 			}
 		case "tool_result":
 			info.results = append(info.results, resultInfo{b.ToolUseID, textLen(b.Content)})
-		case "image", "image_url":
+		case "image", "image_url", "input_image":
 			info.images++
 		}
 	}
