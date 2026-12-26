@@ -34,6 +34,12 @@ func (c *openaiClient) UserMessage(text string, images []Image) json.RawMessage 
 }
 
 func (c *openaiClient) ToolResults(calls []ToolCall, outputs []string, note string) []json.RawMessage {
+	return toolMessages(calls, outputs, note)
+}
+
+// toolMessages answers each call with a message of role tool, the note on the
+// last one. The Responses client keeps results in the same shape.
+func toolMessages(calls []ToolCall, outputs []string, note string) []json.RawMessage {
 	var out []json.RawMessage
 	for i, call := range calls {
 		text := outputs[i]

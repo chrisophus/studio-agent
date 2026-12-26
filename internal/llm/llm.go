@@ -18,8 +18,9 @@ import (
 
 // Model is one configured model: where it lives, how to pay for it.
 type Model struct {
-	// API is the wire format: "anthropic" (POST {base}/v1/messages) or
-	// "openai" (POST {base}/chat/completions).
+	// API is the wire format: "anthropic" (POST {base}/v1/messages),
+	// "openai" (POST {base}/chat/completions) or "responses" (POST
+	// {base}/responses, OpenAI's Responses format).
 	API     string `json:"api"`
 	BaseURL string `json:"base_url"`
 	// BaseURLEnv names an environment variable holding the address. When
@@ -34,14 +35,18 @@ type Model struct {
 	Model     string `json:"model"`
 	Effort    string `json:"effort,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
-	// Thinking "off" leaves the thinking field out of Anthropic requests.
+	// Thinking "off" leaves the thinking field out of Anthropic requests,
+	// and the reasoning fields out of Responses requests.
 	Thinking string `json:"thinking,omitempty"`
-	// Stream "off" asks the chat completions format for the reply whole,
-	// for a proxy that cannot stream. Anthropic replies always stream.
+	// Stream "off" asks the chat completions and Responses formats for the
+	// reply whole, for a proxy that cannot stream. Anthropic replies always
+	// stream.
 	Stream string `json:"stream,omitempty"`
 	// ThinkingDisplay is "off" to leave reasoning summaries out of the
 	// replies; by default an Anthropic tier asks for them, so a client can
-	// show what the model is thinking. Only Anthropic tiers take it.
+	// show what the model is thinking. A Responses tier asks for them only
+	// when this is "on": some accounts are refused them. Chat completions
+	// tiers do not take it.
 	ThinkingDisplay string `json:"thinking_display,omitempty"`
 	// CacheTTL is how long Anthropic keeps the prompt cache: "5m" (the
 	// default) or "1h", for sessions whose commands run longer than five
@@ -380,6 +385,13 @@ type Client interface {
 	History(messages []json.RawMessage) []Part
 }
 
+// Layouter is a Client that keeps the conversation in a shape other than its
+// API's own input. Layout describes that shape, for the system prompt of a
+// model that may edit the file at path.
+type Layouter interface {
+	Layout(path string) string
+}
+
 // WebSearchTool is the type of Anthropic's web search server tool.
 const WebSearchTool = "web_search_20260209"
 
@@ -579,8 +591,10 @@ func New(m Model) (Client, error) {
 		return &anthropicClient{m: m}, nil
 	case "openai":
 		return &openaiClient{m: m}, nil
+	case "responses":
+		return &responsesClient{m: m}, nil
 	}
-	return nil, fmt.Errorf("unknown api %q for model %s (want anthropic or openai)", m.API, m.Model)
+	return nil, fmt.Errorf("unknown api %q for model %s (want anthropic, openai or responses)", m.API, m.Model)
 }
 
 // BashTool is the one tool the agent has.
