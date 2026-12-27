@@ -227,6 +227,22 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		if err := os.Chtimes(index, fi.ModTime(), fi.ModTime()); err != nil {
 			return "", err
 		}
+		// A split index (core.splitIndex) names sharedindex.<sha> files that
+		// git looks for beside the index, in the git directory.
+		old, _ := filepath.Glob(filepath.Join(s.undoGitDir(), "sharedindex.*"))
+		for _, f := range old {
+			_ = os.Remove(f)
+		}
+		shared, _ := filepath.Glob(filepath.Join(filepath.Dir(own), "sharedindex.*"))
+		for _, f := range shared {
+			data, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(s.undoGitDir(), filepath.Base(f)), data, 0o600); err != nil {
+				return "", err
+			}
+		}
 	}
 	defer os.Remove(index)
 	out, err := s.undoGit(ctx, root, objects, nil, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, paths...)...)
