@@ -1,0 +1,371 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Undo puts back the files a turn changed. An interactive session in a git
+// repository has the work tree recorded as a git tree before and after each
+// prompt. The trees are made with an index and an object store of the
+// session's own (<session>/undo), so the repository's index, history and
+// objects are not touched. Ignored files, files outside the repository and the
+// insides of submodules are not recorded.
+
+const (
+	undoDir  = "undo"
+	undoFile = "turns.json"
+	// maxUndo is how many turns can be undone.
+	maxUndo = 20
+	// maxUndoUntracked bounds the untracked files a snapshot copies: past it
+	// (a data set nobody ignored) the turn is not recorded.
+	maxUndoUntracked = 50 << 20
+	undoTimeout      = 15 * time.Second
+	emptyTreeMode    = "000000"
+	submoduleMode    = "160000"
+)
+
+// undoTurn is a turn that changed files: the work tree before and after it.
+type undoTurn struct {
+	Root    string `json:"root"`
+	Before  string `json:"before"`
+	After   string `json:"after"`
+	Head    string `json:"head,omitempty"` // the commit before the turn
+	HeadEnd string `json:"head_end,omitempty"`
+	Request string `json:"request"`
+}
+
+// UndoResult is what Undo put back.
+type UndoResult struct {
+	// Files are the paths put back, relative to the repository's root.
+	Files []string `json:"files"`
+	// Request is the start of the message whose turn was undone.
+	Request string `json:"request"`
+	// Committed says the turn moved HEAD; its commits are left in place.
+	Committed bool `json:"committed"`
+	// Left is how many earlier turns can still be undone.
+	Left int `json:"left"`
+}
+
+// undoGit runs git in root for the session's undo store. index "" leaves the
+// repository's own index in use, for commands that only read.
+func (s *Session) undoGit(ctx context.Context, root, index, objects string, stdin []byte, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
+	if objects != "" {
+		alt := objects
+		if strings.ContainsRune(alt, os.PathListSeparator) {
+			alt = strconv.Quote(alt) // git reads a quoted path whole
+		}
+		if more := os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"); more != "" {
+			alt += string(os.PathListSeparator) + more
+		}
+		cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.Dir, undoDir, "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+alt)
+	}
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("git %s: %w", args[0], ctx.Err())
+		}
+		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+	}
+	return out, nil
+}
+
+// gitPath is where the repository keeps name ("index", "objects").
+func (s *Session) gitPath(ctx context.Context, root, name string) (string, error) {
+	out, err := s.undoGit(ctx, root, "", "", nil, "rev-parse", "--git-path", name)
+	if err != nil {
+		return "", err
+	}
+	p := strings.TrimRight(string(out), "\r\n")
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	return p, nil
+}
+
+// snapTree records the work tree of root and returns the tree's id.
+func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
+	out, err := s.undoGit(ctx, root, "", "", nil, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", err
+	}
+	var size int64
+	for _, p := range strings.Split(string(out), "\x00") {
+		if fi, err := os.Lstat(filepath.Join(root, p)); p != "" && err == nil && fi.Mode().IsRegular() {
+			size += fi.Size()
+		}
+	}
+	if size > maxUndoUntracked {
+		return "", fmt.Errorf("the repository has %d MB of untracked files (the limit is %d MB)", size>>20, maxUndoUntracked>>20)
+	}
+	objects, err := s.gitPath(ctx, root, "objects")
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(s.Dir, undoDir, "objects"), 0o700); err != nil {
+		return "", err
+	}
+	// Starting from the repository's index, only files changed since it was
+	// written are read. It keeps its time: git reads again any file as new as
+	// the index, whose size and time alone cannot show a change.
+	own, err := s.gitPath(ctx, root, "index")
+	if err != nil {
+		return "", err
+	}
+	index := filepath.Join(s.Dir, undoDir, "index")
+	_ = os.Remove(index)
+	if fi, err := os.Stat(own); err == nil {
+		data, err := os.ReadFile(own)
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(index, data, 0o600); err != nil {
+			return "", err
+		}
+		if err := os.Chtimes(index, fi.ModTime(), fi.ModTime()); err != nil {
+			return "", err
+		}
+	}
+	defer os.Remove(index)
+	if _, err := s.undoGit(ctx, root, index, objects, nil, "add", "-A", "--", "."); err != nil {
+		return "", err
+	}
+	tree, err := s.undoGit(ctx, root, index, objects, nil, "write-tree")
+	return strings.TrimSpace(string(tree)), err
+}
+
+func (s *Session) undoHead(ctx context.Context, root string) string {
+	out, _ := s.undoGit(ctx, root, "", "", nil, "rev-parse", "-q", "--verify", "HEAD")
+	return strings.TrimSpace(string(out))
+}
+
+// beginUndo records the tree before a prompt and returns the function that
+// records it after. A turn that cannot be recorded runs all the same; Undo
+// then says why there is nothing to undo.
+func (s *Session) beginUndo(request string) (end func()) {
+	end = func() {}
+	if s.Meta.Mode != ModeInteractive || s.Meta.Parent != "" || s.undoTooSlow {
+		return end
+	}
+	s.undoWhy = ""
+	if _, off := os.LookupEnv("STUDIO_AGENT_NO_DIFF"); off {
+		s.undoWhy = "STUDIO_AGENT_NO_DIFF is set"
+		return end
+	}
+	fail := func(err error) {
+		s.undoWhy = err.Error()
+		// Do not make every later turn wait as long for nothing.
+		s.undoTooSlow = errors.Is(err, context.DeadlineExceeded)
+		s.event("undo_not_recorded", map[string]any{"error": s.undoWhy})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
+	defer cancel()
+	out, err := s.undoGit(ctx, s.Meta.Cwd, "", "", nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		s.undoWhy = "the session's directory is not in a git repository"
+		return end
+	}
+	t := undoTurn{Root: strings.TrimRight(string(out), "\r\n")}
+	if t.Before, err = s.snapTree(ctx, t.Root); err != nil {
+		fail(err)
+		return end
+	}
+	t.Head = s.undoHead(ctx, t.Root)
+	first, _, _ := strings.Cut(strings.TrimSpace(request), "\n")
+	t.Request = CutBytes(first, 80)
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
+		defer cancel()
+		if t.After, err = s.snapTree(ctx, t.Root); err != nil {
+			fail(err)
+			return
+		}
+		if t.After == t.Before {
+			return
+		}
+		t.HeadEnd = s.undoHead(ctx, t.Root)
+		turns := append(s.undoTurns(), t)
+		if n := len(turns) - maxUndo; n > 0 {
+			turns = turns[n:]
+		}
+		if err := s.saveUndo(turns); err != nil {
+			fail(err)
+		}
+	}
+}
+
+func (s *Session) undoTurns() []undoTurn {
+	var turns []undoTurn
+	if data, err := os.ReadFile(filepath.Join(s.Dir, undoDir, undoFile)); err == nil {
+		_ = json.Unmarshal(data, &turns)
+	}
+	return turns
+}
+
+func (s *Session) saveUndo(turns []undoTurn) error {
+	data, err := json.Marshal(turns)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.Dir, undoDir, undoFile)
+	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// treeChange is a path that differs between two trees.
+type treeChange struct {
+	path             string
+	oldMode, newMode string
+}
+
+func (s *Session) treeDiff(ctx context.Context, root, objects, from, to string) ([]treeChange, error) {
+	out, err := s.undoGit(ctx, root, "", objects, nil, "diff-tree", "-r", "-z", "--raw", "--no-renames", from, to)
+	if err != nil {
+		return nil, err
+	}
+	var changes []treeChange
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		f := strings.Fields(strings.TrimPrefix(fields[i], ":"))
+		if len(f) < 5 {
+			return nil, fmt.Errorf("git diff-tree said %q", fields[i])
+		}
+		changes = append(changes, treeChange{path: fields[i+1], oldMode: f[0], newMode: f[1]})
+	}
+	return changes, nil
+}
+
+// Undo puts the files the last recorded turn changed back to what they held
+// before it. It changes nothing when any of them has changed since, so that
+// work done after the turn is never lost. Commits the turn made stay. The
+// caller makes sure no prompt is running. The model is told with the next
+// prompt.
+func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
+	turns := s.undoTurns()
+	if len(turns) == 0 {
+		if s.undoWhy != "" {
+			return UndoResult{}, fmt.Errorf("nothing to undo: %s", s.undoWhy)
+		}
+		return UndoResult{}, errors.New("nothing to undo: no turn of this session changed files in the repository")
+	}
+	t := turns[len(turns)-1]
+	ctx, cancel := context.WithTimeout(ctx, 4*undoTimeout)
+	defer cancel()
+	objects, err := s.gitPath(ctx, t.Root, "objects")
+	if err != nil {
+		return UndoResult{}, err
+	}
+	changes, err := s.treeDiff(ctx, t.Root, objects, t.Before, t.After)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	now, err := s.snapTree(ctx, t.Root)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	since, err := s.treeDiff(ctx, t.Root, objects, t.After, now)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	res := UndoResult{Files: []string{}, Request: t.Request, Committed: t.Head != t.HeadEnd, Left: len(turns) - 1}
+	touched := map[string]bool{}
+	var restore bytes.Buffer
+	var remove []string
+	for _, c := range changes {
+		if c.oldMode == submoduleMode || c.newMode == submoduleMode {
+			continue
+		}
+		touched[c.path] = true
+		res.Files = append(res.Files, c.path)
+		if c.oldMode == emptyTreeMode {
+			remove = append(remove, c.path)
+		} else {
+			restore.WriteString(c.path + "\x00")
+		}
+	}
+	var drift []string
+	for _, c := range since {
+		if touched[c.path] {
+			drift = append(drift, c.path)
+		}
+	}
+	if len(drift) > 0 {
+		return UndoResult{}, fmt.Errorf("not undone: changed since that turn: %s", listPaths(drift))
+	}
+
+	// Files the turn added go first: one may stand where a directory was.
+	sort.Sort(sort.Reverse(sort.StringSlice(remove)))
+	for _, p := range remove {
+		if err := os.Remove(filepath.Join(t.Root, p)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return UndoResult{}, fmt.Errorf("undone only in part: %w", err)
+		}
+		// The directories it leaves empty go with it; git does not keep them.
+		for d := filepath.Dir(p); d != "."; d = filepath.Dir(d) {
+			if os.Remove(filepath.Join(t.Root, d)) != nil {
+				break
+			}
+		}
+	}
+	if restore.Len() > 0 {
+		index := filepath.Join(s.Dir, undoDir, "index")
+		_ = os.Remove(index)
+		defer os.Remove(index)
+		if _, err := s.undoGit(ctx, t.Root, index, objects, nil, "read-tree", t.Before); err != nil {
+			return UndoResult{}, fmt.Errorf("undone only in part: %w", err)
+		}
+		if _, err := s.undoGit(ctx, t.Root, index, objects, restore.Bytes(), "checkout-index", "-f", "-z", "--stdin"); err != nil {
+			return UndoResult{}, fmt.Errorf("undone only in part: %w", err)
+		}
+	}
+	if err := s.saveUndo(turns[:len(turns)-1]); err != nil {
+		return UndoResult{}, err
+	}
+	s.event("undo", map[string]any{"files": len(res.Files), "committed": res.Committed})
+	note := fmt.Sprintf("[harness] The user undid the file changes of the turn that began %q. These files are back to what they held before it: %s.", t.Request, listPaths(res.Files))
+	if res.Committed {
+		note += " Commits made in that turn are still in the history."
+	}
+	s.typedMu.Lock()
+	s.undone = append(s.undone, note)
+	s.typedMu.Unlock()
+	return res, nil
+}
+
+// undoneNote is what the person undid since the model's last turn, for the
+// next prompt, or "".
+func (s *Session) undoneNote() string {
+	s.typedMu.Lock()
+	defer s.typedMu.Unlock()
+	notes := s.undone
+	s.undone = nil
+	return strings.Join(notes, "\n")
+}
+
+func listPaths(paths []string) string {
+	const most = 20
+	if len(paths) > most {
+		return fmt.Sprintf("%s and %d more", strings.Join(paths[:most], ", "), len(paths)-most)
+	}
+	return strings.Join(paths, ", ")
+}
