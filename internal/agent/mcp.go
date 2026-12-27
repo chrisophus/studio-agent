@@ -128,6 +128,10 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 	}
 	var tmu sync.Mutex
 	var signIn func(name, authURL string)
+	byName := map[string]config.MCPServer{}
+	for _, m := range servers {
+		byName[m.Name] = m
+	}
 	if ev.Thought != nil && s.Meta.Mode == ModeInteractive {
 		// Only a person at the driver is offered sign-in: an unattended session
 		// (a ticket, `run -json`) would wait for nobody, so it reports the
@@ -137,7 +141,7 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 		// It holds no token: a client id, a PKCE challenge and a state.
 		signIn = func(name, authURL string) {
 			tmu.Lock()
-			ev.Thought(fmt.Sprintf("MCP server %s needs sign-in. Open this address in a browser on this machine to allow it (waiting up to %d minutes):\n%s\n", name, int(oauthSignInTimeout.Minutes()), authURL))
+			ev.Thought(fmt.Sprintf("%s needs sign-in. Check that the host fits the server, then open this address in a browser on this machine to allow it (waiting up to %d minutes):\n%s\n", SignInWhere(byName[name], authURL), int(oauthSignInTimeout.Minutes()), authURL))
 			tmu.Unlock()
 			s.mcpEvent("mcp_signin", map[string]any{"server": name})
 		}

@@ -1186,6 +1186,17 @@ anyway). Sign-in is also refused when the protected-resource metadata names a
 is the server's or a parent of it), so a server cannot send the person to sign
 in for another server and be handed that server's token, and when the
 authorization server's metadata names an `issuer` other than the one asked for.
+The agent's own parameters (`resource`, the PKCE challenge, `state`)
+replace any of the same name in the authorization endpoint's query, and the
+other parameters of that query are kept. When the sign-in answer carries `iss`
+(RFC 9207) it must be the authorization server's issuer, or no token request is
+made; when the metadata says answers carry `iss` and one does not, it is
+refused too. A server whose authorization endpoint sends no `iss` cannot be
+protected this way: an MCP server whose metadata points its authorization
+endpoint at another host could receive that host's code. So the thought (and
+`mcp login`) names the MCP server and its host next to the host the person is
+signing in at, "MCP server docs (mcp.example.com), signing in at
+auth.example.com": check that the two belong together.
 Token and registration requests do not follow redirects (a 3xx is an error);
 metadata requests follow one, to an https (or loopback) address. A token that is set by hand in the server's
 `headers` (`Authorization`) is used as it is and never replaced.
@@ -1220,7 +1231,10 @@ metadata requests follow one, to an https (or loopback) address. A token that is
   URL, mode 600 in a mode 700 directory, so a server moved to another URL does
   not get the old one's token. An access token that has expired (or is
   refused with a 401) is renewed with the refresh token, and the new ones
-  saved. Renewal takes a lock file shared between processes and rereads the
+  saved (a renewal request is cut off after 30 seconds). Renewal and
+  `mcp logout` take an flock on a lock file in `mcp-auth` (never deleted, and
+  never taken from a slow holder; `mcp logout` waits for it 30 seconds at most),
+  so a logout during a renewal is not undone. Renewal rereads the token file first and rereads the
   token file first, so sessions that share a server do not spend one
   another's rotated refresh token; a token another session already renewed is
   used. If the file is gone (`mcp logout`), the server needs sign-in again and

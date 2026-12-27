@@ -296,7 +296,7 @@ func TestMCPOAuthSignInUnderASession(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(th.String(), "docs needs sign-in") || !strings.Contains(th.String(), mcp.URL+"/authorize?") {
+	if !strings.Contains(th.String(), "MCP server docs (") || !strings.Contains(th.String(), mcp.URL+"/authorize?") {
 		t.Errorf("thoughts: %s", th.String())
 	}
 	if len(out) != 1 || !strings.Contains(out[0], `"name":"lookup"`) {

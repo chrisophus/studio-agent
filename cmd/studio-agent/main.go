@@ -599,7 +599,7 @@ func cmdMCPAuth(ctx context.Context, verb, name string) error {
 				return nil
 			}
 			err := agent.SignInMCP(ctx, m, func(u string) {
-				fmt.Fprintf(os.Stderr, "Open this address in a browser on this machine to sign in to %s:\n\n%s\n\nWaiting for you to finish...\n", name, u)
+				fmt.Fprintf(os.Stderr, "%s.\nCheck that the host fits the server, then open this address in a browser on this machine:\n\n%s\n\nWaiting for you to finish...\n", agent.SignInWhere(m, u), u)
 			})
 			if err != nil {
 				return err

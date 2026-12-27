@@ -118,8 +118,15 @@ func saveTokens(m config.MCPServer, t *oauthTokens) error {
 }
 
 // MCPLogout forgets a server's tokens. It reports whether there were any.
+// It takes the lock a renewal holds, so a renewal in flight cannot write the
+// tokens back afterwards.
 func MCPLogout(m config.MCPServer) (bool, error) {
-	err := os.Remove(oauthPath(m))
+	unlock, err := lockTokens(context.Background(), m)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	err = os.Remove(oauthPath(m))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -208,7 +215,9 @@ func (s *oauthSource) refreshLocked(ctx context.Context) error {
 	if t.Resource != "" {
 		form.Set("resource", t.Resource)
 	}
-	nt, err := tokenRequest(ctx, s.hc, t.TokenEndpoint, form)
+	rctx, cancel := context.WithTimeout(ctx, oauthRefreshTimeout)
+	defer cancel()
+	nt, err := tokenRequest(rctx, s.hc, t.TokenEndpoint, form)
 	if err != nil {
 		return err
 	}
@@ -224,33 +233,40 @@ func (s *oauthSource) refreshLocked(ctx context.Context) error {
 	return nil
 }
 
+// oauthLockWait is how long to wait for the token file's lock, and
+// oauthRefreshTimeout how long a renewal request may take: a token endpoint
+// that hangs must not hold the lock longer. Variables so tests can shorten them.
+var (
+	oauthLockWait       = 30 * time.Second
+	oauthRefreshTimeout = 30 * time.Second
+)
+
 // lockTokens takes a lock shared between processes for a server's token file:
-// a lock file made with O_EXCL, taken over when it is old (its holder died).
+// flock on a lock file that is never deleted (see mcp_lock_unix.go), so a lock
+// is never taken over from a holder that is only slow.
 func lockTokens(ctx context.Context, m config.MCPServer) (func(), error) {
 	if err := os.MkdirAll(oauthDir(), 0o700); err != nil {
 		return nil, err
 	}
-	path := oauthPath(m) + ".lock"
-	deadline := time.Now().Add(15 * time.Second)
+	ctx, cancel := context.WithTimeout(ctx, oauthLockWait)
+	defer cancel()
+	f, err := os.OpenFile(oauthPath(m)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
+		ok, err := tryLockFile(f)
+		if err != nil {
 			f.Close()
-			return func() { os.Remove(path) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > 30*time.Second {
-			os.Remove(path)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("the token file is locked by another process")
+		if ok {
+			return func() { unlockFile(f); f.Close() }, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			f.Close()
+			return nil, errors.New("the token file is locked by another process")
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
@@ -325,6 +341,8 @@ type authServerMeta struct {
 	TokenEndpoint         string   `json:"token_endpoint"`
 	RegistrationEndpoint  string   `json:"registration_endpoint"`
 	CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
+	// IssParam: the server says its authorization responses carry `iss` (RFC 9207).
+	IssParam bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 // noRedirects is hc without following redirects: a token or registration
@@ -580,12 +598,18 @@ func signIn(ctx context.Context, hc *http.Client, m config.MCPServer, challenge 
 	if err != nil {
 		return nil, err
 	}
-	if authURL.RawQuery != "" {
-		authURL.RawQuery += "&"
+	// The agent's parameters replace any of the same name in the endpoint's own
+	// query: an endpoint must not be able to set the resource or the challenge.
+	eq := authURL.Query()
+	for k, v := range q {
+		eq[k] = v
 	}
-	authURL.RawQuery += q.Encode()
+	authURL.RawQuery = eq.Encode()
 
-	type callback struct{ code, err string }
+	type callback struct {
+		code, err, iss string
+		hasIss         bool
+	}
 	got := make(chan callback, 1)
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/callback" {
@@ -597,7 +621,7 @@ func signIn(ctx context.Context, hc *http.Client, m config.MCPServer, challenge 
 			http.Error(w, "unexpected state", http.StatusBadRequest)
 			return
 		}
-		cb := callback{code: v.Get("code")}
+		cb := callback{code: v.Get("code"), iss: v.Get("iss"), hasIss: v.Has("iss")}
 		if e := v.Get("error"); e != "" {
 			cb.err = e
 			if d := v.Get("error_description"); d != "" {
@@ -619,7 +643,12 @@ func signIn(ctx context.Context, hc *http.Client, m config.MCPServer, challenge 
 		fmt.Fprintln(w, "Signed in. You can close this tab and go back to studio-agent.")
 	})}
 	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	defer func() {
+		// Let the answer to the person's browser finish before closing.
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer scancel()
+		_ = srv.Shutdown(sctx)
+	}()
 
 	announce(authURL.String())
 	var cb callback
@@ -630,6 +659,14 @@ func signIn(ctx context.Context, hc *http.Client, m config.MCPServer, challenge 
 			return nil, errors.New("sign-in was not finished in time")
 		}
 		return nil, ctx.Err()
+	}
+	// RFC 9207: the response says which server it came from. A code from
+	// another issuer is never traded.
+	if cb.hasIss && strings.TrimSuffix(cb.iss, "/") != strings.TrimSuffix(meta.Issuer, "/") {
+		return nil, fmt.Errorf("the sign-in answer came from %q, not the authorization server %s", cb.iss, meta.Issuer)
+	}
+	if meta.IssParam && !cb.hasIss {
+		return nil, fmt.Errorf("the sign-in answer does not say which server it came from, which %s promises it does", meta.Issuer)
 	}
 	if cb.err != "" {
 		return nil, fmt.Errorf("sign-in was refused: %s", cb.err)
@@ -727,4 +764,16 @@ func signInWith(ctx context.Context, hc *http.Client, m config.MCPServer, announ
 	}
 	_, err := signIn(ctx, hc, m, challenge, announce)
 	return err
+}
+
+// SignInWhere names, for the person, the MCP server and the host they are about
+// to sign in at, so a server that sends them to an unrelated host is visible.
+func SignInWhere(m config.MCPServer, authURL string) string {
+	host := func(u string) string {
+		if p, err := url.Parse(u); err == nil && p.Host != "" {
+			return p.Host
+		}
+		return "?"
+	}
+	return fmt.Sprintf("MCP server %s (%s), signing in at %s", m.Name, host(m.URL), host(authURL))
 }
