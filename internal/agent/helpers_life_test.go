@@ -2,10 +2,14 @@ package agent
 
 import (
 	"context"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
 )
 
@@ -78,5 +82,45 @@ func TestHelperEndReasonPutsTheSessionStopFirst(t *testing.T) {
 	stop()
 	if got := helperEndReason(live, closed); got != "session stopped serving helpers" {
 		t.Errorf("session closed, connection closed with it: %q", got)
+	}
+}
+
+// macOS's own temporary directory is long (56 bytes once /var is resolved to
+// /private/var). The fallback socket still fits there, one for each session.
+func TestFallbackHelperSocketFitsInALongTempDir(t *testing.T) {
+	base, err := os.MkdirTemp("/tmp", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base = evalOr(base)
+	tmp := filepath.Join(base, strings.Repeat("t", 56-len(base)-1))
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	home := filepath.Join(base, strings.Repeat("h", 90))
+	t.Setenv("STUDIO_AGENT_HOME", home)
+	seen := map[string]bool{}
+	for _, id := range []string{"20261227-153127-051408d396e64dcf", "20261227-153127-051408d396e64dd0"} {
+		s := &Session{Dir: filepath.Join(home, "sessions", id), cfg: &config.Config{}}
+		if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stop, err := s.serveHelpers(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		if filepath.Dir(s.socket) != evalOr(FallbackHelpersDir()) || seen[s.socket] {
+			t.Errorf("socket %s: want one of its own in %s", s.socket, FallbackHelpersDir())
+		}
+		seen[s.socket] = true
+		conn, err := net.Dial("unix", s.socket)
+		if err != nil {
+			t.Errorf("the socket is not served: %v", err)
+			continue
+		}
+		conn.Close()
 	}
 }
