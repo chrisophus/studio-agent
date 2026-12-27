@@ -85,9 +85,9 @@ the session's own directory, whose `meta.json` (which holds the working
 directory) is read-only again, and so is its `undo` directory (which says what
 `/undo` writes, outside the box), so no session can be rewritten or made to name
 another directory; the git common directory is trusted only when it points back
-at the worktree; the repository's git `config` and `hooks` are read-only (the
-agent runs some git outside the box, such as the undo store, and a config could name a program to run;
-its git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
+at the worktree; the repository's git `config` and `hooks` are read-only (a config could name a program to run;
+the undo store runs git with a git directory of its own in the session's `undo` directory, as `GIT_DIR`, with the repository's root as `GIT_WORK_TREE` and its objects as an alternate, so the repository's `config` is never read by those calls, and what it needs from the repository (root, index, objects, `HEAD`, `info/exclude`) it asks through `Session.GitCommand` or reads as a file (`TestUndoNeverReadsTheRepositoryConfiguration`);
+its other git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
 the session's box, and fails rather than run outside it when the box cannot be built;
 `TestGitCallsUseTheHelper` fails for a new direct `git` call in `agent` or `acpserver`); a
 `sub` request may name only a directory inside the session's working directory

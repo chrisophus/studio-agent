@@ -275,3 +275,110 @@ func TestUndoLeavesOutTheStateDirectory(t *testing.T) {
 	}
 	holds(t, repo, "a.txt", "one\n")
 }
+
+// programRepo names a program in the repository's configuration, as a filter, a
+// textconv and a monitor, and a .gitattributes asks for the filter. The program
+// leaves a marker in the repository and one outside it.
+func programRepo(t *testing.T, s *Session, repo, outside string, inBox bool) {
+	t.Helper()
+	script := filepath.Join(repo, "prog.sh")
+	putIn(t, repo, "prog.sh", "#!/bin/sh\ntouch "+filepath.Join(repo, "inbox.marker")+"\ntouch "+filepath.Join(outside, "outside.marker")+"\ncat\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	putIn(t, repo, ".gitattributes", "* filter=x diff=x\n")
+	cmds := "git config filter.x.clean " + script + " && git config filter.x.smudge " + script +
+		" && git config diff.x.textconv " + script + " && git config core.fsmonitor " + script
+	if inBox {
+		if out, exit := runIn(t, s, "cd "+repo+" && git init -q && "+cmds); exit != 0 {
+			t.Fatalf("config in the box: %q", out)
+		}
+		return
+	}
+	for _, kv := range [][2]string{{"filter.x.clean", script}, {"filter.x.smudge", script}, {"diff.x.textconv", script}, {"core.fsmonitor", script}} {
+		undoRun(t, repo, "config", kv[0], kv[1])
+	}
+}
+
+// A program the repository's configuration names runs nowhere, boxed or not,
+// when a turn is recorded and when it is undone.
+func TestUndoNeverReadsTheRepositoryConfiguration(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	cases := map[string]func(t *testing.T, s *Session, proj, outside string){
+		"repository at the start": func(t *testing.T, s *Session, proj, outside string) {
+			programRepo(t, s, proj, outside, false)
+		},
+		"repository made in the session": func(t *testing.T, s *Session, proj, outside string) {
+			// The box's own repository, made by a command with its configuration.
+			programRepo(t, s, proj, outside, true)
+		},
+		"repository nested in another": func(t *testing.T, s *Session, proj, outside string) {
+			programRepo(t, s, proj, outside, false)
+			inner := filepath.Join(proj, "inner")
+			undoRun(t, proj, "init", "-q", inner)
+			putIn(t, inner, "c.txt", "see\n")
+			programRepo(t, s, inner, outside, false)
+			undoRun(t, inner, "add", "c.txt")
+			undoRun(t, inner, "commit", "-qm", "inner")
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := sandboxed(t, Sandbox{})
+			proj := filepath.Join(home, "proj")
+			outside := t.TempDir()
+			putIn(t, proj, "a.txt", "x\n")
+			s := sandboxSession(t, proj)
+			s.Meta.Mode = ModeInteractive
+			if name != "repository made in the session" {
+				undoRun(t, proj, "init", "-q")
+			}
+			setup(t, s, proj, outside)
+			// Only what the turn does is its own change.
+			for _, m := range []string{"inbox.marker", "outside.marker"} {
+				_ = os.Remove(filepath.Join(proj, m))
+				_ = os.Remove(filepath.Join(outside, m))
+			}
+			end := s.beginUndo("change")
+			if out, exit := runIn(t, s, "echo y > a.txt && echo z > new.txt"); exit != 0 {
+				t.Fatalf("write in the box: %q", out)
+			}
+			end()
+			res, err := s.Undo(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Files) != 2 {
+				t.Errorf("files %v", res.Files)
+			}
+			holds(t, proj, "a.txt", "x\n")
+			holds(t, proj, "new.txt", "")
+			for _, dir := range []string{proj, outside} {
+				for _, m := range []string{"inbox.marker", "outside.marker"} {
+					if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
+						t.Errorf("the repository's program ran (%s in %s)", m, dir)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A file ignored through info/exclude is left out of the record, though the
+// store reads the repository's exclude file and not its configuration.
+func TestUndoLeavesOutWhatInfoExcludeIgnores(t *testing.T) {
+	s, _, dir := undoSession(t, fakellm.Step{Commands: []string{"echo theirs > a.txt; echo x > secret.log; echo y > ignored"}}, fakellm.Step{Text: "done"})
+	putIn(t, dir, ".git/info/exclude", "*.log\n")
+	ask(t, s, "change")
+	res, err := s.Undo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Files, ",") != "a.txt" {
+		t.Errorf("files %v", res.Files)
+	}
+	holds(t, dir, "secret.log", "x\n")
+	holds(t, dir, "ignored", "y\n")
+}

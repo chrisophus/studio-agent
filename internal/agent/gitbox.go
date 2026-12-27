@@ -22,8 +22,8 @@ import (
 //
 // Every git call of the agent and acpserver packages goes through here
 // (TestGitCallsUseTheHelper keeps it so), save the few listed there. undo.go is
-// one: it still runs outside the box and still reads the repository's
-// configuration.
+// one: its calls use a git directory of the agent's own and never read the
+// repository's configuration; what it asks the repository goes through here.
 func (s *Session) GitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	argv := append([]string{"git", "-C", dir}, args...)
 	if currentSandbox() == nil {

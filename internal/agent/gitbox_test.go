@@ -135,7 +135,7 @@ func TestGitCommandWithoutSandbox(t *testing.T) {
 func TestGitCallsUseTheHelper(t *testing.T) {
 	skip := map[string]bool{
 		"sandbox.go": true, // rev-parse before a box exists, to build it
-		"undo.go":    true, // the undo store: still runs outside the box and still reads the repository's configuration (its own ticket)
+		"undo.go":    true, // the undo store: runs with a git directory of its own and never reads the repository's configuration (TestUndoNeverReadsTheRepositoryConfiguration)
 		"gitbox.go":  true, // the helper
 	}
 	checkNoDirectGit(t, ".", skip)
