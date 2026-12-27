@@ -14,7 +14,12 @@ bad=0
 while IFS= read -r -d '' f; do
   case "$f" in
     *.go)
-      if [ -n "$(git show ":$f" | gofmt -l)" ]; then
+      # gofmt prints nothing on stdout and exits non-zero on a syntax error, so check both.
+      if ! listed="$(git show ":$f" | gofmt -l 2>/dev/null)"; then
+        echo "gofmt cannot parse $f:" >&2
+        git show ":$f" | gofmt -l 2>&1 >/dev/null | sed 's/^/  /' >&2 || true
+        bad=1
+      elif [ -n "$listed" ]; then
         echo "gofmt would change $f (run: gofmt -w $f, then stage it)" >&2
         bad=1
       fi
