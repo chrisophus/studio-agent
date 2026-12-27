@@ -57,42 +57,109 @@ type UndoResult struct {
 	Left int `json:"left"`
 }
 
-// undoGit runs git in root for the session's undo store. index "" leaves the
-// repository's own index in use, for commands that only read.
-func (s *Session) undoGit(ctx context.Context, root, index, objects string, stdin []byte, args ...string) ([]byte, error) {
-	// No fsmonitor: it is a program the repository's config names.
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.fsmonitor=false"}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	if index != "" {
-		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+// repoGit runs git in dir to ask the repository for a fact (its root, where it
+// keeps a file, HEAD). It goes through GitCommand: with --sandbox in the box,
+// since the repository's configuration is read here. It is the only way undo
+// reads the repository's configuration, and it runs no program.
+func (s *Session) repoGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd, err := s.GitCommand(ctx, dir, args...)
+	if err != nil {
+		return nil, err
 	}
-	if objects != "" {
-		alt := objects
-		if strings.ContainsRune(alt, os.PathListSeparator) {
-			alt = strconv.Quote(alt) // git reads a quoted path whole
-		}
-		if more := os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"); more != "" {
-			alt += string(os.PathListSeparator) + more
-		}
-		cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.Dir, undoDir, "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+alt)
-	}
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
+	return runUndoGit(ctx, cmd, nil, args[0])
+}
+
+func runUndoGit(ctx context.Context, cmd *exec.Cmd, stdin []byte, name string) ([]byte, error) {
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("git %s: %w", args[0], ctx.Err())
+			return nil, fmt.Errorf("git %s: %w", name, ctx.Err())
 		}
 		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+		return nil, fmt.Errorf("git %s: %w: %s", name, err, msg)
 	}
 	return out, nil
 }
 
+// undoGitDir is the git directory of the undo store, in the session's undo
+// directory, which commands cannot write. Every git call of the store uses it
+// (GIT_DIR) with the repository's root as the work tree, so the repository's own
+// `config` is never read: a program it names, or a filter a .gitattributes asks
+// for, is not defined and does not run.
+func (s *Session) undoGitDir() string { return filepath.Join(s.Dir, undoDir, "git") }
+
+// ensureUndoGitDir makes the store's git directory. Its synthetic config takes
+// the object format (sha1 or sha256) of the repository at root, which is asked
+// through repoGit, since the store reads that repository's index and objects.
+func (s *Session) ensureUndoGitDir(ctx context.Context, root string) error {
+	dir := s.undoGitDir()
+	for _, d := range []string{"refs", "info", "../objects"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			return err
+		}
+	}
+	cfg := "[core]\n\trepositoryformatversion = 0\n"
+	if out, err := s.repoGit(ctx, root, "rev-parse", "--show-object-format"); err == nil && strings.TrimSpace(string(out)) == "sha256" {
+		cfg = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n"
+	}
+	path := filepath.Join(dir, "config")
+	if old, err := os.ReadFile(path); err != nil || string(old) != cfg {
+		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "git", "config"), []byte(cfg)); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
+		return writeFileIn(s.Dir, filepath.Join(undoDir, "git", "HEAD"), []byte("ref: refs/heads/undo\n"))
+	}
+	return nil
+}
+
+// undoIndex is the index file of the store's calls.
+func (s *Session) undoIndex() string { return filepath.Join(s.Dir, undoDir, "index") }
+
+// undoGit runs git on the work tree root with the store's git directory. The
+// repository's objects are read as an alternate.
+func (s *Session) undoGit(ctx context.Context, root, objects string, stdin []byte, args ...string) ([]byte, error) {
+	if err := s.ensureUndoGitDir(ctx, root); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = root
+	// What the caller's environment could use to point git elsewhere goes.
+	own := map[string]bool{}
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"} {
+		own[k] = true
+	}
+	more := os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+	for _, kv := range s.gitEnv() {
+		if name, _, _ := strings.Cut(kv, "="); !own[name] {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	alt := objects
+	if strings.ContainsRune(alt, os.PathListSeparator) {
+		alt = strconv.Quote(alt) // git reads a quoted path whole
+	}
+	if more != "" {
+		alt += string(os.PathListSeparator) + more
+	}
+	cmd.Env = append(cmd.Env,
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_DIR="+s.undoGitDir(),
+		"GIT_WORK_TREE="+root,
+		"GIT_INDEX_FILE="+s.undoIndex(),
+		"GIT_OBJECT_DIRECTORY="+filepath.Join(s.Dir, undoDir, "objects"),
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES="+alt)
+	return runUndoGit(ctx, cmd, stdin, args[0])
+}
+
 // gitPath is where the repository keeps name ("index", "objects").
 func (s *Session) gitPath(ctx context.Context, root, name string) (string, error) {
-	out, err := s.undoGit(ctx, root, "", "", nil, "rev-parse", "--git-path", name)
+	out, err := s.repoGit(ctx, root, "rev-parse", "--git-path", name)
 	if err != nil {
 		return "", err
 	}
@@ -101,6 +168,95 @@ func (s *Session) gitPath(ctx context.Context, root, name string) (string, error
 		p = filepath.Join(root, p)
 	}
 	return p, nil
+}
+
+var errRepoFileMissing = errors.New("no such file")
+
+// readRepoFile reads a file in the repository's git directory. Commands can
+// write there and may have left a link, so with --sandbox it is read in the box:
+// the agent gets what a command could read itself. It returns the file's
+// modification time too. A file the box cannot read is an error; errors.Is
+// errRepoFileMissing says nothing (not even a link) is there.
+func (s *Session) readRepoFile(ctx context.Context, path string) ([]byte, time.Time, error) {
+	if currentSandbox() == nil {
+		fi, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, time.Time{}, errRepoFileMissing
+		}
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		data, err := os.ReadFile(path)
+		return data, fi.ModTime(), err
+	}
+	const script = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 3; fi
+stat -L -c %.9Y -- "$1" || exit 4
+cat -- "$1" || exit 4`
+	cmd, err := s.boxCommand(ctx, []string{"sh", "-c", script, "sh", path})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 3 {
+			return nil, time.Time{}, errRepoFileMissing
+		}
+		return nil, time.Time{}, fmt.Errorf("read %s in the box: %w", path, err)
+	}
+	line, data, _ := bytes.Cut(out, []byte("\n"))
+	secs, frac, _ := strings.Cut(string(line), ".")
+	sec, err1 := strconv.ParseInt(secs, 10, 64)
+	ns, err2 := strconv.ParseInt((frac + "000000000")[:9], 10, 64)
+	if err1 != nil || err2 != nil {
+		return nil, time.Time{}, fmt.Errorf("read %s in the box: no modification time", path)
+	}
+	return data, time.Unix(sec, ns), nil
+}
+
+// sharedIndexes lists the sharedindex.* files of a git directory, in the box
+// with --sandbox, so a link to a directory the box cannot see lists nothing.
+func (s *Session) sharedIndexes(ctx context.Context, dir string) []string {
+	if currentSandbox() == nil {
+		files, _ := filepath.Glob(filepath.Join(dir, "sharedindex.*"))
+		return files
+	}
+	const script = `for f in "$1"/sharedindex.*; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done`
+	cmd, err := s.boxCommand(ctx, []string{"sh", "-c", script, "sh", dir})
+	if err != nil {
+		return nil
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+// copyExclude gives the store the repository's info/exclude, which git reads
+// from the git directory it works in.
+func (s *Session) copyExclude(ctx context.Context, root string) error {
+	src, err := s.gitPath(ctx, root, "info/exclude")
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(s.undoGitDir(), "info", "exclude")
+	data, _, err := s.readRepoFile(ctx, src)
+	if err != nil {
+		// A file the box cannot read counts as missing.
+		err = os.Remove(dst)
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		return err
+	}
+	return writeFileIn(s.Dir, filepath.Join(undoDir, "git", "info", "exclude"), data)
 }
 
 // snapTree records the work tree of root and returns the tree's id.
@@ -118,7 +274,55 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		}
 		paths = append(paths, ":(top,exclude,literal)"+filepath.ToSlash(rel))
 	}
-	out, err := s.undoGit(ctx, root, "", "", nil, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, paths...)...)
+	objects, err := s.gitPath(ctx, root, "objects")
+	if err != nil {
+		return "", err
+	}
+	if err := s.ensureUndoGitDir(ctx, root); err != nil {
+		return "", err
+	}
+	if err := s.copyExclude(ctx, root); err != nil {
+		return "", err
+	}
+	// Starting from the repository's index, only files changed since it was
+	// written are read. It keeps its time: git reads again any file as new as
+	// the index, whose size and time alone cannot show a change.
+	own, err := s.gitPath(ctx, root, "index")
+	if err != nil {
+		return "", err
+	}
+	index := s.undoIndex()
+	_ = os.Remove(index)
+	data, mod, err := s.readRepoFile(ctx, own)
+	if err != nil && !errors.Is(err, errRepoFileMissing) {
+		return "", err
+	}
+	if err == nil {
+		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "index"), data); err != nil {
+			return "", err
+		}
+		if err := os.Chtimes(index, mod, mod); err != nil {
+			return "", err
+		}
+		// A split index (core.splitIndex) names sharedindex.<sha> files that
+		// git looks for beside the index, in the git directory.
+		old, _ := filepath.Glob(filepath.Join(s.undoGitDir(), "sharedindex.*"))
+		for _, f := range old {
+			_ = os.Remove(f)
+		}
+		for _, f := range s.sharedIndexes(ctx, filepath.Dir(own)) {
+			// A file the box cannot read counts as missing.
+			data, _, err := s.readRepoFile(ctx, f)
+			if err != nil {
+				continue
+			}
+			if err := writeFileIn(s.Dir, filepath.Join(undoDir, "git", filepath.Base(f)), data); err != nil {
+				return "", err
+			}
+		}
+	}
+	defer os.Remove(index)
+	out, err := s.undoGit(ctx, root, objects, nil, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, paths...)...)
 	if err != nil {
 		return "", err
 	}
@@ -131,44 +335,15 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 	if size > maxUndoUntracked {
 		return "", fmt.Errorf("the repository has %d MB of untracked files (the limit is %d MB)", size>>20, maxUndoUntracked>>20)
 	}
-	objects, err := s.gitPath(ctx, root, "objects")
-	if err != nil {
+	if _, err := s.undoGit(ctx, root, objects, nil, append([]string{"add", "-A"}, paths...)...); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Join(s.Dir, undoDir, "objects"), 0o700); err != nil {
-		return "", err
-	}
-	// Starting from the repository's index, only files changed since it was
-	// written are read. It keeps its time: git reads again any file as new as
-	// the index, whose size and time alone cannot show a change.
-	own, err := s.gitPath(ctx, root, "index")
-	if err != nil {
-		return "", err
-	}
-	index := filepath.Join(s.Dir, undoDir, "index")
-	_ = os.Remove(index)
-	if fi, err := os.Stat(own); err == nil {
-		data, err := os.ReadFile(own)
-		if err != nil {
-			return "", err
-		}
-		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "index"), data); err != nil {
-			return "", err
-		}
-		if err := os.Chtimes(index, fi.ModTime(), fi.ModTime()); err != nil {
-			return "", err
-		}
-	}
-	defer os.Remove(index)
-	if _, err := s.undoGit(ctx, root, index, objects, nil, append([]string{"add", "-A"}, paths...)...); err != nil {
-		return "", err
-	}
-	tree, err := s.undoGit(ctx, root, index, objects, nil, "write-tree")
+	tree, err := s.undoGit(ctx, root, objects, nil, "write-tree")
 	return strings.TrimSpace(string(tree)), err
 }
 
 func (s *Session) undoHead(ctx context.Context, root string) string {
-	out, _ := s.undoGit(ctx, root, "", "", nil, "rev-parse", "-q", "--verify", "HEAD")
+	out, _ := s.repoGit(ctx, root, "rev-parse", "-q", "--verify", "HEAD")
 	return strings.TrimSpace(string(out))
 }
 
@@ -193,7 +368,7 @@ func (s *Session) beginUndo(request string) (end func()) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), undoTimeout)
 	defer cancel()
-	out, err := s.undoGit(ctx, s.Meta.Cwd, "", "", nil, "rev-parse", "--show-toplevel")
+	out, err := s.repoGit(ctx, s.Meta.Cwd, "rev-parse", "--show-toplevel")
 	if err != nil {
 		s.undoWhy = "the session's directory is not in a git repository"
 		return end
@@ -250,7 +425,7 @@ type treeChange struct {
 }
 
 func (s *Session) treeDiff(ctx context.Context, root, objects, from, to string) ([]treeChange, error) {
-	out, err := s.undoGit(ctx, root, "", objects, nil, "diff-tree", "-r", "-z", "--raw", "--no-renames", from, to)
+	out, err := s.undoGit(ctx, root, objects, nil, "diff-tree", "-r", "-z", "--raw", "--no-renames", from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +458,7 @@ func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*undoTimeout)
 	defer cancel()
 	// The record says where to write; it must be this session's repository.
-	if out, err := s.undoGit(ctx, s.Meta.Cwd, "", "", nil, "rev-parse", "--show-toplevel"); err != nil {
+	if out, err := s.repoGit(ctx, s.Meta.Cwd, "rev-parse", "--show-toplevel"); err != nil {
 		return UndoResult{}, err
 	} else if top := strings.TrimRight(string(out), "\r\n"); top != t.Root {
 		return UndoResult{}, fmt.Errorf("not undone: the turn ran in %s, which is not the repository of the session's directory now", t.Root)
@@ -360,13 +535,13 @@ func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
 		}
 	}
 	if restore.Len() > 0 {
-		index := filepath.Join(s.Dir, undoDir, "index")
+		index := s.undoIndex()
 		_ = os.Remove(index)
 		defer os.Remove(index)
-		if _, err := s.undoGit(ctx, t.Root, index, objects, nil, "read-tree", t.Before); err != nil {
+		if _, err := s.undoGit(ctx, t.Root, objects, nil, "read-tree", t.Before); err != nil {
 			return UndoResult{}, fmt.Errorf("undone only in part: %w", err)
 		}
-		if _, err := s.undoGit(ctx, t.Root, index, objects, restore.Bytes(), "checkout-index", "-f", "-z", "--stdin"); err != nil {
+		if _, err := s.undoGit(ctx, t.Root, objects, restore.Bytes(), "checkout-index", "-f", "-z", "--stdin"); err != nil {
 			return UndoResult{}, fmt.Errorf("undone only in part: %w", err)
 		}
 	}

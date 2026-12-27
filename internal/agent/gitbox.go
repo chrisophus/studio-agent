@@ -22,10 +22,14 @@ import (
 //
 // Every git call of the agent and acpserver packages goes through here
 // (TestGitCallsUseTheHelper keeps it so), save the few listed there. undo.go is
-// one: it still runs outside the box and still reads the repository's
-// configuration.
+// one: its calls use a git directory of the agent's own and never read the
+// repository's configuration; what it asks the repository goes through here.
 func (s *Session) GitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
-	argv := append([]string{"git", "-C", dir}, args...)
+	return s.boxCommand(ctx, append([]string{"git", "-C", dir}, args...))
+}
+
+// boxCommand is argv in the session's box with --sandbox, plain without it.
+func (s *Session) boxCommand(ctx context.Context, argv []string) (*exec.Cmd, error) {
 	if currentSandbox() == nil {
 		return s.gitCmd(ctx, argv), nil
 	}
@@ -42,8 +46,7 @@ func (s *Session) GitCommand(ctx context.Context, dir string, args ...string) (*
 	if len(prefix) == 0 {
 		return nil, fmt.Errorf("--sandbox: the box for git could not be built")
 	}
-	argv = append(prefix, argv...)
-	return s.gitCmd(ctx, argv), nil
+	return s.gitCmd(ctx, append(prefix, argv...)), nil
 }
 
 // gitEnv is the environment of the agent's own git: the agent's, without the
