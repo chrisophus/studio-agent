@@ -20,8 +20,8 @@ import (
 )
 
 // A small MCP client: JSON-RPC 2.0 over a server's stdin and stdout, or over
-// the streamable HTTP transport without sign-in. It speaks only what the
-// agent needs: initialize, tools/list and tools/call.
+// the streamable HTTP transport, with OAuth sign-in (mcp_oauth.go). It speaks
+// only what the agent needs: initialize, tools/list and tools/call.
 
 // mcpProtocolVersion is the protocol revision the client asks for. A server
 // may answer with an older one it supports.
@@ -68,8 +68,27 @@ func handshake(ctx context.Context, c mcpClient) error {
 }
 
 // connectMCP starts a server and completes the handshake. env is the
-// environment a stdio server starts with and cwd where it starts.
-func connectMCP(ctx context.Context, m config.MCPServer, env []string, cwd string) (mcpClient, error) {
+// environment a stdio server starts with and cwd where it starts. When an HTTP
+// server needs sign-in and announce is not nil, the person is sent to the URL
+// it is given and the connection is made once they have signed in.
+func connectMCP(ctx context.Context, m config.MCPServer, env []string, cwd string, announce func(authURL string)) (mcpClient, error) {
+	c, err := connectOnce(ctx, m, env, cwd)
+	var se *signInError
+	if err == nil || announce == nil || !errors.As(err, &se) {
+		return c, err
+	}
+	// A header set by hand always wins, so a signed-in token would go unused.
+	if hasAuthorizationHeader(m) {
+		return c, err
+	}
+	hc := &http.Client{Timeout: 30 * time.Second}
+	if _, err := signIn(ctx, hc, m, se.Challenge, announce); err != nil {
+		return nil, fmt.Errorf("sign-in failed: %w", err)
+	}
+	return connectOnce(ctx, m, env, cwd)
+}
+
+func connectOnce(ctx context.Context, m config.MCPServer, env []string, cwd string) (mcpClient, error) {
 	ctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
 	defer cancel()
 	var c mcpClient
@@ -87,7 +106,8 @@ func connectMCP(ctx context.Context, m config.MCPServer, env []string, cwd strin
 		if m.URL == "" {
 			return nil, errors.New("no url")
 		}
-		c = &httpClient{server: m, hc: &http.Client{}}
+		hc := &http.Client{}
+		c = &httpClient{server: m, hc: hc, oauth: newOAuthSource(m, hc)}
 	default:
 		return nil, fmt.Errorf("transport %q is not supported (stdio and http are)", m.Transport())
 	}
@@ -308,17 +328,33 @@ func (c *stdioClient) close() {
 
 // ---- HTTP ----
 
-// errNeedsSignIn is what an HTTP server that wants OAuth is reported as.
-var errNeedsSignIn = errors.New("needs sign-in (the server asks for OAuth, which the agent does not do)")
+// errNeedsSignIn is what an HTTP server that wants OAuth is reported as, when
+// the agent holds no token for it (or the one it holds was refused and could
+// not be renewed). `studio-agent mcp login <server>` signs in by hand.
+var errNeedsSignIn = errors.New("needs sign-in (run `studio-agent mcp login <server>`, or sign in when asked)")
 
 type httpClient struct {
 	server config.MCPServer
 	hc     *http.Client
+	oauth  *oauthSource // nil: no tokens are kept or sent
 	next   atomic.Int64
 
 	mu      sync.Mutex
 	session string
 	proto   string
+}
+
+// hasConfiguredAuth is whether the server's own headers set Authorization: a
+// token the person configured is not replaced by an OAuth one.
+func (c *httpClient) hasConfiguredAuth() bool { return hasAuthorizationHeader(c.server) }
+
+func hasAuthorizationHeader(m config.MCPServer) bool {
+	for _, h := range m.Headers {
+		if strings.EqualFold(h.Name, "Authorization") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *httpClient) post(ctx context.Context, msg rpcMsg) (*http.Response, error) {
@@ -327,6 +363,19 @@ func (c *httpClient) post(ctx context.Context, msg rpcMsg) (*http.Response, erro
 	if err != nil {
 		return nil, err
 	}
+	token := ""
+	if c.oauth != nil && !c.hasConfiguredAuth() {
+		token = c.oauth.token(ctx)
+	}
+	resp, err := c.postWith(ctx, b, token)
+	var se *signInError
+	if errors.As(err, &se) && token != "" && c.oauth.refresh(ctx, token) {
+		resp, err = c.postWith(ctx, b, c.oauth.token(ctx))
+	}
+	return resp, err
+}
+
+func (c *httpClient) postWith(ctx context.Context, b []byte, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.server.URL, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
@@ -336,6 +385,9 @@ func (c *httpClient) post(ctx context.Context, msg rpcMsg) (*http.Response, erro
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	c.mu.Lock()
 	if c.session != "" {
 		req.Header.Set("Mcp-Session-Id", c.session)
@@ -350,7 +402,7 @@ func (c *httpClient) post(ctx context.Context, msg rpcMsg) (*http.Response, erro
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
-		return nil, errNeedsSignIn
+		return nil, &signInError{Challenge: resp.Header.Get("WWW-Authenticate")}
 	}
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
@@ -469,6 +521,11 @@ func (c *httpClient) close() {
 	}
 	for _, h := range c.server.Headers {
 		req.Header.Set(h.Name, h.Value)
+	}
+	if c.oauth != nil && !c.hasConfiguredAuth() {
+		if tok := c.oauth.token(ctx); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 	req.Header.Set("Mcp-Session-Id", sid)
 	if resp, err := c.hc.Do(req); err == nil {

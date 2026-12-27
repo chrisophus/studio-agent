@@ -62,8 +62,10 @@ func (h *mcpHub) close() {
 }
 
 // startMCP starts the servers at the same time. started is called for each
-// one, from its own goroutine, with how long it took and why it failed.
-func startMCP(ctx context.Context, servers []config.MCPServer, env []string, cwd string, started func(name string, took time.Duration, err error)) *mcpHub {
+// one, from its own goroutine, with how long it took and why it failed. A
+// server that needs sign-in waits for the person, who is sent to the URL
+// signIn is given (when it is not nil).
+func startMCP(ctx context.Context, servers []config.MCPServer, env []string, cwd string, signIn func(name, authURL string), started func(name string, took time.Duration, err error)) *mcpHub {
 	h := &mcpHub{}
 	for _, m := range servers {
 		h.servers = append(h.servers, &mcpServer{name: m.Name})
@@ -74,7 +76,11 @@ func startMCP(ctx context.Context, servers []config.MCPServer, env []string, cwd
 		go func() {
 			defer wg.Done()
 			t0 := time.Now()
-			c, err := connectMCP(ctx, m, env, cwd)
+			var announce func(string)
+			if signIn != nil {
+				announce = func(u string) { signIn(m.Name, u) }
+			}
+			c, err := connectMCP(ctx, m, env, cwd, announce)
 			h.servers[i].c, h.servers[i].err = c, err
 			started(m.Name, time.Since(t0), err)
 		}()
@@ -121,7 +127,26 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 		return
 	}
 	var tmu sync.Mutex
-	h := startMCP(ctx, servers, s.mcpEnv(), s.Meta.Cwd, func(name string, took time.Duration, err error) {
+	var signIn func(name, authURL string)
+	byName := map[string]config.MCPServer{}
+	for _, m := range servers {
+		byName[m.Name] = m
+	}
+	if ev.Thought != nil && s.Meta.Mode == ModeInteractive {
+		// Only a person at the driver is offered sign-in: an unattended session
+		// (a ticket, `run -json`) would wait for nobody, so it reports the
+		// server as needing sign-in and goes on.
+		//
+		// The URL goes to the person as a thought, which every client shows.
+		// It holds no token: a client id, a PKCE challenge and a state.
+		signIn = func(name, authURL string) {
+			tmu.Lock()
+			ev.Thought(fmt.Sprintf("%s needs sign-in. Check that the host fits the server, then open this address in a browser on this machine to allow it (waiting up to %d minutes):\n%s\n", SignInWhere(byName[name], authURL), int(oauthSignInTimeout.Minutes()), authURL))
+			tmu.Unlock()
+			s.mcpEvent("mcp_signin", map[string]any{"server": name})
+		}
+	}
+	h := startMCP(ctx, servers, s.mcpEnv(), s.Meta.Cwd, signIn, func(name string, took time.Duration, err error) {
 		f := map[string]any{"server": name, "seconds": took.Seconds()}
 		if err != nil {
 			f["error"] = err.Error()

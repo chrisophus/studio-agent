@@ -501,7 +501,11 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	_ = os.MkdirAll(AgentsDir(), 0o700)
 	args = append(args, "--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
 	// Last, so nothing above can uncover a hidden path.
-	for _, h := range sb.Hide {
+	// The MCP sign-in tokens sit in the state directory, which is mounted
+	// read-only above: empty them in the box, always.
+	_ = os.MkdirAll(oauthDir(), 0o700)
+	hide := append([]string{evalOr(oauthDir())}, sb.Hide...)
+	for _, h := range hide {
 		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {
 			// Not /dev/null: a device cannot be opened on the nodev tmpfs
 			// that home and /tmp are in the box.

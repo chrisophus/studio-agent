@@ -46,7 +46,7 @@ func TestHTTPServerAnswersWithJSONAndEventStreams(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := config.MCPServer{Name: "web", Type: "http", URL: srv.URL, Headers: []config.NameValue{{Name: "X-Token", Value: "t"}}}
-	c, err := connectMCP(context.Background(), m, nil, "")
+	c, err := connectMCP(context.Background(), m, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +67,11 @@ func TestHTTPServerThatWantsSignInIsReportedSo(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	_, err := connectMCP(context.Background(), config.MCPServer{Name: "web", URL: srv.URL}, nil, "")
+	_, err := connectMCP(context.Background(), config.MCPServer{Name: "web", URL: srv.URL}, nil, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "needs sign-in") {
 		t.Errorf("err = %v", err)
 	}
-	if _, err := connectMCP(context.Background(), config.MCPServer{Name: "x", Type: "sse", URL: srv.URL}, nil, ""); err == nil || !strings.Contains(err.Error(), "not supported") {
+	if _, err := connectMCP(context.Background(), config.MCPServer{Name: "x", Type: "sse", URL: srv.URL}, nil, "", nil); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("sse: %v", err)
 	}
 }

@@ -38,6 +38,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/llm"
 	"github.com/chrisophus/studio-agent/internal/stats"
 	"github.com/chrisophus/studio-agent/internal/version"
+	"github.com/mattn/go-isatty"
 )
 
 func main() {
@@ -146,6 +147,8 @@ func usage() {
   studio-agent mcp list [server]          the tools of the session's MCP servers, with schemas
   studio-agent mcp call <server> <tool> '<json>'
                                           call an MCP tool and print its result
+  studio-agent mcp login <server>         sign in to an HTTP MCP server (OAuth); logout forgets
+                                          the tokens. For a person, not the model
   studio-agent browser                    start the session's headless Chromium (it lasts the
                                           session) and print its DevTools address
   studio-agent job start [-name N] [-watch "<what to be told about>"] -- <command>
@@ -529,11 +532,16 @@ func cmdDecide(ctx context.Context, args []string) error {
 }
 
 func cmdMCP(ctx context.Context, args []string) error {
-	const use = "usage: studio-agent mcp list [server] | mcp call <server> <tool> '<json>'"
+	const use = "usage: studio-agent mcp list [server] | mcp call <server> <tool> '<json>' | mcp login <server> | mcp logout <server>"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
 	switch args[0] {
+	case "login", "logout":
+		if len(args) != 2 {
+			return errors.New(use)
+		}
+		return cmdMCPAuth(ctx, args[0], args[1])
 	case "list":
 		if len(args) > 2 {
 			return errors.New(use)
@@ -554,6 +562,54 @@ func cmdMCP(ctx context.Context, args []string) error {
 		return helper(ctx, req)
 	}
 	return errors.New(use)
+}
+
+// stdinIsTerminal is a variable so that a test can stand in for a person.
+var stdinIsTerminal = func() bool { return isatty.IsTerminal(os.Stdin.Fd()) }
+
+// cmdMCPAuth signs in to an HTTP MCP server named in the config file, or
+// forgets its tokens. It is for a person at a terminal: a command the model
+// runs has the helper socket in its environment and is refused.
+func cmdMCPAuth(ctx context.Context, verb, name string) error {
+	// The model can clear the environment variable, so a terminal on stdin is
+	// the check that counts: a command it runs has none.
+	if os.Getenv(agent.SocketEnv) != "" || !stdinIsTerminal() {
+		return fmt.Errorf("mcp %s is for a person at a terminal; ask them to run it", verb)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, m := range cfg.MCPServers {
+		if m.Name == name {
+			if m.Transport() != "http" {
+				return fmt.Errorf("MCP server %s is not an HTTP server; only those sign in", name)
+			}
+			if verb == "logout" {
+				had, err := agent.MCPLogout(m)
+				switch {
+				case err != nil:
+					return err
+				case had:
+					fmt.Printf("signed out of %s: its tokens are deleted\n", name)
+				default:
+					fmt.Printf("%s had no tokens\n", name)
+				}
+				return nil
+			}
+			err := agent.SignInMCP(ctx, m, func(u string) {
+				fmt.Fprintf(os.Stderr, "%s.\nCheck that the host fits the server, then open this address in a browser on this machine:\n\n%s\n\nWaiting for you to finish...\n", agent.SignInWhere(m, u), u)
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Printf("signed in to %s\n", name)
+			return nil
+		}
+		names = append(names, m.Name)
+	}
+	return fmt.Errorf("no MCP server %q in the config file's mcp_servers (there are: %s)", name, strings.Join(names, ", "))
 }
 
 func cmdJob(ctx context.Context, args []string) error {
