@@ -274,8 +274,8 @@ do, and refuses a non-dumpable one its sockets and connections. There the
 protection is the sandbox's, so keep the model key out of the agent's
 environment altogether (an OpenShell provider or a relay token).
 The helpers still work: the session listens on a unix
-socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `<home>/helpers/<session id>.sock` (or, when that path is too long for a socket, in `<temporary directory>/studio-agent-helpers-<uid>`, a folder the agent makes with mode 700 and refuses to use if it is a link, not the user's own or open to others; if that path is too long too, helpers are unavailable and the message says so). A sandboxed command sees both folders empty with only its own session's socket bound back (and still runs if that socket file has gone), so it cannot reach another session's helpers, and gives commands its
-path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
+socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `<home>/helpers/<session id>.sock` (or, when that path is too long for a socket, in `<temporary directory>/studio-agent-helpers-<uid>`, a folder the agent makes with mode 700 and refuses to use if it is a link, not the user's own or open to others; if that path is too long too, helpers are unavailable and the message says so). A sandboxed command sees both folders empty with only its own session's socket bound back (and still runs if that socket file has gone), so it cannot reach another session's helpers. The session gives commands
+its socket's path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
 the cost in the ledger, and hands back the output. A sub-agent runs inside
 the agent's process, so its commands get no keys either. If the socket cannot be bound the prompt still runs,
