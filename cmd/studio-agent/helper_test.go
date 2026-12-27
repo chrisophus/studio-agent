@@ -126,9 +126,11 @@ func TestCommandsGetNoKeysAndHelpersStillWork(t *testing.T) {
 	if s.Cost() <= s.Meta.Cost {
 		t.Errorf("cost %v does not include the helpers (loop alone %v)", s.Cost(), s.Meta.Cost)
 	}
+	// The socket is served until the session closes, not only for the prompt.
+	s.Close()
 	if sock := filepath.Join(agent.HelpersDir(), filepath.Base(s.Dir)+".sock"); len(sock) <= 103 {
 		if _, err := os.Stat(sock); !os.IsNotExist(err) {
-			t.Errorf("the socket outlived the prompt: %v", err)
+			t.Errorf("the socket outlived the session: %v", err)
 		}
 	}
 }
