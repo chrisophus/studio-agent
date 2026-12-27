@@ -203,15 +203,7 @@ func (s *Session) event(typ string, fields map[string]any) {
 }
 
 func appendLine(path, line string) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.WriteString(line)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	return appendFileIn(filepath.Dir(path), filepath.Base(path), []byte(line))
 }
 
 // modelCall measures one request to the loop's model.
@@ -396,8 +388,11 @@ func (s *Session) saveBeforeEdit(messages []json.RawMessage) string {
 func (s *Session) saveConversation(messages []json.RawMessage, suffix string) string {
 	rel := filepath.Join("edits", fmt.Sprintf("%04d%s.json", s.Meta.Turn, suffix))
 	b, err := json.Marshal(messages)
-	if err != nil || os.MkdirAll(filepath.Join(s.Dir, "edits"), 0o700) != nil ||
-		os.WriteFile(filepath.Join(s.Dir, rel), b, 0o600) != nil {
+	if err != nil {
+		return ""
+	}
+	if err := writeFileIn(s.Dir, rel, b); err != nil {
+		s.event("write_error", map[string]any{"file": rel, "error": err.Error()})
 		return ""
 	}
 	return rel

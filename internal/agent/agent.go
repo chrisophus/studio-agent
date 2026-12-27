@@ -823,8 +823,18 @@ func selfName() string {
 	return "studio-agent"
 }
 
-// save writes the conversation and the session's numbers.
+// save writes the conversation and the session's numbers. A write that is
+// refused (see safefile.go) is also recorded in the event log, since many
+// callers drop the error.
 func (s *Session) save() error {
+	err := s.saveFiles()
+	if err != nil {
+		s.event("write_error", map[string]any{"error": err.Error()})
+	}
+	return err
+}
+
+func (s *Session) saveFiles() error {
 	// Published first: the in-memory state has changed even if the write fails.
 	s.publishContext()
 	var buf bytes.Buffer
@@ -890,11 +900,7 @@ func (s *Session) saveQueued() error {
 }
 
 func writeFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileIn(filepath.Dir(path), filepath.Base(path), data)
 }
 
 func parseTranscript(raw []byte) ([]json.RawMessage, error) {

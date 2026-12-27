@@ -108,12 +108,12 @@ func (s *Session) ensureUndoGitDir(ctx context.Context, root string) error {
 	}
 	path := filepath.Join(dir, "config")
 	if old, err := os.ReadFile(path); err != nil || string(old) != cfg {
-		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "git", "config"), []byte(cfg)); err != nil {
 			return err
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
-		return os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/undo\n"), 0o600)
+		return writeFileIn(s.Dir, filepath.Join(undoDir, "git", "HEAD"), []byte("ref: refs/heads/undo\n"))
 	}
 	return nil
 }
@@ -256,7 +256,7 @@ func (s *Session) copyExclude(ctx context.Context, root string) error {
 		}
 		return err
 	}
-	return os.WriteFile(dst, data, 0o600)
+	return writeFileIn(s.Dir, filepath.Join(undoDir, "git", "info", "exclude"), data)
 }
 
 // snapTree records the work tree of root and returns the tree's id.
@@ -298,7 +298,7 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		return "", err
 	}
 	if err == nil {
-		if err := os.WriteFile(index, data, 0o600); err != nil {
+		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "index"), data); err != nil {
 			return "", err
 		}
 		if err := os.Chtimes(index, mod, mod); err != nil {
@@ -316,7 +316,7 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 			if err != nil {
 				continue
 			}
-			if err := os.WriteFile(filepath.Join(s.undoGitDir(), filepath.Base(f)), data, 0o600); err != nil {
+			if err := writeFileIn(s.Dir, filepath.Join(undoDir, "git", filepath.Base(f)), data); err != nil {
 				return "", err
 			}
 		}
@@ -415,11 +415,7 @@ func (s *Session) saveUndo(turns []undoTurn) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.Dir, undoDir, undoFile)
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return writeFileIn(s.Dir, filepath.Join(undoDir, undoFile), data)
 }
 
 // treeChange is a path that differs between two trees.
