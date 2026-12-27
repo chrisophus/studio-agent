@@ -460,6 +460,32 @@ func flagWithin(t *testing.T, command, cwd string) string {
 	}
 }
 
+func TestFlagBuiltinDuplicateOutput(t *testing.T) {
+	outside := filepath.Join(nonTempDir(t), "out.txt")
+	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	inside := filepath.Join(cwd, "in.txt")
+	if err := os.WriteFile(inside, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := flagWithin(t, "echo hi > "+outside, cwd)
+	if want == "" {
+		t.Fatal("> onto an existing file outside the working directory was not flagged")
+	}
+	for _, c := range []string{"echo hi >& " + outside, "echo hi 1>& " + outside} {
+		if got := flagWithin(t, c, cwd); got != want {
+			t.Errorf("%q: reason %q, want %q", c, got, want)
+		}
+	}
+	for _, c := range []string{"ls 2>&1", "echo hi >&2", "echo hi >&-", "ls 2>&1-", "echo hi >& " + inside} {
+		if got := flagWithin(t, c, cwd); got != "" {
+			t.Errorf("%q flagged: %q", c, got)
+		}
+	}
+}
+
 func TestFlagBuiltinTmpdirRoot(t *testing.T) {
 	cwd := t.TempDir()
 	t.Setenv("TMPDIR", "/")

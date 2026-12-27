@@ -83,8 +83,8 @@ func (w *factWalk) visit(n syntax.Node) bool {
 	case *syntax.Stmt:
 		for _, r := range n.Redirs {
 			switch r.Op {
-			case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
-				if r.Word != nil {
+			case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll, syntax.DplOut:
+				if r.Word != nil && (r.Op != syntax.DplOut || !isFDTarget(wordText(r.Word))) {
 					w.create(wordText(r.Word), "earlier in this command")
 				}
 			}
