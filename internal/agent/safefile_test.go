@@ -43,7 +43,7 @@ func plant(t *testing.T, s *Session, rel, target string) string {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, p); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	return p
 }
@@ -110,14 +110,14 @@ func TestJobLogIsNotWrittenThroughALink(t *testing.T) {
 func TestMetaAndTranscriptAreNotWrittenThroughALink(t *testing.T) {
 	out := outsideFile(t)
 	s := newSession(t, fakellm.New(t))
-	meta := plant(t, s, "meta.json", out)
-	transcript := filepath.Join(s.Dir, "transcript.json")
-	if err := os.Remove(transcript); err != nil {
+	if err := os.Remove(filepath.Join(s.Dir, "meta.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(out, transcript); err != nil {
-		t.Skip(err)
+	if err := os.Remove(filepath.Join(s.Dir, "transcript.json")); err != nil {
+		t.Fatal(err)
 	}
+	meta := plant(t, s, "meta.json", out)
+	transcript := plant(t, s, "transcript.json", out)
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestEventLogIsNotWrittenThroughAHardLink(t *testing.T) {
 	p := filepath.Join(s.Dir, EventsFile)
 	_ = os.Remove(p)
 	if err := os.Link(out, p); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	if err := appendLine(p, "x\n"); err == nil {
 		t.Error("append to a hard link did not fail")
@@ -211,4 +211,16 @@ func TestWriteFileInRefusesADirectoryAndKeepsTheRestOfTheNameSpace(t *testing.T)
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("a temporary file was left: %v", entries)
 	}
+}
+
+func TestHolderIsNotWrittenThroughALink(t *testing.T) {
+	out := outsideFile(t)
+	s := newSession(t, fakellm.New(t))
+	plant(t, s, HolderFile+".tmp", out)
+	plant(t, s, HolderFile, out)
+	if err := WriteHolder(s.Dir, Holder{PID: 1, Socket: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	unchanged(t, out)
+	isRegular(t, filepath.Join(s.Dir, HolderFile))
 }

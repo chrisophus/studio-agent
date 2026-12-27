@@ -21,7 +21,6 @@ var notSessionFiles = map[string]string{
 	"safefile.go:":         "the helper itself",
 	"agent.go:forkOf":      "fork: fills the new session's directory, which no command runs in yet",
 	"agent.go:copyTree":    "fork: fills the new session's directory, which no command runs in yet",
-	"held.go:WriteHolder":  "the holder file, written before any command runs",
 	"sandbox.go:emptyFile": "the agent's own home, outside every session directory",
 }
 

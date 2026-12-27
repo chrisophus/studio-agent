@@ -26,11 +26,7 @@ func WriteHolder(dir string, h Holder) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, HolderFile+".tmp")
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(dir, HolderFile))
+	return writeFileIn(dir, HolderFile, append(b, '\n'))
 }
 
 // RemoveHolder removes the session's holder file if it names pid.
