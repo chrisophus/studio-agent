@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/chrisophus/studio-agent/internal/config"
 )
 
 // HolderFile is the file in a session's directory that names the agent
@@ -90,4 +92,25 @@ func SharedSocket(pid int) string {
 // their client left.
 func AgentsDir() string {
 	return filepath.Join(Home(), "agents")
+}
+
+// HeldError says another running agent holds the session, so opening it to
+// write would lose a turn: the holder keeps the transcript in memory and its
+// next save replaces what was written.
+type HeldError struct {
+	ID  string // the session's id, the name of its directory
+	PID int
+}
+
+func (e *HeldError) Error() string {
+	return fmt.Sprintf("session %s is held by an agent still running (pid %d); attach to it: studio-agent attach %s", e.ID, e.PID, e.ID)
+}
+
+// LoadForWrite is Load for a caller that will write to the session. It refuses
+// with a *HeldError when a live agent other than this process holds it.
+func LoadForWrite(cfg *config.Config, dir string) (*Session, error) {
+	if h, ok := ReadHolder(dir); ok && h.PID != os.Getpid() {
+		return nil, &HeldError{ID: filepath.Base(filepath.Clean(dir)), PID: h.PID}
+	}
+	return Load(cfg, dir)
 }

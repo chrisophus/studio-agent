@@ -290,7 +290,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	var s *agent.Session
 	if *resume != "" {
-		s, err = agent.Load(cfg, *resume)
+		s, err = agent.LoadForWrite(cfg, *resume)
 	} else {
 		s, err = agent.New(cfg, agent.Options{Cwd: *dir, Tier: *tier, Labels: labels})
 	}
