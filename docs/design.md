@@ -77,7 +77,7 @@ mounts only an allowlist of system directories read-only and masks, inside
 `/etc` and `/opt`, what other users could not read (walked once per process),
 so the host's other files and the user's own key files are not there. The agent
 process stays outside it, because it holds the keys and needs the network; the
-helper sockets live in one directory (`<home>/helpers`) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back, so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
+helper sockets live in one directory (`<home>/helpers`, or for a path too long for a socket one private folder `<tmp>/studio-agent-helpers-<uid>`, checked for owner and mode) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back (`--bind-try`, so a missing file costs only the helpers), so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
 too, and a session whose directory the sandbox refuses is not started. Commands
 cannot steer the agent across turns: the state directory is read-only except

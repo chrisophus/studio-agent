@@ -497,17 +497,27 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// folder is emptied in the box, always, since a job may outlive a detach.
 	_ = os.MkdirAll(AgentsDir(), 0o700)
 	args = append(args, "--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
-	// The helper sockets of all sessions share one directory, emptied here as
-	// the agents' is; only this session's own socket is bound back, for jobs
-	// and sub-agents as well as commands. A socket in a temporary directory is
-	// outside the box's own /tmp and bound the same way.
+	// The helper sockets of all sessions share one directory (and, for a long
+	// path, a second in the temporary directory), emptied here as the agents'
+	// is; only this session's own socket is bound back, for jobs and
+	// sub-agents as well as commands. The bind is -try: a socket file that is
+	// gone must not stop the command, only its helpers.
 	_ = os.MkdirAll(HelpersDir(), 0o700)
-	helpers := evalOr(HelpersDir())
-	args = append(args, "--tmpfs", helpers)
-	if s.socket != "" {
-		args = append(args, "--bind", s.socket, s.socket)
+	hdirs := []string{evalOr(HelpersDir())}
+	if d, err := ensureFallbackDir(); err == nil {
+		hdirs = append(hdirs, d)
+	} else {
+		hdirs = append(hdirs, evalOr(FallbackHelpersDir()))
 	}
-	args = append(args, "--remount-ro", helpers)
+	for _, d := range hdirs {
+		args = append(args, "--tmpfs", d)
+	}
+	if s.socket != "" {
+		args = append(args, "--bind-try", s.socket, s.socket)
+	}
+	for _, d := range hdirs {
+		args = append(args, "--remount-ro", d)
+	}
 	// Last, so nothing above can uncover a hidden path.
 	for _, h := range sb.Hide {
 		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {
