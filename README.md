@@ -1986,8 +1986,11 @@ page's own origin can read.
 
 The page shows what the TUI shows, laid out for touch: the reply as it streams
 (markdown), reasoning as one dim line that opens on a tap, each command as a
-card with the last three lines of its output (a tap shows all of it, and the
-files it changed as diffs), and a status line under the title with the model,
+card whose header is the command on one line (a multi-line command shows its
+first line, the first line of the body when that only starts a script, and
+`(N lines)`, as in the TUI) and with the last three lines of its output (a tap
+shows the whole command and all of the output, and the files it changed as
+diffs), and a status line under the title with the model,
 the context size and the cost. A flagged command (sessions start with
 `confirm: destructive` and `mode: interactive`) is put to you as a card with a
 button for each answer. A message sent while the agent works steers it and is
