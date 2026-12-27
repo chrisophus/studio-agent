@@ -86,7 +86,10 @@ directory) is read-only again, and so is its `undo` directory (which says what
 `/undo` writes, outside the box), so no session can be rewritten or made to name
 another directory; the git common directory is trusted only when it points back
 at the worktree; the repository's git `config` and `hooks` are read-only (the
-agent runs git outside the box, and a config could name a program to run); a
+agent runs some git outside the box, such as the undo store, and a config could name a program to run;
+its git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
+the session's box, and fails rather than run outside it when the box cannot be built;
+`TestGitCallsUseTheHelper` fails for a new direct `git` call in `agent` or `acpserver`); a
 `sub` request may name only a directory inside the session's working directory
 or a `--sandbox-rw` directory; the box has no controlling terminal; and each
 `--sandbox-hide` path (a file as an empty read-only file, a directory as an

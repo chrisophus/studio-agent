@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -92,7 +91,7 @@ func (s *Session) finishChecks(ctx context.Context, request, reply string, cmds 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, EvidenceFor(request, reply, cmds, gitState(s.Meta.Cwd)), qs)
+	probs, tokens, err := decide.Ask(ctx, *s.cfg.Decision, EvidenceFor(request, reply, cmds, s.gitState(s.Meta.Cwd)), qs)
 	if err != nil {
 		s.ledger("check", llm.Usage{}, 0, err)
 		return "", nil
@@ -193,12 +192,14 @@ func GitEvidence(status, stat string) string {
 	return "git status --short:\n" + cut(status, maxGitLen) + "\n\ngit diff --stat:\n" + cut(stat, maxGitLen) + "\n"
 }
 
-func gitState(dir string) string {
+func (s *Session) gitState(dir string) string {
 	run := func(args ...string) (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
+		cmd, err := s.GitCommand(ctx, dir, args...)
+		if err != nil {
+			return "", false
+		}
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err == nil
 	}

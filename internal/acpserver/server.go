@@ -1569,7 +1569,7 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 			send(acp.UpdateAgentThoughtText(fmt.Sprintf("The reply so far (%d characters) was discarded and is being sent again.\n", n)))
 		},
 		ToolStart: func(id, command string, timeoutS int) {
-			if snap := s.diffs.before(sess.Meta.Cwd); snap != nil {
+			if snap := s.diffs.before(sess, sess.Meta.Cwd); snap != nil {
 				snapMu.Lock()
 				snaps[id] = snap
 				snapMu.Unlock()
