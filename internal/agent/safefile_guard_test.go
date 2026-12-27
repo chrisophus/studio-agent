@@ -18,10 +18,12 @@ var unsafeWriters = map[string]bool{
 // notSessionFiles are the writers that may use os directly, each with why:
 // none of them writes a file a sandboxed command can reach through a link.
 var notSessionFiles = map[string]string{
-	"safefile.go:":         "the helper itself",
-	"agent.go:forkOf":      "fork: fills the new session's directory, which no command runs in yet",
-	"agent.go:copyTree":    "fork: fills the new session's directory, which no command runs in yet",
-	"sandbox.go:emptyFile": "the agent's own home, outside every session directory",
+	"safefile.go:":            "the helper itself",
+	"agent.go:forkOf":         "fork: fills the new session's directory, which no command runs in yet",
+	"agent.go:copyTree":       "fork: fills the new session's directory, which no command runs in yet",
+	"sandbox.go:emptyFile":    "the agent's own home, outside every session directory",
+	"mcp_oauth.go:saveTokens": "OAuth tokens in the user's config directory, outside every session directory",
+	"mcp_oauth.go:lockTokens": "lock file beside the OAuth tokens, outside every session directory",
 }
 
 // TestSessionFilesGoThroughSafeFile fails when code in this package writes a
