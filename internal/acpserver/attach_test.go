@@ -381,3 +381,56 @@ func TestLoadMidTurnSendsEachCallOnce(t *testing.T) {
 		}
 	}
 }
+
+// promptUntilKeyError prompts until the turn fails for the missing key (a
+// refusal because the last turn still runs is tried again) and returns the
+// error's text.
+func promptUntilKeyError(t *testing.T, conn *acp.ClientSideConnection, id acp.SessionId) string {
+	t.Helper()
+	var last error
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		_, last = conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("again")}})
+		if last != nil && strings.Contains(last.Error(), "is not set") {
+			return last.Error()
+		}
+	}
+	t.Fatalf("no missing-key error; last: %v", last)
+	return ""
+}
+
+// A client that attaches to a kept agent whose key is gone from its
+// environment is told the agent keeps the environment it started with.
+func TestKeptAgentMissingKeyNamesTheAgentAndHowToStopIt(t *testing.T) {
+	id, dir, work, _ := keptMidTurn(t, "touch started; sleep 1; touch finished")
+	conn, _ := dial(t, dir, newAttachRec())
+	if _, err := conn.LoadSession(context.Background(), acp.LoadSessionRequest{SessionId: id, Cwd: work, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_KEY", "")
+	msg := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">").Replace(promptUntilKeyError(t, conn, id))
+	for _, want := range []string{fmt.Sprintf("pid %d", os.Getpid()), "kept running since " + startedAt.Format(time.RFC3339), "studio-agent stop <session>", "TEST_KEY is not set"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error lacks %q:\n%s", want, msg)
+		}
+	}
+}
+
+// An agent that was not kept gives the plain error.
+func TestUnkeptAgentMissingKeyIsPlain(t *testing.T) {
+	shortLife(t)
+	shortHome(t)
+	t.Setenv("TEST_KEY", "")
+	f := fakellm.New(t)
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	conn, _, _ := servePipes(t, cfg, &recorder{})
+	sess, err := conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := promptUntilKeyError(t, conn, sess.SessionId)
+	if strings.Contains(msg, "kept running") || strings.Contains(msg, "studio-agent stop") {
+		t.Errorf("an agent that was not kept names its environment:\n%s", msg)
+	}
+}

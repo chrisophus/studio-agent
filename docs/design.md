@@ -397,6 +397,11 @@ it through a Unix socket that it opens at the detach.
 - `studio-agent stop` sends SIGTERM rather than a shutdown request over the
   socket, because connecting would take the agent from an attached client.
   SIGTERM already cancels the turns, stops the jobs and closes the sessions.
+- A kept agent reads keys from the environment it was started with, not the
+  attaching client's. When a client attaches to an agent that was asked to keep
+  running and a model's key is missing, the error adds the agent's pid, its start
+  time and `studio-agent stop <session>` (`llm.SetKeptNote`). Passing the
+  client's variables on, or comparing them, is not done.
 
 See `docs/plans/detach.md` for the steps it was built in.
 
