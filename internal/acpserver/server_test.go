@@ -984,3 +984,12 @@ func TestNewSessionRefusesAPreviousSessionItLacks(t *testing.T) {
 		t.Errorf("an empty previousSession is refused: %v", err)
 	}
 }
+
+func TestNewSessionRefusesAMissingDirectory(t *testing.T) {
+	conn, _ := connect(t, fakellm.New(t))
+	cwd := filepath.Join(t.TempDir(), "missing")
+	_, err := conn.NewSession(context.Background(), acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	if err == nil || !strings.Contains(err.Error(), cwd+" does not exist") {
+		t.Errorf("new session in a missing directory: %v", err)
+	}
+}

@@ -419,6 +419,21 @@ type Options struct {
 	Parent string
 }
 
+// CheckCwd refuses a working directory that is missing or not a directory.
+// Every command would fail in it, with an error that names bash instead.
+func CheckCwd(cwd string) error {
+	fi, err := os.Stat(cwd)
+	switch {
+	case os.IsNotExist(err):
+		return fmt.Errorf("the working directory %s does not exist", cwd)
+	case err != nil:
+		return fmt.Errorf("the working directory %s: %w", cwd, err)
+	case !fi.IsDir():
+		return fmt.Errorf("the working directory %s is not a directory", cwd)
+	}
+	return nil
+}
+
 // New starts a session in cwd.
 func New(cfg *config.Config, o Options) (*Session, error) {
 	noDecision := false
@@ -442,6 +457,9 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	}
 	cwd, err := filepath.Abs(o.Cwd)
 	if err != nil {
+		return nil, err
+	}
+	if err := CheckCwd(cwd); err != nil {
 		return nil, err
 	}
 	if err := checkSandboxCwd(cwd); err != nil {

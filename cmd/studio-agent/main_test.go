@@ -233,3 +233,48 @@ func TestJobCommandKeepsEachArgumentWhole(t *testing.T) {
 		}
 	}
 }
+
+// run -resume keeps the session's tier, and -tier moves it.
+func TestRunResumeTakesATier(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"}, fakellm.Step{Text: "two"}, fakellm.Step{Text: "three"})
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	tier := func(model string) string {
+		return `{"api": "anthropic", "base_url": "` + f.URL() + `", "key_env": "TEST_KEY", "model": "` + model + `"}`
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"tiers": {"strong": ` + tier("claude-opus-5-5") + `, "cheap": ` + tier("claude-haiku-5-5") + `}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	run := func(args ...string) error {
+		var err error
+		captureStdout(t, func() { err = cmdRun(context.Background(), args) })
+		return err
+	}
+	if err := run("-C", t.TempDir(), "-quiet", "go"); err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := filepath.Glob(filepath.Join(agent.Home(), "sessions", "*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("sessions: %v, %v", dirs, err)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-resume", dirs[0], "-quiet", "go on"}, "strong"},
+		{[]string{"-resume", dirs[0], "-tier", "cheap", "-quiet", "go on"}, "cheap"},
+	} {
+		if err := run(c.args...); err != nil {
+			t.Fatal(err)
+		}
+		if sum, err := agent.Peek(dirs[0]); err != nil || sum.Meta.Tier != c.want {
+			t.Errorf("run %v: tier %q, %v, want %q", c.args, sum.Meta.Tier, err, c.want)
+		}
+	}
+	if err := run("-resume", dirs[0], "-tier", "nosuch", "go on"); err == nil || !strings.Contains(err.Error(), `no tier "nosuch"`) {
+		t.Errorf("an unknown tier: %v", err)
+	}
+}
