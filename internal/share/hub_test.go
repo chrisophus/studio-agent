@@ -125,6 +125,7 @@ func TestLogIsTheSameForEveryClient(t *testing.T) {
 	h.Leave()
 	// Nobody is joined; the agent goes on, and what it says is kept.
 	f.say(`{"n":1}`)
+	waitUpto(t, h, 1) // in the log before the line sent next
 	if h.Send([]byte(`{"n":2}`), "") != nil {
 		t.Fatal("send failed")
 	}
