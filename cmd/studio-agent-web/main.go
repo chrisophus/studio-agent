@@ -202,7 +202,10 @@ func tailscaleIPs() ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), tailscaleTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "ip", "-4").Output()
+	cmd := exec.CommandContext(ctx, path, "ip", "-4")
+	// A wrapper script's child may keep the output pipe open after the kill.
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("`tailscale ip -4` did not answer within %s", tailscaleTimeout)
 	}

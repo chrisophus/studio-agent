@@ -508,6 +508,27 @@ func TestTailscaleIPs(t *testing.T) {
 	}
 }
 
+// A wrapper script whose child keeps the output pipe open must not hold the
+// call past the timeout.
+func TestTailscaleIPsChildHoldsPipe(t *testing.T) {
+	old := tailscaleTimeout
+	defer func() { tailscaleTimeout = old }()
+	tailscaleTimeout = 200 * time.Millisecond
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte("#!/bin/sh\nsleep 6\necho done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := time.Now()
+	_, err := tailscaleIPs()
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("err = %v, want did not answer", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("returned after %s, want well before the child ends", d)
+	}
+}
+
 // The page and its files are served.
 func TestPageIsServed(t *testing.T) {
 	srv, _ := rig(t)
