@@ -1068,6 +1068,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `not_asked`, or `unattended`; `asked` with `asked_p` in sessions from before the second stage), for `model` the first stage's `p` and `threshold`, and, when the second stage ran, `ask_p`, `ask_threshold` and `facts` (also when the person was asked, so their answer can be compared with them), and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
+| `mcp_signin` | an HTTP MCP server needs sign-in and the person was sent its address | `server` (never the address or a token) |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
 | `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
@@ -1139,8 +1140,8 @@ The agent has one tool, bash, and MCP servers are commands too. A session's
 servers come from two places, in the same shape (that of ACP's `session/new`
 `mcpServers`): the `mcp_servers` list of the config file, and the `mcpServers`
 an ACP client sends in `session/new` (or `session/load`). When both name a
-server, the session's wins. Stdio and HTTP servers (`"type": "http"`, no
-sign-in) are supported:
+server, the session's wins. Stdio and HTTP servers (`"type": "http"`, with OAuth
+sign-in, below) are supported:
 
 ```json
 {"mcp_servers": [
@@ -1153,8 +1154,8 @@ The agent process starts the servers at the session's first prompt and holds
 the connections until the session is closed (or `run` ends). They run outside
 `--sandbox`, in the session's working directory, with the agent's environment
 without the model keys, plus the server's own `env`. A server that does not
-start (a missing command, an HTTP server that asks for OAuth sign-in, which is
-not supported, an `sse` server) is reported as a thought and in the event log,
+start (a missing command, an HTTP server whose sign-in was not finished, an
+`sse` server) is reported as a thought and in the event log,
 and the session goes on without it.
 
 The model reaches them through the helper socket, like `ask`:
@@ -1168,6 +1169,46 @@ The model reaches them through the helper socket, like `ask`:
   (`$STUDIO_AGENT_SESSION/out`, never the project) and its absolute path
   printed; audio and binary resources are named with their size. A tool's own
   error prints its message and exits non-zero.
+
+#### OAuth sign-in for HTTP servers
+
+An HTTP server that answers 401 wants OAuth. The agent does the flow the MCP
+authorization spec describes: it finds the authorization server from the
+server's protected-resource metadata, registers itself there dynamically
+(RFC 7591, a public client with a loopback redirect), sends the person to the
+authorization endpoint with a PKCE S256 challenge and the `resource`
+parameter, receives the code on `127.0.0.1` (the `state` is checked), and
+trades it for tokens. A server that offers no dynamic registration, or no
+PKCE S256, cannot be signed in to. A token that is set by hand in the server's
+`headers` (`Authorization`) is used as it is and never replaced.
+
+- Under ACP (and any session with a client that shows thoughts), the server's
+  start waits for the person: the sign-in address goes to the client as an
+  agent thought, "MCP server docs needs sign-in. Open this address in a browser
+  on this machine ...", and the session goes on when they have signed in, or
+  without the server after 3 minutes or a cancel. The browser must be on the
+  machine the agent runs on, because the redirect is to its loopback address.
+  The address holds a client id, a PKCE challenge and a state: no token.
+  The client is not asked to open it: a thought is the one thing every ACP
+  client shows, and none has a standard way to take a URL from an agent.
+  Clients checked: none by hand. The thought is tested through the agent's
+  own event stream, and `studio-agent-tui` shows thoughts (it shows a server
+  that did not start the same way); Zed and other editors were not tried, and
+  whether the address is clickable is up to the client.
+- By hand: `studio-agent mcp login <server>` prints the address and waits;
+  `studio-agent mcp logout <server>` deletes the tokens. The server is one
+  named in the config file's `mcp_servers` (a server only a client sent is
+  signed in to under ACP). Both are for a person at a terminal: run from the
+  model's commands they are refused.
+- Tokens are kept per server in `$STUDIO_AGENT_HOME/mcp-auth/`, one file named for the server's name and a hash of its
+  URL, mode 600 in a mode 700 directory, so a server moved to another URL does
+  not get the old one's token. An access token that has expired (or is
+  refused with a 401) is renewed with the refresh token, and the new ones
+  saved. With none to renew, the server needs sign-in again.
+- A token is sent only in the `Authorization` header to its server. The model
+  never sees it, and it is written to neither the transcript, the events nor an
+  error message (a token endpoint's error shows only its `error` and
+  `error_description`).
 
 The system prompt names `mcp` and the servers' names only when there are
 servers. The prompt is written when the session starts, so a session resumed

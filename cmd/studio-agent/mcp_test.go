@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,5 +205,144 @@ func TestNoMCPServersMeansNoMCPInThePromptAndAnError(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.Meta.Cwd, "out")); err == nil {
 		t.Error("out/ was made")
+	}
+}
+
+// fakeOAuthMCP is an HTTP MCP server that wants OAuth, and an authorization
+// server on the same address. Its access token is the secret that must reach
+// neither the model nor the files of the session.
+func fakeOAuthMCP(t *testing.T, secret string) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		js := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
+		base := srv.URL
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			js(map[string]any{"resource": base + "/mcp", "authorization_servers": []string{base}})
+		case "/.well-known/oauth-authorization-server":
+			js(map[string]any{"authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "registration_endpoint": base + "/register"})
+		case "/register":
+			js(map[string]any{"client_id": "c"})
+		case "/authorize":
+			q := r.URL.Query()
+			http.Redirect(w, r, q.Get("redirect_uri")+"?code=the-code&state="+q.Get("state"), http.StatusFound)
+		case "/token":
+			js(map[string]any{"access_token": secret, "token_type": "Bearer", "expires_in": 3600, "refresh_token": secret + "-refresh"})
+		case "/mcp":
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Method {
+			case "initialize":
+				js(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2025-06-18"}})
+			case "tools/list":
+				js(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{map[string]any{"name": "lookup"}}}})
+			default:
+				w.WriteHeader(http.StatusAccepted)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A server that needs sign-in sends the person its address as a thought, waits
+// for them, and goes on; the token reaches nothing the model or the session's
+// files can show.
+func TestMCPOAuthSignInUnderASession(t *testing.T) {
+	const secret = "tok-SECRET-1234"
+	mcp := fakeOAuthMCP(t, secret)
+	f := fakellm.New(t, fakellm.Step{Commands: []string{`studio-agent mcp list docs`}}, fakellm.Step{Text: "All done."})
+	onPath(t)
+	llm.Retries = 0
+	home := t.TempDir()
+	t.Setenv("STUDIO_AGENT_HOME", home)
+	t.Setenv("TEST_KEY", "k")
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{"strong": m},
+		MCPServers: []config.MCPServer{{Name: "docs", Type: "http", URL: mcp.URL + "/mcp"}}}
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var mu sync.Mutex
+	var th strings.Builder
+	var out []string
+	if _, err := s.Prompt(context.Background(), "go", nil, agent.Events{
+		Thought: func(d string) {
+			mu.Lock()
+			th.WriteString(d)
+			mu.Unlock()
+			for _, w := range strings.Fields(d) {
+				if strings.HasPrefix(w, mcp.URL+"/authorize?") {
+					go func() {
+						if resp, err := http.Get(w); err == nil {
+							resp.Body.Close()
+						}
+					}()
+				}
+			}
+		},
+		ToolEnd: func(_, o string, _ int, _ time.Duration) { mu.Lock(); out = append(out, o); mu.Unlock() },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(th.String(), "docs needs sign-in") || !strings.Contains(th.String(), mcp.URL+"/authorize?") {
+		t.Errorf("thoughts: %s", th.String())
+	}
+	if len(out) != 1 || !strings.Contains(out[0], `"name":"lookup"`) {
+		t.Errorf("list after sign-in: %q", out)
+	}
+	// Tokens are in the token file (mode 600) and nowhere else of the session.
+	var files []string
+	_ = filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), secret) {
+				files = append(files, p)
+			}
+		}
+		return nil
+	})
+	if len(files) != 1 || !strings.Contains(files[0], "mcp-auth") {
+		t.Errorf("files holding the token: %v", files)
+	} else if st, _ := os.Stat(files[0]); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st.Mode().Perm())
+	}
+	if strings.Contains(th.String(), secret) || strings.Contains(strings.Join(out, ""), secret) {
+		t.Error("the token was shown")
+	}
+	if ev, _ := os.ReadFile(filepath.Join(s.Dir, "events.jsonl")); !strings.Contains(string(ev), `"mcp_signin"`) {
+		t.Errorf("no mcp_signin event: %s", ev)
+	}
+}
+
+func TestMCPLoginAndLogoutAreForAPerson(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	cfgPath := filepath.Join(t.TempDir(), "cfg.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"mcp_servers":[{"name":"docs","type":"http","url":"http://127.0.0.1:1/mcp"},{"name":"files","command":"x"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	if err := cmdMCP(context.Background(), []string{"logout", "docs"}); err != nil {
+		t.Errorf("logout without tokens: %v", err)
+	}
+	if err := cmdMCP(context.Background(), []string{"login", "files"}); err == nil || !strings.Contains(err.Error(), "not an HTTP server") {
+		t.Errorf("login stdio: %v", err)
+	}
+	if err := cmdMCP(context.Background(), []string{"login", "nosuch"}); err == nil || !strings.Contains(err.Error(), "docs, files") {
+		t.Errorf("login unknown: %v", err)
+	}
+	t.Setenv(agent.SocketEnv, "/tmp/x.sock")
+	if err := cmdMCP(context.Background(), []string{"login", "docs"}); err == nil || !strings.Contains(err.Error(), "person at a terminal") {
+		t.Errorf("login from a command: %v", err)
 	}
 }
