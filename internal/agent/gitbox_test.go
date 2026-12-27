@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/chrisophus/studio-agent/internal/config"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 // fsmonitorScript writes the program a repository's configuration names as
@@ -134,7 +135,7 @@ func TestGitCommandWithoutSandbox(t *testing.T) {
 func TestGitCallsUseTheHelper(t *testing.T) {
 	skip := map[string]bool{
 		"sandbox.go": true, // rev-parse before a box exists, to build it
-		"undo.go":    true, // the undo store: its own index and objects, no box
+		"undo.go":    true, // the undo store: still runs outside the box and still reads the repository's configuration (its own ticket)
 		"gitbox.go":  true, // the helper
 	}
 	checkNoDirectGit(t, ".", skip)
@@ -142,15 +143,63 @@ func TestGitCallsUseTheHelper(t *testing.T) {
 }
 
 func TestGitEnvLeavesOutModelKeys(t *testing.T) {
+	cfg := &config.Config{
+		Tiers:    map[string]llm.Model{"fast": {KeyEnv: "STUDIO_TEST_TIER_KEY"}},
+		Decision: &config.Decision{KeyEnv: "STUDIO_TEST_DECISION_KEY"},
+	}
+	keys := []string{"STUDIO_TEST_TIER_KEY", "STUDIO_TEST_DECISION_KEY"}
+	for _, k := range keys {
+		t.Setenv(k, "secret")
+	}
 	t.Setenv(SocketEnv, "x")
-	t.Setenv("STUDIO_TEST_KEY", "secret")
-	s := &Session{cfg: &config.Config{}}
-	for _, kv := range s.gitEnv() {
-		if strings.HasPrefix(kv, SocketEnv+"=") {
-			t.Fatalf("helper variable in git env: %s", kv)
+	t.Setenv("STUDIO_TEST_PLAIN", "kept")
+	check := func(t *testing.T, s *Session) {
+		cmd, err := s.GitCommand(context.Background(), t.TempDir(), "status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cmd.Env) == 0 {
+			t.Fatal("git env is empty")
+		}
+		kept := false
+		for _, kv := range cmd.Env {
+			name, _, _ := strings.Cut(kv, "=")
+			if name == SocketEnv || name == "STUDIO_TEST_TIER_KEY" || name == "STUDIO_TEST_DECISION_KEY" {
+				t.Errorf("%s in git env", name)
+			}
+			if name == "STUDIO_TEST_PLAIN" {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Error("the rest of the environment was dropped")
 		}
 	}
-	if len(s.gitEnv()) == 0 {
-		t.Fatal("git env is empty")
+	t.Run("without sandbox", func(t *testing.T) { check(t, &Session{cfg: cfg}) })
+	t.Run("with sandbox", func(t *testing.T) {
+		home := sandboxed(t, Sandbox{})
+		proj := filepath.Join(home, "proj")
+		if err := os.MkdirAll(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s := sandboxSession(t, proj)
+		s.cfg = cfg
+		check(t, s)
+	})
+}
+
+func TestUnpushedWorkWithoutBoxIsAtRisk(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := sandboxSession(t, proj)
+	s.Meta.Cwd = home // a box cannot be built here
+	if !s.unpushedWork(home) {
+		t.Error("unpushedWork says nothing to lose when git could not be boxed")
+	}
+	if reason := s.flagBuiltin("git reset --hard", home); reason == "" {
+		t.Error("git reset --hard not flagged when the box cannot be built")
 	}
 }

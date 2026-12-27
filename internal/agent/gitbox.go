@@ -21,7 +21,9 @@ import (
 // directory) is not there for git in the box: that call fails.
 //
 // Every git call of the agent and acpserver packages goes through here
-// (TestGitCallsUseTheHelper keeps it so), save the few listed there.
+// (TestGitCallsUseTheHelper keeps it so), save the few listed there. undo.go is
+// one: it still runs outside the box and still reads the repository's
+// configuration.
 func (s *Session) GitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	argv := append([]string{"git", "-C", dir}, args...)
 	if currentSandbox() == nil {
