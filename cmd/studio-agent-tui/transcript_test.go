@@ -161,3 +161,40 @@ func TestAgentStatusShowsWhileItCompacts(t *testing.T) {
 		t.Errorf("a new turn starts with status %q", m.agentStatus)
 	}
 }
+
+// agentChunk is a piece of the agent message id.
+func agentChunk(id, text string) acp.SessionUpdate {
+	u := acp.UpdateAgentMessageText(text)
+	m := acp.MessageId(id)
+	u.AgentMessageChunk.MessageId = &m
+	return u
+}
+
+// A note the program adds while a reply streams does not cut the reply in two,
+// and the next reply is an entry of its own.
+func TestANoteDoesNotSplitAStreamingReply(t *testing.T) {
+	var tr transcript
+	tr.apply(agentChunk("a", "carry"))
+	tr.add(entry{kind: kindNote, text: "moved 1 running command(s) to the background"})
+	tr.apply(agentChunk("a", "ing on"))
+	tr.apply(agentChunk("b", "leaving it "))
+	tr.apply(agentChunk("b", "running"))
+	var got []string
+	for _, e := range tr.entries {
+		got = append(got, e.text)
+	}
+	want := []string{"carrying on", "moved 1 running command(s) to the background", "leaving it running"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("entries = %q, want %q", got, want)
+	}
+}
+
+// Two replies in a row, with nothing between them, do not run together.
+func TestTwoRepliesInARowAreTwoEntries(t *testing.T) {
+	var tr transcript
+	tr.apply(agentChunk("a", "carrying on"))
+	tr.apply(agentChunk("b", "leaving it running"))
+	if len(tr.entries) != 2 || tr.entries[0].text != "carrying on" || tr.entries[1].text != "leaving it running" {
+		t.Fatalf("entries = %+v", tr.entries)
+	}
+}

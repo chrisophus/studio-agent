@@ -23,6 +23,8 @@ const (
 type entry struct {
 	kind kind
 	text string // the message, the note, or a tool call's output so far
+	// msg is the agent message's id, "" when the agent sent none.
+	msg string
 	// Tool calls only.
 	id    string
 	title string
@@ -70,6 +72,26 @@ func (t *transcript) stream(k kind, text string) {
 	t.add(entry{kind: k, text: text})
 }
 
+// reply appends a chunk to the agent message id, wherever that is: a note the
+// program added while the message streams must not cut it in two. An agent that
+// sends no id gets the plain stream.
+func (t *transcript) reply(id, text string) {
+	if id == "" {
+		t.stream(kindAgent, text)
+		return
+	}
+	if text == "" {
+		return
+	}
+	for i := len(t.entries) - 1; i >= 0; i-- {
+		if e := &t.entries[i]; e.kind == kindAgent && e.msg == id {
+			e.text += text
+			return
+		}
+	}
+	t.add(entry{kind: kindAgent, msg: id, text: text})
+}
+
 func blockText(b acp.ContentBlock) string {
 	switch {
 	case b.Text != nil:
@@ -110,7 +132,11 @@ func (t *transcript) apply(u acp.SessionUpdate) {
 	case u.UserMessageChunk != nil:
 		t.stream(kindUser, blockText(u.UserMessageChunk.Content))
 	case u.AgentMessageChunk != nil:
-		t.stream(kindAgent, blockText(u.AgentMessageChunk.Content))
+		id := ""
+		if m := u.AgentMessageChunk.MessageId; m != nil {
+			id = string(*m)
+		}
+		t.reply(id, blockText(u.AgentMessageChunk.Content))
 	case u.AgentThoughtChunk != nil:
 		t.stream(kindThought, blockText(u.AgentThoughtChunk.Content))
 	case u.ToolCall != nil:

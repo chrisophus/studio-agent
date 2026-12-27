@@ -5,6 +5,7 @@ package acpserver
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1576,6 +1577,27 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 	var snapMu sync.Mutex
 	snaps := map[string]*snapshot{}
 	sid := id // the call events below name their call id id
+	// Each reply of the model is a message of its own: its chunks carry one
+	// messageId, so a client can tell two replies in a row apart, and put a
+	// chunk that follows a line of its own back where the reply is.
+	var msgMu sync.Mutex
+	msgID := ""
+	text := func(d string) {
+		msgMu.Lock()
+		if msgID == "" {
+			msgID = rand.Text()
+		}
+		m := acp.MessageId(msgID)
+		msgMu.Unlock()
+		u := acp.UpdateAgentMessageText(d)
+		u.AgentMessageChunk.MessageId = &m
+		send(u)
+	}
+	endMessage := func() {
+		msgMu.Lock()
+		msgID = ""
+		msgMu.Unlock()
+	}
 	ev := agent.Events{
 		Steered: func(ids []string) { s.notifySteered(id, ids) },
 		Restored: func(text string, images []llm.Image) {
@@ -1588,9 +1610,15 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 		},
 		Status:   func(st string) { s.notify(StatusMethod, map[string]any{"sessionId": id, "status": st}) },
 		Deadline: deadline,
-		Text:     func(d string) { send(acp.UpdateAgentMessageText(d)) },
-		Thought:  func(d string) { send(acp.UpdateAgentThoughtText(d)) },
+		Text:     text,
+		// Reasoning in the middle of a reply ends the text before it, so
+		// that the text after it is shown below it.
+		Thought: func(d string) {
+			endMessage()
+			send(acp.UpdateAgentThoughtText(d))
+		},
 		Discard: func(n int) {
+			endMessage()
 			send(acp.UpdateAgentThoughtText(fmt.Sprintf("The reply so far (%d characters) was discarded and is being sent again.\n", n)))
 		},
 		ToolStart: func(id, command string, timeoutS int) {
@@ -1616,7 +1644,10 @@ func (s *server) eventsFor(ctx context.Context, id acp.SessionId, sess *agent.Se
 			send(acp.UpdateToolCall(acp.ToolCallId(id),
 				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output))})))
 		},
-		Usage: func(u agent.SessionUsage) { send(usageUpdate(u)) },
+		Usage: func(u agent.SessionUsage) {
+			endMessage() // called after each reply
+			send(usageUpdate(u))
+		},
 		ToolEnd: func(id, output string, exit int, took time.Duration) {
 			status := acp.ToolCallStatusCompleted
 			if exit != 0 {
