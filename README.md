@@ -274,8 +274,8 @@ do, and refuses a non-dumpable one its sockets and connections. There the
 protection is the sandbox's, so keep the model key out of the agent's
 environment altogether (an OpenShell provider or a relay token).
 The helpers still work: the session listens on a unix
-socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `helpers.sock` in the session directory (or in a private temporary
-directory when that path is too long for a socket), and gives commands its
+socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `<home>/helpers/<session id>.sock` (or in a private temporary
+directory when that path is too long for a socket). A sandboxed command sees `<home>/helpers` empty with only its own session's socket bound back, so it cannot reach another session's helpers, and gives commands its
 path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
 the cost in the ledger, and hands back the output. A sub-agent runs inside
@@ -568,8 +568,7 @@ gate on (see "Using the agent outside a sandbox") it is `true`.
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
-(see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and, while a prompt runs,
-`helpers.sock`. A fork starts with copies of the original's ledger, event
+(see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and a helper socket in `<home>/helpers/` while the session serves helpers. A fork starts with copies of the original's ledger, event
 log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
 original's files, so the original can be deleted (the rewrite costs the fork one
 prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).

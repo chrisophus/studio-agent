@@ -708,3 +708,47 @@ func TestSandboxAgentsDirIsEmpty(t *testing.T) {
 		t.Errorf("the agent's own file is gone: %v", err)
 	}
 }
+
+// With two live sessions, a boxed command reaches its own session's helper
+// socket and cannot connect to the other's; a job's box does the same.
+func TestSandboxKeepsOtherSessionsHelperSocketsOut(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	a := sandboxSession(t, evalOr(t.TempDir()))
+	b := sandboxSession(t, evalOr(t.TempDir()))
+	for _, s := range []*Session{a, b} {
+		s.ensureHelpers()
+		if s.socket == "" {
+			t.Fatalf("no helper socket: %s", s.noHelpers)
+		}
+		t.Cleanup(s.Close)
+	}
+	probe := func(prefix []string, from, to *Session) (string, int) {
+		cmd := "ls -A " + filepath.Dir(from.socket) + "; test -S " + from.socket + " && echo own-socket; test -e " + to.socket + " && echo other-visible"
+		out, exit, _ := runBash(context.Background(), cmd, from.Meta.Cwd, "", prefix, 20,
+			os.Environ(), filepath.Join(from.Dir, "out", "p.log"), nil, nil, nil)
+		return out, exit
+	}
+	for name, prefix := range map[string]func(*Session) []string{
+		"command": (*Session).sandboxPrefix, "job": (*Session).jobPrefix} {
+		out, _ := probe(prefix(a), a, b)
+		if strings.Contains(out, "other-visible") || !strings.Contains(out, "own-socket") {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+	// The own socket answers from inside the box.
+	script := filepath.Join(a.Dir, "dial.py")
+	mustWrite(t, script, "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.sendall(b'{\"kind\":\"about\"}\\n')\nprint(s.makefile().readline()[:20])\n")
+	if _, err := exec.LookPath("python3"); err == nil {
+		own := func(from *Session, to string) (string, int) {
+			out, exit, _ := runBash(context.Background(), "python3 "+script+" "+to, from.Meta.Cwd, "", from.sandboxPrefix(), 20,
+				os.Environ(), filepath.Join(from.Dir, "out", "q.log"), nil, nil, nil)
+			return out, exit
+		}
+		if out, exit := own(a, a.socket); exit != 0 || !strings.Contains(out, "stdout") {
+			t.Errorf("own socket from the box: %q (exit %d)", out, exit)
+		}
+		if out, exit := own(a, b.socket); exit == 0 {
+			t.Errorf("the other session's socket answered: %q", out)
+		}
+	}
+}

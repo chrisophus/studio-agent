@@ -126,8 +126,10 @@ func TestCommandsGetNoKeysAndHelpersStillWork(t *testing.T) {
 	if s.Cost() <= s.Meta.Cost {
 		t.Errorf("cost %v does not include the helpers (loop alone %v)", s.Cost(), s.Meta.Cost)
 	}
-	if _, err := os.Stat(filepath.Join(s.Dir, "helpers.sock")); !os.IsNotExist(err) && len(filepath.Join(s.Dir, "helpers.sock")) <= 103 {
-		t.Errorf("the socket outlived the prompt: %v", err)
+	if sock := filepath.Join(agent.HelpersDir(), filepath.Base(s.Dir)+".sock"); len(sock) <= 103 {
+		if _, err := os.Stat(sock); !os.IsNotExist(err) {
+			t.Errorf("the socket outlived the prompt: %v", err)
+		}
 	}
 }
 
@@ -212,7 +214,7 @@ func TestUnbindableHelperSocketStillGivesAWorkingPrompt(t *testing.T) {
 	}
 	// A non-empty directory where the socket goes: removing it and binding
 	// there both fail.
-	blocker := filepath.Join(s.Dir, "helpers.sock")
+	blocker := filepath.Join(agent.HelpersDir(), filepath.Base(s.Dir)+".sock")
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}

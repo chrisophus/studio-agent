@@ -387,22 +387,35 @@ func CallHelper(ctx context.Context, socket string, req HelperRequest) (HelperRe
 	return res, nil
 }
 
+// HelpersDir is the directory of the sessions' helper sockets. A connection
+// to a socket makes the connecting command that session's helper client, and
+// a read-only mount does not stop it, so a box sees this directory empty and
+// has only its own session's socket bound back.
+func HelpersDir() string {
+	return filepath.Join(Home(), "helpers")
+}
+
 // maxSocketPath is the longest unix socket path every supported system takes
 // (macOS allows 104 bytes with the terminating zero, Linux 108).
 const maxSocketPath = 103
 
 // serveHelpers listens on the session's socket until stop is called, and
 // answers each helper request with ctx's lifetime. The socket is
-// helpers.sock in the session directory, or in a private temporary directory
-// when that path is too long for a socket.
+// <id>.sock in HelpersDir, which every box sees empty (only the session's own
+// socket is bound back), or in a private temporary directory when that path
+// is too long for a socket. The temporary directory is not in the box either:
+// the box's /tmp is its own.
 func (s *Session) serveHelpers(ctx context.Context) (stop func(), err error) {
-	path := filepath.Join(s.Dir, "helpers.sock")
+	if err := os.MkdirAll(HelpersDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("serving helper commands: %w", err)
+	}
+	path := filepath.Join(evalOr(HelpersDir()), filepath.Base(s.Dir)+".sock")
 	tmp := ""
 	if len(path) > maxSocketPath {
 		if tmp, err = os.MkdirTemp("", "studio-agent-"); err != nil {
 			return nil, err
 		}
-		path = filepath.Join(tmp, "helpers.sock")
+		path = filepath.Join(evalOr(tmp), "helpers.sock")
 	}
 	// A socket left by a process that died would block the listen.
 	_ = os.Remove(path)

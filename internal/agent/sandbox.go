@@ -465,9 +465,6 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	} else {
 		ro = append(ro, evalOr(s.Dir))
 	}
-	if s.socket != "" && sessionRW {
-		rw = append(rw, filepath.Dir(s.socket))
-	}
 	rw = append(rw, sb.RW...)
 	// The session's meta.json holds the working directory the next turn
 	// binds writable, so a command must not rewrite it.
@@ -500,6 +497,17 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// folder is emptied in the box, always, since a job may outlive a detach.
 	_ = os.MkdirAll(AgentsDir(), 0o700)
 	args = append(args, "--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
+	// The helper sockets of all sessions share one directory, emptied here as
+	// the agents' is; only this session's own socket is bound back, for jobs
+	// and sub-agents as well as commands. A socket in a temporary directory is
+	// outside the box's own /tmp and bound the same way.
+	_ = os.MkdirAll(HelpersDir(), 0o700)
+	helpers := evalOr(HelpersDir())
+	args = append(args, "--tmpfs", helpers)
+	if s.socket != "" {
+		args = append(args, "--bind", s.socket, s.socket)
+	}
+	args = append(args, "--remount-ro", helpers)
 	// Last, so nothing above can uncover a hidden path.
 	for _, h := range sb.Hide {
 		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {
