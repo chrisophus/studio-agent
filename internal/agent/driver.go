@@ -18,6 +18,8 @@ const EffortDefault = "default"
 
 // Effort is the effort a driver set for this session, or EffortDefault.
 func (s *Session) Effort() string {
+	s.tierMu.Lock()
+	defer s.tierMu.Unlock()
 	if s.Meta.Effort == "" {
 		return EffortDefault
 	}
@@ -26,7 +28,18 @@ func (s *Session) Effort() string {
 
 // Tier is the tier that runs the session. For an "auto" session that has not
 // picked yet it is "auto".
-func (s *Session) Tier() string { return s.Meta.Tier }
+func (s *Session) Tier() string {
+	s.tierMu.Lock()
+	defer s.tierMu.Unlock()
+	return s.Meta.Tier
+}
+
+// noteEffort writes Meta.Effort. The goroutine that owns the session calls it.
+func (s *Session) noteEffort(effort string) {
+	s.tierMu.Lock()
+	defer s.tierMu.Unlock()
+	s.Meta.Effort = effort
+}
 
 // newClient builds the client for a tier with the session's effort, if a
 // driver set one, in place of the tier's.
@@ -53,14 +66,15 @@ func (s *Session) SetEffort(effort string) error {
 		return nil
 	}
 	prev := s.Meta.Effort
-	s.Meta.Effort = effort
 	if effort == EffortDefault {
-		s.Meta.Effort = ""
+		s.noteEffort("")
+	} else {
+		s.noteEffort(effort)
 	}
 	if s.client != nil {
 		c, err := s.newClient(s.Meta.Tier)
 		if err != nil {
-			s.Meta.Effort = prev
+			s.noteEffort(prev)
 			return err
 		}
 		s.client = c

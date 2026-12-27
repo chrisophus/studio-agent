@@ -77,7 +77,9 @@ func (s *Session) setTier(tier string, setup Setup) error {
 		mcp = mcpNames(s.mcpServers)
 	}
 	s.client = client
+	s.tierMu.Lock()
 	s.Meta.Tier = tier
+	s.tierMu.Unlock()
 	previous := ""
 	if s.Meta.Previous != "" {
 		previous = fmt.Sprintf(previousPrompt, PreviousEnv)
