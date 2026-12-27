@@ -46,7 +46,15 @@ func TestRedirOperatorTable(t *testing.T) {
 	for _, c := range redirCases {
 		seen[c.op] = true
 	}
-	for op := syntax.RdrOut; op <= syntax.AppAllClob; op++ {
+	// The redirect operators are a contiguous run of tokens that ends just
+	// before the process-substitution ones. If the parser adds an operator
+	// there, CmdIn moves and the loop below covers it; if that stops being
+	// true, this fails rather than letting the bound go stale.
+	last := syntax.RedirOperator(syntax.CmdIn) - 1
+	if last < syntax.AppAllClob {
+		t.Fatalf("RedirOperator range shrank: last %s", last)
+	}
+	for op := syntax.RdrOut; op <= last; op++ {
 		if !seen[op] {
 			t.Errorf("redirect operator %s is not in redirCases: decide whether it writes a file", op)
 		}
@@ -110,7 +118,7 @@ func TestRedirOperatorTable(t *testing.T) {
 func TestRedirFlagMatchesBash(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("no bash")
+		t.Fatalf("this test compares against real bash, which is not on PATH: %v", err)
 	}
 	outside := filepath.Join(nonTempDir(t), "out.txt")
 	cwd := t.TempDir()
