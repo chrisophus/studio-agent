@@ -1929,7 +1929,7 @@ this machine holds. An interface's name or address range is not trusted, since
 other VPNs use `utun*` and 100.64.0.0/10 too. If the program is missing, fails,
 takes over 5 seconds or prints no address this machine holds, it refuses to
 start and says why; `-listen <address>:<port>` names an address by hand. Only
-machines on the tailnet reach it; so only machines on the tailnet reach it; `tailscale serve
+machines on the tailnet reach it; `tailscale serve
 8377` in front of the default address does the same with HTTPS and a
 `*.ts.net` name. `-C` is the directory the new-session form starts with.
 Flags after `--` go to `studio-agent acp`.
