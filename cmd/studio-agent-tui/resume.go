@@ -37,7 +37,6 @@ type (
 		cwd      string
 		resp     acp.LoadSessionResponse
 		closed   bool
-		held     bool // another agent had it when it was listed
 		err      error
 	}
 	undoMsg struct {
@@ -166,7 +165,6 @@ func (m *model) open(si acp.SessionInfo) tea.Cmd {
 		defer cancel()
 		resp, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: si.SessionId, Cwd: si.Cwd, McpServers: m.mcpServers()})
 		msg := openedMsg{old: old, sid: si.SessionId, cwd: si.Cwd, resp: resp, err: err}
-		_, msg.held = si.Meta["agent"]
 		if err == nil {
 			_, cerr := m.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: old})
 			msg.closed = cerr == nil
@@ -200,7 +198,7 @@ func (m *model) opened(msg openedMsg) tea.Cmd {
 	defer m.layout()
 	if msg.err != nil || o == nil {
 		text := "could not open the session: " + errText(msg.err)
-		if msg.held {
+		if strings.Contains(text, "held by an agent still running") {
 			text = fmt.Sprintf("another agent still runs that session: quit and join it with studio-agent-tui -resume %s", msg.sid)
 		}
 		m.note(text)

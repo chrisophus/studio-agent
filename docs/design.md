@@ -82,7 +82,8 @@ work. The setting is per process, so sub-agents and resumed sessions are boxed
 too, and a session whose directory the sandbox refuses is not started. Commands
 cannot steer the agent across turns: the state directory is read-only except
 the session's own directory, whose `meta.json` (which holds the working
-directory) is read-only again, so no session can be rewritten or made to name
+directory) is read-only again, and so is its `undo` directory (which says what
+`/undo` writes, outside the box), so no session can be rewritten or made to name
 another directory; the git common directory is trusted only when it points back
 at the worktree; the repository's git `config` and `hooks` are read-only (the
 agent runs git outside the box, and a config could name a program to run); a

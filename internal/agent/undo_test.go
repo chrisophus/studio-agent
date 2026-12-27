@@ -182,3 +182,69 @@ func TestUndoSaysWhyThereIsNothing(t *testing.T) {
 		t.Errorf("undo: %v", err)
 	}
 }
+
+// A boxed command cannot rewrite what Undo acts on, which runs outside the box.
+func TestSandboxUndoRecordsReadOnly(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	putIn(t, proj, "a.txt", "x\n")
+	undoRun(t, proj, "init", "-q")
+	s := sandboxSession(t, proj)
+	s.Meta.Mode = ModeInteractive
+	undo := filepath.Join(s.Dir, undoDir)
+	for _, c := range []string{
+		"echo '[]' > " + filepath.Join(undo, undoFile),
+		"mkdir -p " + filepath.Join(undo, "objects", "aa"),
+		"mv " + undo + " " + undo + ".old",
+	} {
+		if out, exit := runIn(t, s, c); exit == 0 {
+			t.Errorf("%s worked: %q", c, out)
+		}
+	}
+	// The agent itself still records there, and undoes.
+	end := s.beginUndo("change")
+	if out, exit := runIn(t, s, "echo y > a.txt"); exit != 0 {
+		t.Fatalf("write in the box: %q", out)
+	}
+	end()
+	if _, err := s.Undo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, proj, "a.txt", "x\n")
+}
+
+// A record that names another repository is not acted on.
+func TestUndoRefusesAnotherRepository(t *testing.T) {
+	s, _, dir := undoSession(t, fakellm.Step{Commands: []string{"echo theirs > a.txt"}}, fakellm.Step{Text: "done"})
+	ask(t, s, "change")
+	evil := filepath.Join(dir, "evil")
+	putIn(t, evil, "f", "f\n")
+	undoRun(t, evil, "init", "-q")
+	undoRun(t, evil, "config", "core.fsmonitor", "touch "+filepath.Join(dir, "ran")+"; false")
+	turns := s.undoTurns()
+	turns[0].Root = evil
+	if err := s.saveUndo(turns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Undo(context.Background()); err == nil || !strings.Contains(err.Error(), "not the repository") {
+		t.Errorf("undo: %v", err)
+	}
+	holds(t, dir, "ran", "")
+	holds(t, dir, "a.txt", "theirs\n")
+}
+
+// An undo that stopped half way can be run again: a file already put back is
+// not taken for one changed since the turn.
+func TestUndoCanBeRunAgainAfterStoppingHalfWay(t *testing.T) {
+	s, _, dir := undoSession(t, fakellm.Step{Commands: []string{"echo theirs > a.txt; echo x > dir/b.txt; echo n > new"}}, fakellm.Step{Text: "done"})
+	ask(t, s, "change")
+	putIn(t, dir, "a.txt", "mine\n")
+	if err := os.Remove(filepath.Join(dir, "new")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Undo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, dir, "a.txt", "mine\n")
+	holds(t, dir, "dir/b.txt", "bee\n")
+}

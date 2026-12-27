@@ -1930,7 +1930,8 @@ The last 20 turns that changed files can be undone, newest first, also after
 - If any of those files has changed since the turn, nothing is undone and the
   note names them, so your own edits are never overwritten.
 - Commits stay. After an undo the files differ from a commit the turn made.
-- The records are git trees in the session's own directory. The repository's
+- The records are git trees in the session's own directory, which commands under
+  `--sandbox` cannot write (`undo`). The repository's
   index, history and object store are not touched.
 - Not covered: ignored files, files outside the repository, the inside of
   submodules, and what a background job writes after the turn ended.
