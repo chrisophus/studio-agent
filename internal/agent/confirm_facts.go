@@ -82,11 +82,8 @@ func (w *factWalk) visit(n syntax.Node) bool {
 	switch n := n.(type) {
 	case *syntax.Stmt:
 		for _, r := range n.Redirs {
-			switch r.Op {
-			case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll, syntax.DplOut:
-				if r.Word != nil && (r.Op != syntax.DplOut || !isFDTarget(wordText(r.Word))) {
-					w.create(wordText(r.Word), "earlier in this command")
-				}
+			if writes, _ := redirWritesFile(r); writes {
+				w.create(wordText(r.Word), "earlier in this command")
 			}
 		}
 	case *syntax.CallExpr:
