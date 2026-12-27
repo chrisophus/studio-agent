@@ -92,17 +92,27 @@ func runUndoGit(ctx context.Context, cmd *exec.Cmd, stdin []byte, name string) (
 // for, is not defined and does not run.
 func (s *Session) undoGitDir() string { return filepath.Join(s.Dir, undoDir, "git") }
 
-func (s *Session) ensureUndoGitDir() error {
+// ensureUndoGitDir makes the store's git directory. Its synthetic config takes
+// the object format (sha1 or sha256) of the repository at root, which is asked
+// through repoGit, since the store reads that repository's index and objects.
+func (s *Session) ensureUndoGitDir(ctx context.Context, root string) error {
 	dir := s.undoGitDir()
 	for _, d := range []string{"refs", "info", "../objects"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return err
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
-		if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[core]\n\trepositoryformatversion = 0\n"), 0o600); err != nil {
+	cfg := "[core]\n\trepositoryformatversion = 0\n"
+	if out, err := s.repoGit(ctx, root, "rev-parse", "--show-object-format"); err == nil && strings.TrimSpace(string(out)) == "sha256" {
+		cfg = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n"
+	}
+	path := filepath.Join(dir, "config")
+	if old, err := os.ReadFile(path); err != nil || string(old) != cfg {
+		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 			return err
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
 		return os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/undo\n"), 0o600)
 	}
 	return nil
@@ -114,7 +124,7 @@ func (s *Session) undoIndex() string { return filepath.Join(s.Dir, undoDir, "ind
 // undoGit runs git on the work tree root with the store's git directory. The
 // repository's objects are read as an alternate.
 func (s *Session) undoGit(ctx context.Context, root, objects string, stdin []byte, args ...string) ([]byte, error) {
-	if err := s.ensureUndoGitDir(); err != nil {
+	if err := s.ensureUndoGitDir(ctx, root); err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
@@ -201,7 +211,7 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.ensureUndoGitDir(); err != nil {
+	if err := s.ensureUndoGitDir(ctx, root); err != nil {
 		return "", err
 	}
 	if err := s.copyExclude(ctx, root); err != nil {
