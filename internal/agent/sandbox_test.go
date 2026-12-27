@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -806,6 +807,47 @@ func TestSandboxFallbackHelperSocketsAreEmptyInTheBox(t *testing.T) {
 		if out, exit := run("python3 " + script + " " + a.socket); exit != 0 || !strings.Contains(out, "stdout") {
 			t.Errorf("%s: own socket: %q (exit %d)", name, out, exit)
 		}
+	}
+}
+
+// The fallback path is emptied in a box only when it is a real directory. A
+// link, a file or a missing temporary directory there must not cover the
+// working folder or stop the command.
+func TestSandboxLeavesAnUnusableFallbackPathAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(cwd, fallback string) (tmpdir string)
+	}{
+		{"link to the working folder", func(cwd, fb string) string {
+			tmp := evalOr(t.TempDir())
+			if err := os.Symlink(cwd, filepath.Join(tmp, filepath.Base(fb))); err != nil {
+				t.Fatal(err)
+			}
+			return tmp
+		}},
+		{"plain file, temporary directory is the working folder", func(cwd, fb string) string {
+			mustWrite(t, filepath.Join(cwd, filepath.Base(fb)), "x")
+			return cwd
+		}},
+		{"temporary directory does not exist", func(cwd, fb string) string {
+			return "/usr/studio-agent-no-such-dir/tmp"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxed(t, Sandbox{})
+			cwd := evalOr(t.TempDir())
+			mustWrite(t, filepath.Join(cwd, "file.txt"), "data")
+			s := sandboxSession(t, cwd)
+			base := fmt.Sprintf("studio-agent-helpers-%d", os.Getuid())
+			t.Setenv("TMPDIR", tc.setup(cwd, base))
+			for name, prefix := range map[string][]string{"command": s.sandboxPrefix(), "job": s.jobPrefix()} {
+				out, exit, _ := runBash(context.Background(), "cat file.txt && echo more > new.txt && cat new.txt", cwd, "", prefix, 20,
+					os.Environ(), filepath.Join(s.Dir, "out", "h.log"), nil, nil, nil)
+				if exit != 0 || !strings.Contains(out, "data") || !strings.Contains(out, "more") {
+					t.Errorf("%s: %q (exit %d)", name, out, exit)
+				}
+			}
+		})
 	}
 }
 

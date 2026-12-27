@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -504,10 +505,8 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// gone must not stop the command, only its helpers.
 	_ = os.MkdirAll(HelpersDir(), 0o700)
 	hdirs := []string{evalOr(HelpersDir())}
-	if d, err := ensureFallbackDir(); err == nil {
+	if d, ok := fallbackBoxDir(); ok {
 		hdirs = append(hdirs, d)
-	} else {
-		hdirs = append(hdirs, evalOr(FallbackHelpersDir()))
 	}
 	for _, d := range hdirs {
 		args = append(args, "--tmpfs", d)
@@ -532,6 +531,42 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// is an empty tmpfs where the unresolved path may not exist.
 	args = append(args, "--chdir", cwd)
 	return append([]string{"bwrap"}, append(args, "--")...)
+}
+
+// fallbackBoxDir is the fallback helpers folder when a box should empty it:
+// only a real directory (never a link, a file or a missing path, which a
+// tmpfs mount could redirect onto the project or make bwrap fail). A real
+// directory is emptied even when ensureFallbackDir refuses it. A missing one
+// is made, so a session started later cannot show its sockets to a running
+// command, but only in a temporary directory that is a real directory owned
+// by the user or sticky.
+func fallbackBoxDir() (string, bool) {
+	d := FallbackHelpersDir()
+	fi, err := os.Lstat(d)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return "", false
+		}
+		ti, terr := os.Lstat(os.TempDir())
+		if terr != nil || !ti.IsDir() {
+			return "", false
+		}
+		owned := false
+		if st, ok := ti.Sys().(*syscall.Stat_t); ok {
+			owned = int(st.Uid) == os.Getuid()
+		}
+		if !owned && ti.Mode()&os.ModeSticky == 0 {
+			return "", false
+		}
+		_ = os.Mkdir(d, 0o700)
+		if fi, err = os.Lstat(d); err != nil {
+			return "", false
+		}
+	}
+	if !fi.IsDir() {
+		return "", false
+	}
+	return evalOr(d), true
 }
 
 // emptyFile is an empty file in the state directory, which a hidden file is
