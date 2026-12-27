@@ -343,13 +343,8 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 		js.mu.Unlock()
 	}
 
-	logDir := filepath.Join(s.Dir, "jobs")
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		release()
-		return nil, err
-	}
-	logPath := filepath.Join(logDir, fmt.Sprintf("%d.log", id))
-	f, err := os.Create(logPath)
+	logPath := filepath.Join(s.Dir, "jobs", fmt.Sprintf("%d.log", id))
+	f, err := createFile(s.Dir, filepath.Join("jobs", fmt.Sprintf("%d.log", id)), 0o600)
 	if err != nil {
 		release()
 		return nil, err

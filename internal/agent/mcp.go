@@ -523,16 +523,11 @@ func saveImage(outDir string, req HelperRequest, i int, mime string, data []byte
 	} else {
 		return "", err
 	}
-	// O_EXCL does not follow a symlink planted at the file name either.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
+	// The file name is made fresh and a link planted there is replaced, not followed.
+	if err := writeFileIn(outDir, name, data); err != nil {
 		return "", err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return "", err
-	}
-	return path, f.Close()
+	return path, nil
 }
 
 func safeName(s string) string {
