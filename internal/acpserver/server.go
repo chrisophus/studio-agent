@@ -419,10 +419,11 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if h, ok := agent.ReadHolder(dir); ok && h.PID != os.Getpid() {
-		return nil, invalid("session %s is held by an agent still running (pid %d); attach to it: studio-agent attach %s", id, h.PID, id)
+	sess, err = agent.LoadForWrite(s.cfg, dir)
+	var held *agent.HeldError
+	if errors.As(err, &held) {
+		return nil, invalid("%v", held)
 	}
-	sess, err = agent.Load(s.cfg, dir)
 	if err != nil {
 		return nil, invalid("no session %s: %v", id, err)
 	}

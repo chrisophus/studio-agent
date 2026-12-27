@@ -381,7 +381,7 @@ it through a Unix socket that it opens at the detach.
 
 - No lock file. The agent writes `agent.json` (pid and socket) into each
   session it holds. A reader trusts the file only if the pid is alive and the
-  socket exists in `<home>/agents`. Another agent refuses such a session. A
+  socket exists in `<home>/agents`. Another agent refuses such a session, and so does `run -resume` (both through `agent.LoadForWrite`). A
   dial would be an attach, so the check never dials.
 - `studio-agent attach <session>` bridges bytes between stdin/stdout and the
   socket, so the client needs no idea of homes or sockets. When no agent holds

@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -276,5 +280,101 @@ func TestRunResumeTakesATier(t *testing.T) {
 	}
 	if err := run("-resume", dirs[0], "-tier", "nosuch", "go on"); err == nil || !strings.Contains(err.Error(), `no tier "nosuch"`) {
 		t.Errorf("an unknown tier: %v", err)
+	}
+}
+
+// run -resume refuses a session a live agent holds, and leaves its files as
+// they were; a holder file that names a gone process does not stop it.
+func TestRunResumeRefusesAHeldSession(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "one"}, fakellm.Step{Text: "two"})
+	// A short home: a socket's path has a limit (104 bytes on macOS), and
+	// t.TempDir() there is longer.
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("STUDIO_AGENT_HOME", home)
+	t.Setenv("TEST_KEY", "k")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"tiers": {"strong": {"api": "anthropic", "base_url": "` + f.URL() + `", "key_env": "TEST_KEY", "model": "claude-opus-5-5"}}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	run := func(args ...string) error {
+		var err error
+		captureStdout(t, func() { err = cmdRun(context.Background(), args) })
+		return err
+	}
+	if err := run("-C", t.TempDir(), "-quiet", "go"); err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := filepath.Glob(filepath.Join(agent.Home(), "sessions", "*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("sessions: %v, %v", dirs, err)
+	}
+	dir := filepath.Join(dirs[0])
+	hold := func(pid int) {
+		if err := os.MkdirAll(agent.AgentsDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(agent.AgentsDir(), fmt.Sprintf("%d.sock", pid))
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		if err := agent.WriteHolder(dir, agent.Holder{PID: pid, Socket: sock}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := func() map[string]string {
+		got := map[string]string{}
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[e.Name()] = string(b)
+		}
+		return got
+	}
+
+	// The parent process is alive and is not this one.
+	holder := os.Getppid()
+	hold(holder)
+	before := snapshot()
+	err = run("-resume", dir, "-quiet", "go on")
+	if err == nil {
+		t.Fatal("run -resume on a held session succeeded")
+	}
+	for _, want := range []string{fmt.Sprintf("pid %d", holder), "studio-agent attach " + filepath.Base(dir)} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if after := snapshot(); !reflect.DeepEqual(before, after) {
+		t.Errorf("the session's files changed: before %v, after %v", before, after)
+	}
+	if f.Requests() != 1 {
+		t.Errorf("the model was called %d times", f.Requests())
+	}
+
+	// A holder that is gone is stale.
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	hold(gone.Process.Pid)
+	if err := run("-resume", dir, "-quiet", "go on"); err != nil {
+		t.Fatalf("a stale holder stopped run -resume: %v", err)
+	}
+	if f.Requests() != 2 {
+		t.Errorf("the model was called %d times", f.Requests())
 	}
 }
