@@ -136,7 +136,7 @@ func TestGitCallsUseTheHelper(t *testing.T) {
 	// Each reason must name a test that exercises the file's git calls under
 	// the property protected (checkSkipReasons fails when it does not exist).
 	skip := map[string]string{
-		"sandbox.go": "rev-parse before a box exists, to build it (TestGitCallsRunInTheBox)",
+		"sandbox.go": "rev-parse before a box exists, to build it; a forged .git pointer is ignored (TestSandboxIgnoresForgedGitPointer)",
 		"undo.go":    "the undo store: runs with a git directory of its own and never reads the repository's configuration (TestUndoNeverReadsTheRepositoryConfiguration, TestUndoInASha256Repository)",
 		"gitbox.go":  "the helper (TestGitCommandBoxRefusal)",
 	}

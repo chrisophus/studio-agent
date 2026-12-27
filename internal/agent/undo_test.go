@@ -500,7 +500,7 @@ func TestSandboxUndoSplitIndex(t *testing.T) {
 // undone, and info/exclude still leaves its files out.
 func TestUndoInASha256Repository(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("no git")
+		t.Fatal("no git")
 	}
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"echo theirs > a.txt; echo x > secret.log; echo n > new.txt"}},
@@ -509,7 +509,7 @@ func TestUndoInASha256Repository(t *testing.T) {
 	s.Meta.Mode = ModeInteractive
 	dir := s.Meta.Cwd
 	if out, err := exec.Command("git", "init", "-q", "--object-format=sha256", dir).CombinedOutput(); err != nil {
-		t.Skipf("git cannot make a sha256 repository: %v: %s", err, out)
+		t.Fatalf("git cannot make a sha256 repository: %v: %s", err, out)
 	}
 	if got := strings.TrimSpace(undoRun(t, dir, "rev-parse", "--show-object-format")); got != "sha256" {
 		t.Fatalf("object format %q", got)
