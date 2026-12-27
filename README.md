@@ -1922,12 +1922,14 @@ studio-agent-web [-listen addr] [-C dir] [-agent path] [-allow-host name] [-push
 studio-agent-web -listen tailscale:8377 -C ~/src/myrepo   # then open http://<machine>:8377 on the phone
 ```
 
-`-listen` is `127.0.0.1:8377` by default. `tailscale:<port>` serves on this
-machine's Tailscale address (the first address in 100.64.0.0/10 of an
-interface named `tailscale*`, `utun*` or `ts*`; that range is also given out
-by some ISPs, mobile links and other VPNs, so an address on any other
-interface is not taken, and the error names those interfaces and says that
-`-listen <address>:<port>` names one by hand), so only machines on the tailnet reach it; `tailscale serve
+`-listen` is `127.0.0.1:8377` by default. `tailscale:<port>` asks Tailscale for the
+address (`tailscale ip -4`, from `PATH`, else the macOS app's program in
+`/Applications/Tailscale.app`) and serves on one it prints that an interface of
+this machine holds. An interface's name or address range is not trusted, since
+other VPNs use `utun*` and 100.64.0.0/10 too. If the program is missing, fails,
+takes over 5 seconds or prints no address this machine holds, it refuses to
+start and says why; `-listen <address>:<port>` names an address by hand. Only
+machines on the tailnet reach it; `tailscale serve
 8377` in front of the default address does the same with HTTPS and a
 `*.ts.net` name. `-C` is the directory the new-session form starts with.
 Flags after `--` go to `studio-agent acp`.

@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -439,30 +441,91 @@ func TestListenAddr(t *testing.T) {
 		}
 		return i
 	}
-	if got, err := listenAddr("tailscale:8377", with(on("lo", "127.0.0.1"), on("eth0", "192.168.1.5"), on("tailscale0", "100.101.102.103"))); err != nil || got != "100.101.102.103:8377" {
-		t.Errorf("tailscale:8377 = %q, %v", got, err)
+	zscaler := iface{name: "utun8", addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("100.69.0.1"), Mask: net.CIDRMask(16, 32)}}}
+	says := func(ips ...string) func() ([]string, error) {
+		return func() ([]string, error) { return ips, nil }
 	}
-	if got, err := listenAddr("tailscale:8377", with(on("utun4", "100.101.102.103"))); err != nil || got != "100.101.102.103:8377" {
-		t.Errorf("utun = %q, %v", got, err)
+	fails := func(msg string) func() ([]string, error) {
+		return func() ([]string, error) { return nil, errors.New(msg) }
 	}
-	// An address in the range on another interface is not Tailscale's.
-	for _, name := range []string{"eth0", "wwan0"} {
-		_, err := listenAddr("tailscale:8377", with(on(name, "100.70.1.2")))
-		if err == nil || !strings.Contains(err.Error(), name+" (100.70.1.2)") || !strings.Contains(err.Error(), "-listen <address>:<port>") {
-			t.Errorf("%s: err = %v, want a refusal naming the interface", name, err)
+	ts := on("utun4", "100.101.102.103")
+	for name, is := range map[string][]iface{"first": {ts, zscaler}, "last": {zscaler, ts}} {
+		if got, err := listenAddr("tailscale:8377", with(is...), says("100.101.102.103")); err != nil || got != "100.101.102.103:8377" {
+			t.Errorf("tailscale interface %s = %q, %v", name, got, err)
 		}
 	}
-	if got, err := listenAddr("tailscale:8377", with(on("wwan0", "100.70.1.2"), on("tailscale0", "100.101.102.103"))); err != nil || got != "100.101.102.103:8377" {
-		t.Errorf("wwan0 and tailscale0 = %q, %v", got, err)
+	if got, err := listenAddr("tailscale:8377", with(on("lo", "127.0.0.1"), on("eth0", "192.168.1.5"), on("tailscale0", "100.101.102.103")), says("100.101.102.103")); err != nil || got != "100.101.102.103:8377" {
+		t.Errorf("tailscale0 = %q, %v", got, err)
 	}
-	if _, err := listenAddr("tailscale:8377", with(on("lo", "127.0.0.1"), on("eth0", "192.168.1.5"))); err == nil {
-		t.Error("no Tailscale address: want an error")
+	refused := map[string]struct {
+		ips  func() ([]string, error)
+		want string
+	}{
+		"no program":  {fails("the tailscale program was not found"), "was not found"},
+		"fails":       {fails("`tailscale ip -4` failed: exit status 1: not running"), "not running"},
+		"times out":   {fails("`tailscale ip -4` did not answer within 5s"), "did not answer"},
+		"no address":  {says(), "printed no address"},
+		"not held":    {says("100.99.99.99"), "100.99.99.99"},
+		"not an IPv4": {says("fd7a:115c:a1e0::1", "junk"), "no interface"},
 	}
-	if got, err := listenAddr("0.0.0.0:9", with()); err != nil || got != "0.0.0.0:9" {
+	for name, c := range refused {
+		_, err := listenAddr("tailscale:8377", with(zscaler, on("eth0", "192.168.1.5")), c.ips)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "-listen <address>:<port>") {
+			t.Errorf("%s: err = %v, want a refusal with %q", name, err, c.want)
+		}
+	}
+	if got, err := listenAddr("0.0.0.0:9", with(), fails("unused")); err != nil || got != "0.0.0.0:9" {
 		t.Errorf("a plain address = %q, %v", got, err)
 	}
-	if _, err := listenAddr("tailscale", func() ([]iface, error) { return nil, errors.New("unused") }); err == nil {
+	if _, err := listenAddr("tailscale", with(), fails("unused")); err == nil {
 		t.Error("an address without a port: want an error")
+	}
+}
+
+// tailscaleIPs runs the program: a fake script on PATH stands in for it.
+func TestTailscaleIPs(t *testing.T) {
+	old := tailscaleTimeout
+	defer func() { tailscaleTimeout = old }()
+	run := func(script string) ([]string, error) {
+		dir := t.TempDir()
+		if script != "" {
+			if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir)
+		return tailscaleIPs()
+	}
+	if got, err := run(`[ "$1 $2" = "ip -4" ] && echo 100.1.2.3`); err != nil || len(got) != 1 || got[0] != "100.1.2.3" {
+		t.Errorf("ok = %v, %v", got, err)
+	}
+	if _, err := run("echo not running >&2; exit 1"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Errorf("failing program: err = %v", err)
+	}
+	tailscaleTimeout = 100 * time.Millisecond
+	if _, err := run("while :; do :; done"); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("slow program: err = %v", err)
+	}
+}
+
+// A wrapper script whose child keeps the output pipe open must not hold the
+// call past the timeout.
+func TestTailscaleIPsChildHoldsPipe(t *testing.T) {
+	old := tailscaleTimeout
+	defer func() { tailscaleTimeout = old }()
+	tailscaleTimeout = 200 * time.Millisecond
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte("#!/bin/sh\nsleep 6\necho done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := time.Now()
+	_, err := tailscaleIPs()
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("err = %v, want did not answer", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("returned after %s, want well before the child ends", d)
 	}
 }
 

@@ -72,7 +72,7 @@ func main() {
 }
 
 func run() error {
-	listen := flag.String("listen", "127.0.0.1:8377", "the address to serve on; `tailscale:8377` serves on this machine's Tailscale address")
+	listen := flag.String("listen", "127.0.0.1:8377", "the address to serve on; `tailscale:8377` serves on the address `tailscale ip -4` prints")
 	dir := flag.String("C", ".", "the directory new sessions work in unless the page names another")
 	bin := flag.String("agent", "", "the studio-agent binary (default: the one beside this program, else on PATH)")
 	contact := flag.String("push-contact", "mailto:studio-agent-web@localhost.invalid", "the contact address notifications name to the browser's push service (a mailto: or https: URL)")
@@ -91,7 +91,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("studio-agent was not found: %w (install it, or name it with -agent)", err)
 	}
-	addr, err := listenAddr(*listen, systemIfaces)
+	addr, err := listenAddr(*listen, systemIfaces, tailscaleIPs)
 	if err != nil {
 		return err
 	}
@@ -164,9 +164,6 @@ func agentBinary(flagged string) (string, error) {
 	return exec.LookPath("studio-agent")
 }
 
-// tailnet is the range Tailscale gives its machines' IPv4 addresses from.
-var tailnet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
-
 // iface is a network interface with its addresses.
 type iface struct {
 	name  string
@@ -190,22 +187,44 @@ func systemIfaces() ([]iface, error) {
 	return out, nil
 }
 
-// tailscaleName says whether an interface is named as Tailscale's are:
-// tailscale0 on Linux, utunN on macOS, or ts-prefixed.
-func tailscaleName(name string) bool {
-	for _, p := range []string{"tailscale", "utun", "ts"} {
-		if strings.HasPrefix(name, p) {
-			return true
+// tailscaleTimeout bounds the run of the tailscale program.
+var tailscaleTimeout = 5 * time.Second
+
+// tailscaleIPs asks Tailscale for this machine's IPv4 addresses with
+// `tailscale ip -4`: the program on PATH, else the macOS app's.
+func tailscaleIPs() ([]string, error) {
+	path, err := exec.LookPath("tailscale")
+	if err != nil {
+		path = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+		if fi, serr := os.Stat(path); serr != nil || fi.IsDir() {
+			return nil, errors.New("the tailscale program was not found on PATH or in /Applications/Tailscale.app")
 		}
 	}
-	return false
+	ctx, cancel := context.WithTimeout(context.Background(), tailscaleTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "ip", "-4")
+	// A wrapper script's child may keep the output pipe open after the kill.
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("`tailscale ip -4` did not answer within %s", tailscaleTimeout)
+	}
+	if err != nil {
+		msg := err.Error()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && strings.TrimSpace(string(ee.Stderr)) != "" {
+			msg += ": " + strings.TrimSpace(string(ee.Stderr))
+		}
+		return nil, fmt.Errorf("`tailscale ip -4` failed: %s", msg)
+	}
+	return strings.Fields(string(out)), nil
 }
 
 // listenAddr is the address to serve on. A host of "tailscale" stands for
-// this machine's Tailscale address: the first address in 100.64.0.0/10 of an
-// interface named like Tailscale's. That range is also handed out by some ISPs,
-// mobile links and other VPNs, so an address on any other interface is not taken.
-func listenAddr(flagged string, ifaces func() ([]iface, error)) (string, error) {
+// this machine's Tailscale address: one that Tailscale itself prints (ips) and
+// an interface of this machine holds. An interface's name or range is not
+// trusted: other VPNs use utunN on macOS and addresses in 100.64.0.0/10.
+func listenAddr(flagged string, ifaces func() ([]iface, error), ips func() ([]string, error)) (string, error) {
 	host, port, err := net.SplitHostPort(flagged)
 	if err != nil {
 		return "", fmt.Errorf("-listen %q: %w", flagged, err)
@@ -213,28 +232,34 @@ func listenAddr(flagged string, ifaces func() ([]iface, error)) (string, error) 
 	if host != "tailscale" {
 		return flagged, nil
 	}
+	refuse := func(why string) (string, error) {
+		return "", fmt.Errorf("-listen tailscale: %s. `-listen <address>:<port>` names an address by hand", why)
+	}
+	printed, err := ips()
+	if err != nil {
+		return refuse(err.Error())
+	}
 	is, err := ifaces()
 	if err != nil {
 		return "", err
 	}
-	var others []string
-	for _, i := range is {
-		for _, a := range i.addrs {
-			n, ok := a.(*net.IPNet)
-			if !ok || !tailnet.Contains(n.IP) {
-				continue
+	for _, p := range printed {
+		ip := net.ParseIP(p)
+		if ip == nil || ip.To4() == nil {
+			continue
+		}
+		for _, i := range is {
+			for _, a := range i.addrs {
+				if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+					return net.JoinHostPort(ip.String(), port), nil
+				}
 			}
-			if tailscaleName(i.name) {
-				return net.JoinHostPort(n.IP.String(), port), nil
-			}
-			others = append(others, i.name+" ("+n.IP.String()+")")
 		}
 	}
-	msg := "-listen tailscale: no Tailscale interface has an address in 100.64.0.0/10; is Tailscale up?"
-	if len(others) > 0 {
-		msg += " Interfaces with an address in that range that are not Tailscale's by name: " + strings.Join(others, ", ")
+	if len(printed) == 0 {
+		return refuse("`tailscale ip -4` printed no address; is Tailscale up?")
 	}
-	return "", errors.New(msg + ". `-listen <address>:<port>` names one by hand.")
+	return refuse("no interface of this machine holds the address Tailscale printed (" + strings.Join(printed, ", ") + "); is Tailscale up?")
 }
 
 // startShare runs `studio-agent share [session]`: the agent kept running
