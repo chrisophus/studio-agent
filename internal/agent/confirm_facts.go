@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -29,6 +28,8 @@ type factsEnv struct {
 	made, moved   map[string]string
 	defaultBranch func(dir, remote string) string
 	currentBranch func(dir string) string
+	// session boxes the git calls under --sandbox (see Session.GitCommand).
+	session *Session
 }
 
 // commandFacts says what the program can tell about command, one sentence
@@ -386,7 +387,7 @@ func (w *factWalk) current(dir string) string {
 	if w.env.currentBranch != nil {
 		return w.env.currentBranch(dir)
 	}
-	return gitOut(dir, "rev-parse", "--abbrev-ref", "HEAD")
+	return gitOut(w.env.session, dir, "rev-parse", "--abbrev-ref", "HEAD")
 }
 
 // defaultOf is the remote's default branch: what its HEAD points to when git
@@ -398,11 +399,11 @@ func (w *factWalk) defaultOf(dir, remote string) string {
 	if w.env.defaultBranch != nil {
 		return w.env.defaultBranch(dir, remote)
 	}
-	if out := gitOut(dir, "symbolic-ref", "--short", "refs/remotes/"+remote+"/HEAD"); out != "" {
+	if out := gitOut(w.env.session, dir, "symbolic-ref", "--short", "refs/remotes/"+remote+"/HEAD"); out != "" {
 		return strings.TrimPrefix(out, remote+"/")
 	}
 	for _, b := range []string{"main", "master"} {
-		if gitOut(dir, "rev-parse", "--verify", "--quiet", "refs/remotes/"+remote+"/"+b) != "" {
+		if gitOut(w.env.session, dir, "rev-parse", "--verify", "--quiet", "refs/remotes/"+remote+"/"+b) != "" {
 			return b
 		}
 	}
@@ -414,11 +415,13 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-func gitOut(dir string, args ...string) string {
+func gitOut(s *Session, dir string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
+	cmd, err := s.GitCommand(ctx, dir, args...)
+	if err != nil {
+		return ""
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
