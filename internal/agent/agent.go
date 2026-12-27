@@ -263,6 +263,12 @@ type Session struct {
 	// not seen yet.
 	typedMu sync.Mutex
 	typed   []typedRan
+	// undone tells the model what the person undid (Undo), with the next
+	// prompt; typedMu guards it too. undoWhy is why the last turn could not be
+	// recorded, and undoTooSlow stops trying.
+	undone      []string
+	undoWhy     string
+	undoTooSlow bool
 	// confirmNoted is set once the user has been told what the gate relies on.
 	confirmNoted bool
 	// refuseUnasked makes a flagged command count as declined when the driver
@@ -1405,6 +1411,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.steerMu.Unlock()
 	usageBefore, costBefore := s.Meta.Usage, s.Cost()
 	started := time.Now()
+	defer s.beginUndo(text)()
 	var modelTime, commandTime time.Duration
 	flagged := []string{}
 	s.event("prompt", map[string]any{"phase": "start", "commit": version.Get().Commit})
@@ -1507,6 +1514,9 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			// The harness line says nothing: the summary keeps what the news needs.
 			request = note
 		}
+	}
+	if note := s.undoneNote(); note != "" {
+		text = strings.TrimRight(text, "\n") + "\n\n" + note
 	}
 	if note := s.typedNote(); note != "" {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")

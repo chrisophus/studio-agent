@@ -1,9 +1,10 @@
 # studio-agent
 
-A coding agent built to be driven by another program (Sandbox Studio), not by a
-person at a terminal. The agent itself has no TUI; `studio-agent-tui` (see
-"A terminal client") and `studio-agent-web` (see "A web client", a page for a
-phone's browser) are separate programs that drive it like any other driver.
+A coding agent for a person at a terminal and for other programs. To work with
+it yourself, run `studio-agent-tui` (see "A terminal client") or
+`studio-agent-web` (see "A web client", a page for a phone's browser). Both are
+separate programs that drive the agent over the Agent Client Protocol, as any
+other program can (Sandbox Studio does).
 
 The design follows "Freehand: The Bitter Lesson Comes to Agent Harnesses"
 ([arXiv 2612.02442](https://arxiv.org/abs/2612.02442)): give a frontier model a
@@ -963,6 +964,13 @@ automatic compaction happens.
   instructions), `user`, `assistant`, `toolOutput` and `reasoning`, its
   `bytes` in the transcript and `tokens`, an estimate scaled so the parts sum
   to `used`.
+- `_studio-agent/undo`, params `{"sessionId"}`, puts back the files the last
+  turn that changed any had changed (see "Undo"). The reply is `{"files",
+  "request", "committed", "left"}`: the paths, the start of the message whose
+  turn was undone, whether that turn made commits (they stay), and how many
+  earlier turns can still be undone. An agent that has it says `undo: true` in
+  the `_meta` of `initialize`. It is refused while a session open here works in the same
+  directory, and when one of the files has changed since the turn.
 - `_studio-agent/run`, params `{"sessionId", "command"}`, runs a command the
   person typed (the terminal app's `!` line) with no model call. It goes
   through the path of the model's commands, so `--sandbox`, the environment, the
@@ -1762,7 +1770,8 @@ title, newest first, and exits; or `$STUDIO_AGENT_SESSION` inside a command the
 agent runs (the path of its session directory; its last part is the id).
 
 It shows the reply as it streams, reasoning dimmed, each command with its
-output as it comes (the last 8 lines; `ctrl+o` for all), and a status line with
+output as it comes (the last 8 lines; `ctrl+o` for all), the files the command
+changed as a colored diff (the first 20 lines; `ctrl+o` for all), and a status line with
 the context size and the cost. Once you send a new prompt, the turns before it
 fold their commands and reasoning into one dim line each run, such as
 `▸ 6 commands (1 failed), 9 thoughts (ctrl+o shows them)`, so your prompts and
@@ -1785,7 +1794,7 @@ did not read.
 | `ctrl+u` / `ctrl+k` | delete to the start / end of the line, as in a shell and Claude Code; at the start / end of a line, the line break, so holding the key clears a pasted block |
 | `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
 | `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
-| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output, whole multi-line commands, and a long "Allow this command?" in full (again: back to folded turns and the last 8 lines) |
+| `ctrl+o` | show everything: older turns' commands and reasoning, and all of each command's output and diffs, whole multi-line commands, and a long "Allow this command?" in full (again: back to folded turns and the last 8 lines) |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
 | `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing hides it and emptying the input brings it back; sending something else drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll (`ctrl+f` pages down too) |
@@ -1799,6 +1808,9 @@ did not read.
 | `!<command>` | run a shell command yourself, with no model call, like `!` in Claude Code (`_studio-agent/run`). It runs in the session's directory the way the model's commands do (`--sandbox`, the environment, the output cap, the timeout and `ctrl+b` apply; esc stops it), is shown as a command in the transcript, and skips the confirm gate, since you wrote it. The model reads the command and its output with your next message. A bare `!` says what to type. While a turn runs (or another `!` command, or a compaction) the line is refused with a note and stays in the input; send it when the work is done. Not available in a sub-agent's view |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
 | (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
+| `@<name>` | complete the path of a file in the session's directory (git's files and untracked ones, without the ignored). `up`/`down` choose, `tab` or `enter` takes it, and the plain path goes into the message |
+| `/undo` | put back the files the last turn changed; again, the turn before it (see "Undo") |
+| `/resume [all\|id]` | go to another session: a list of this directory's sessions, newest first (`all`: of every directory), or the one named. The session on screen is closed and stays on disk, and a note says how to return to it. Refused while a turn or a sub-agent works and with a fork open; background jobs of the session left are stopped. A session another running agent holds is not opened; the note gives the command that joins it. Old commands show without their diffs, which are not kept |
 | `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
 | `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
 | (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>` (between turns `idle, /join brings it back, /quit drops it`, with no turn count, since its turns would include its parent's), the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it leaves the agents list at once, keeping the other agents' numbers, and `/agents <n>` then only says it has ended and how to `-resume` it) and returns to main. `/join` while the fork works waits for its turn to end (`up` takes it back; esc stopping the fork puts it back in the input instead of running it). `/quit` in a fork ends the fork without a note, takes it off the list the same way and returns to main (in another sub-agent it only says `/main` goes back); `/quit` in main quits |
@@ -1906,6 +1918,29 @@ reads it, once, before the answer.
 `go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its
 tests (`cmd/studio-agent-tui`) run the real agent in process behind the real
 program, against the scripted model.
+
+### Undo
+
+In an interactive session (the TUI's are) in a git repository, the agent records the work tree
+before and after each turn, and `/undo` puts back the files the last turn
+changed: edits are reverted, deleted files return, and new files are removed.
+The last 20 turns that changed files can be undone, newest first, also after
+`-resume`. The model is told with your next message.
+
+- If any of those files has changed since the turn, nothing is undone and the
+  note names them, so your own edits are never overwritten.
+- Commits stay. After an undo the files differ from a commit the turn made.
+- The records are git trees in the session's own directory, which commands under
+  `--sandbox` cannot write (`undo`). The repository's
+  index, history and object store are not touched.
+- Not covered: ignored files, the agent's own state directory, files outside the repository, the inside of
+  submodules, and what a background job writes after the turn ended.
+- Anything else that changed files in the repository during the turn (you in an editor,
+  another agent) counts as part of the turn and is undone with it.
+- There is no redo.
+- A turn is not recorded when the repository has more than 50 MB of untracked files,
+  when git takes over 15 seconds, or with `STUDIO_AGENT_NO_DIFF` set; `/undo`
+  then says why if there is no earlier turn to undo.
 
 ## A web client
 

@@ -475,6 +475,16 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	if m := filepath.Join(evalOr(s.Dir), "meta.json"); sessionRW && fileExists(m) {
 		roFiles = append(roFiles, m)
 	}
+	// Undo acts on its records outside the box. The directory is made here so
+	// that a command cannot make it first; a link in its place is not kept.
+	if sessionRW {
+		u := filepath.Join(evalOr(s.Dir), undoDir)
+		if fi, err := os.Lstat(u); err == nil && !fi.IsDir() {
+			_ = os.Remove(u)
+		}
+		_ = os.MkdirAll(u, 0o700)
+		roFiles = append(roFiles, u)
+	}
 	roFiles = append(roFiles, gitConfigPaths(cwd, common, gitDir)...)
 	for _, d := range ro {
 		args = append(args, "--ro-bind", d, d)

@@ -79,6 +79,7 @@ type (
 		opts             []acp.SessionConfigOption
 		ctxOK, compactOK bool
 		forkOK, joinOK   bool
+		undoOK           bool
 		suggestOK        bool
 		recapOK          bool
 		unsteerOK        bool
@@ -222,6 +223,9 @@ type model struct {
 	sess  sessState
 	sugg  suggestState
 	rec   recapState
+	files fileList
+	// opening is the session /resume is loading, if any.
+	opening *opening
 }
 
 // userBg is the shade behind what the user wrote: light or dark to match the
@@ -412,6 +416,7 @@ func (m *model) connect() tea.Cmd {
 		ctxOK, compactOK := metaTrue(ir.Meta, "context") || metaTrue(ir.AgentCapabilities.Meta, "context"), metaTrue(ir.Meta, "compact") || metaTrue(ir.AgentCapabilities.Meta, "compact")
 		forkOK := ir.AgentCapabilities.SessionCapabilities.Fork != nil
 		joinOK := metaTrue(ir.Meta, "join") || metaTrue(ir.AgentCapabilities.Meta, "join")
+		undoOK := metaTrue(ir.Meta, "undo") || metaTrue(ir.AgentCapabilities.Meta, "undo")
 		suggestOK := metaTrue(ir.Meta, "suggest") || metaTrue(ir.AgentCapabilities.Meta, "suggest")
 		recapOK := metaTrue(ir.Meta, "recap") || metaTrue(ir.AgentCapabilities.Meta, "recap")
 		unsteerOK := metaTrue(ir.Meta, "unsteer") || metaTrue(ir.AgentCapabilities.Meta, "unsteer")
@@ -427,7 +432,7 @@ func (m *model) connect() tea.Cmd {
 				}
 			}
 			lr, err := m.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: sid, Cwd: cwd, McpServers: m.mcpServers()})
-			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
+			return connectedMsg{sid: sid, cwd: cwd, err: err, subs: subs, undoOK: undoOK, opts: lr.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 		}
 		meta := acp.Meta{}
 		if m.opts.tier != "" {
@@ -438,7 +443,7 @@ func (m *model) connect() tea.Cmd {
 		meta["confirm"], _ = json.Marshal("destructive")
 		meta["mode"], _ = json.Marshal("interactive")
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: m.mcpServers(), Meta: meta})
-		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
+		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, undoOK: undoOK, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 	}
 }
 
@@ -565,6 +570,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sess.apply(msg.opts)
 			m.sess.ctxOK, m.sess.compactOK = msg.ctxOK, msg.compactOK
 			m.sess.forkOK, m.sess.joinOK = msg.forkOK, msg.joinOK
+			m.sess.undoOK = msg.undoOK
 			m.sugg.ok, m.rec.ok = msg.suggestOK, msg.recapOK
 			m.queue.unsteerOK = msg.unsteerOK
 			m.sessionCwd = msg.cwd
@@ -575,7 +581,21 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, nil
 
+	case filesMsg:
+		m.filesLoaded(msg)
+		return m, nil
+
+	case openedMsg:
+		return m, m.opened(msg)
+
+	case resumeMsg:
+		m.sess.working = ""
+		return m, m.open(msg.si)
+
 	case updateMsg:
+		if m.openingUpdate(msg) {
+			return m, nil
+		}
 		if m.parkedUpdate(msg) {
 			return m, nil
 		}
@@ -647,6 +667,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case wokenMsg:
+		if o := m.opening; o != nil && msg.sid == o.sid {
+			o.woken = msg.running
+			return m, nil
+		}
 		// A session loaded mid-turn (attached to an agent kept running)
 		// hears of the turn before the load returns and m.sid is set.
 		loading := m.sid == "" && m.connecting && m.opts.resume != "" && msg.sid == acp.SessionId(sessionID(m.opts.resume))
@@ -988,7 +1012,10 @@ func (m *model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if cs := m.completions(); m.pick >= 0 && m.pick < len(cs) {
-			m.input.SetValue("/" + cs[m.pick].Name + " ")
+			m.complete(cs[m.pick].Name)
+			if v := m.input.Value(); !strings.HasSuffix(v, " ") {
+				m.input.SetValue(v + " ")
+			}
 			m.pick = -1
 			m.layout()
 			return m, nil
@@ -1033,7 +1060,7 @@ func (m *model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// A suggestion stays while something is typed over it (the placeholder is
 	// not shown then) and is back when the input is emptied again.
 	m.layout()
-	return m, cmd
+	return m, tea.Batch(cmd, m.loadFiles())
 }
 
 // paste puts pasted text in the message box, as typing it would; while a
@@ -1202,6 +1229,8 @@ var builtins = []acp.AvailableCommand{
 	{Name: "mcp", Description: "list the session's MCP servers and whether they started (/mcp <server> lists its tools)"},
 	{Name: "compact", Description: "compact the context now (/compact [note])"},
 	{Name: "recap", Description: "a sentence or two on what this session is doing"},
+	{Name: "undo", Description: "put back the files the last turn changed (again: the turn before it)"},
+	{Name: "resume", Description: "go to another session of this directory (/resume all, /resume <id>)"},
 	{Name: "clear", Description: "start a new session with the same model and effort"},
 	{Name: "fork", Description: "follow a side thought in a copy of this session (/fork [message])"},
 	{Name: "join", Description: "return from a /fork, bringing a short note of it back (/join [what to bring])"},
@@ -1214,10 +1243,14 @@ func (m *model) allCommands() []acp.AvailableCommand {
 	return append(append([]acp.AvailableCommand(nil), builtins...), m.commands...)
 }
 
-// completions are the commands that match what is typed, when the input
-// starts with "/" and has no space yet.
+// completions are the files that match an "@" word being typed, or the
+// commands that match what is typed, when the input starts with "/" and has no
+// space yet.
 func (m *model) completions() []acp.AvailableCommand {
 	v := m.input.Value()
+	if typed, ok := m.fileTyped(); ok {
+		return m.fileCompletions(typed)
+	}
 	if a := m.argCompletions(); a != nil {
 		return a
 	}
@@ -1250,7 +1283,9 @@ func (m *model) choose(key string, cs []acp.AvailableCommand) {
 		m.pick = (m.pick + 1) % len(cs)
 	case "tab":
 		if m.pick >= 0 && m.pick < len(cs) {
-			m.input.SetValue("/" + cs[m.pick].Name)
+			m.complete(cs[m.pick].Name)
+		} else if _, file := m.fileTyped(); file {
+			m.complete(cs[0].Name)
 		} else {
 			prefix := cs[0].Name
 			for _, c := range cs[1:] {
@@ -1311,13 +1346,17 @@ func (m *model) completionView() string {
 	for _, c := range m.completions() {
 		w = max(w, len(c.Name))
 	}
+	mark := "/"
+	if _, file := m.fileTyped(); file {
+		mark = "@"
+	}
 	first := 0
 	if m.pick >= maxCompletions {
 		first = m.pick - maxCompletions + 1
 	}
 	var lines []string
 	for i, c := range shown {
-		line := "/" + c.Name + strings.Repeat(" ", w-len(c.Name)+2) + firstLine(c.Description)
+		line := mark + c.Name + strings.Repeat(" ", w-len(c.Name)+2) + firstLine(c.Description)
 		line = lipgloss.NewStyle().MaxWidth(max(m.width, 20)).Render(line)
 		if first+i == m.pick {
 			line = statusSt.Render(line)
@@ -1826,6 +1865,7 @@ var helpKeys = [][2]string{
 	{"pgup/pgdn", "scroll a page"},
 	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
 	{"!<command>", "run a shell command yourself, with no model call; the model sees its output next turn"},
+	{"@<name>", "complete a file's path (up/down choose, tab or enter takes it)"},
 	{"/help", "show this list"},
 	{"/quit or ctrl+c", "leave"},
 }
@@ -1917,6 +1957,9 @@ func (m *model) renderTool(e entry, wrap lipgloss.Style, working bool, dir *stri
 		for _, l := range lines {
 			s += "\n" + dim.Render("  "+l)
 		}
+	}
+	for _, l := range m.renderDiffs(e.diffs) {
+		s += "\n" + l
 	}
 	if running {
 		s += "\n" + dim.Render(bg)

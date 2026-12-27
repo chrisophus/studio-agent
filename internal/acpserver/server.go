@@ -154,7 +154,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "unsteer": true, "suggest": s.cfg.Suggests(), "recap": true, "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "undo": true, "unsteer": true, "suggest": s.cfg.Suggests(), "recap": true, "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -748,6 +748,10 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 		if s.sessions[p.SessionId] == sess {
 			delete(s.sessions, p.SessionId)
 		}
+		if _, open := s.sessions[p.SessionId]; !open {
+			// Another agent may open it now, and a list no longer says it runs.
+			agent.RemoveHolder(sess.Dir, os.Getpid())
+		}
 		s.mu.Unlock()
 	}
 	s.dropSubs(ctx, p.SessionId)
@@ -962,6 +966,13 @@ const CompactMethod = "_studio-agent/compact"
 // sends it, and an agent that does not know it answers method not found.
 const RunMethod = "_studio-agent/run"
 
+// UndoMethod is the extension method a client sends to put back the files the
+// session's last turn changed. Params {"sessionId": ...}; the reply is
+// agent.UndoResult. It is refused while a prompt runs on the session or on
+// another one open here in the same directory, and when a file has changed
+// since the turn.
+const UndoMethod = "_studio-agent/undo"
+
 // SuggestMethod is the extension method a client sends, when a prompt has
 // ended, for the message the user would likely type next. Params
 // {"sessionId": ...}; the reply is {"text": ..., "costUSD": ...}, with text
@@ -1084,6 +1095,28 @@ func (s *server) runTyped(ctx context.Context, id acp.SessionId, sess *agent.Ses
 	return map[string]any{"output": r.Output, "exit": r.Exit, "seconds": r.Seconds}, nil
 }
 
+func (s *server) undo(ctx context.Context, id acp.SessionId, sess *agent.Session) (any, error) {
+	s.mu.Lock()
+	for other, o := range s.sessions {
+		if s.busy[other] && (other == id || o.Meta.Cwd == sess.Meta.Cwd) {
+			s.mu.Unlock()
+			return nil, invalid("session %s is working in this directory; undo when it is done", other)
+		}
+	}
+	s.busy[id] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.busy, id)
+		s.mu.Unlock()
+	}()
+	r, err := sess.Undo(context.WithoutCancel(ctx))
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
+	return r, nil
+}
+
 func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
 	s.mu.Lock()
 	if s.busy[id] {
@@ -1119,7 +1152,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	if method == DetachMethod {
 		return s.detach()
 	}
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != MCPMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != UndoMethod && method != MCPMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -1173,6 +1206,8 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return s.aside(ctx, p.SessionId, "recap", func() (*agent.SuggestCall, string) { return sess.PrepareRecap(p.Force) })
 	case RunMethod:
 		return s.runTyped(ctx, p.SessionId, sess, p.Command)
+	case UndoMethod:
+		return s.undo(ctx, p.SessionId, sess)
 	case UnsteerMethod:
 		return map[string]bool{"removed": sess.Unsteer(p.SteerID)}, nil
 	case JoinMethod:

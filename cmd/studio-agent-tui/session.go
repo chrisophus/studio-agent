@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -33,9 +34,13 @@ type sessState struct {
 	compactOK  bool   // ... and _studio-agent/compact
 	forkOK     bool   // the agent forks sessions (session/fork)
 	joinOK     bool   // ... and declares _studio-agent/join
+	undoOK     bool   // ... and _studio-agent/undo
 	working    string // "compacting", "trimming context", or ""
-	pickKind   string // "model" or "effort" while a list is open
+	pickKind   string // "model", "effort" or "session" while a list is open
 	pickIdx    int
+	// found is what /resume lists, foundVals its lines.
+	found     []acp.SessionInfo
+	foundVals []choice
 }
 
 func metaTrue(m acp.Meta, key string) bool {
@@ -83,15 +88,21 @@ func (s *sessState) apply(opts []acp.SessionConfigOption) {
 }
 
 func (s *sessState) vals(kind string) []choice {
-	if kind == "model" {
+	switch kind {
+	case "model":
 		return s.modelVals
+	case "session":
+		return s.foundVals
 	}
 	return s.effortVals
 }
 
 func (s *sessState) current(kind string) string {
-	if kind == "model" {
+	switch kind {
+	case "model":
 		return s.model
+	case "session":
+		return "" // the one on screen is not listed
 	}
 	return s.effort
 }
@@ -244,14 +255,14 @@ func (m *model) setDone(msg setDoneMsg) {
 func isSessionCommand(text string) bool {
 	name, _, _ := strings.Cut(text, " ")
 	switch name {
-	case "/model", "/effort", "/context", "/mcp", "/compact", "/recap", "/clear", "/fork", "/join":
+	case "/model", "/effort", "/context", "/mcp", "/compact", "/recap", "/undo", "/resume", "/clear", "/fork", "/join":
 		return true
 	}
 	return false
 }
 
-// sessionCommand runs /model, /effort, /context, /compact, /clear, /fork and
-// /join. It reports false for any other text.
+// sessionCommand runs /model, /effort, /context, /compact, /undo, /resume,
+// /clear, /fork and /join. It reports false for any other text.
 func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 	name, rest, _ := strings.Cut(text, " ")
 	rest = strings.TrimSpace(rest)
@@ -343,6 +354,10 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 		return true, m.forkCommand(rest)
 	case "/join":
 		return true, m.joinCommand(rest)
+	case "/undo":
+		return true, m.undoCommand()
+	case "/resume":
+		return true, m.resumeCommand(rest)
 	case "/clear":
 		if len(m.parents) > 0 {
 			m.note("this is a side thread; /join returns to the session it came from first")
@@ -428,6 +443,10 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 			m.dropSuggestion(false)
 			m.note(fmt.Sprintf("context %s → %s · %s", kTokens(msg.r.Before), kTokens(msg.r.After), costText(msg.r.Cost)))
 		}
+	case undoMsg:
+		m.undone(msg)
+	case sessionsMsg:
+		m.sessionsListed(msg)
 	case clearMsg:
 		if msg.err != nil {
 			m.note("could not start a new session: " + errText(msg.err))
@@ -493,6 +512,11 @@ func (m *model) pickKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		v := vals[m.sess.pickIdx].value
 		m.sess.pickKind = ""
+		if kind == "session" {
+			si := m.sess.found[m.sess.pickIdx]
+			m.layout()
+			return m, m.open(si)
+		}
 		m.layout()
 		return m, m.setOption(kind, v, k.String() == "enter")
 	}
@@ -504,21 +528,33 @@ func (m *model) pickHeight() int {
 	if m.sess.pickKind == "" {
 		return 0
 	}
-	return len(m.sess.vals(m.sess.pickKind)) + 1
+	return min(len(m.sess.vals(m.sess.pickKind)), maxPicks) + 1
 }
+
+// maxPicks is how many entries of a list show at once.
+const maxPicks = 10
 
 func (m *model) pickView() string {
 	kind := m.sess.pickKind
 	var lines []string
 	hint := "up/down choose · enter set · esc close"
-	if kind == "model" {
+	vals := m.sess.vals(kind)
+	switch kind {
+	case "model":
 		hint = "up/down choose · enter set and trim · k set and keep context · esc close"
+	case "session":
+		hint = fmt.Sprintf("%d of %d · up/down choose · enter open · esc close", m.sess.pickIdx+1, len(vals))
 	}
-	for i, c := range m.sess.vals(kind) {
+	// A window that follows the choice.
+	first := max(m.sess.pickIdx-maxPicks+1, 0)
+	for i := first; i < min(first+maxPicks, len(vals)); i++ {
+		c := vals[i]
 		line := "  " + c.name
 		if c.value == m.sess.current(kind) {
 			line = "✓ " + c.name
 		}
+		// Cut short, not wrapped: the list's height is its number of lines.
+		line = lipgloss.NewStyle().MaxWidth(max(m.width-2, 20)).Render(line)
 		if i == m.sess.pickIdx {
 			line = statusSt.Render(line)
 		} else {

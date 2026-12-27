@@ -337,3 +337,17 @@ func TestRunMethodRefusedWhileBusy(t *testing.T) {
 	}
 	<-done
 }
+
+// Undo is refused while a turn runs, on the session itself and on another one
+// in the same directory.
+func TestUndoRefusedWhileWorking(t *testing.T) {
+	conn, id, done := startBusy(t)
+	if _, err := conn.CallExtension(context.Background(), UndoMethod, map[string]any{"sessionId": id}); err == nil || !strings.Contains(err.Error(), "is working in this directory") {
+		t.Errorf("undo: %v", err)
+	}
+	// The turn writes in the session's directory until it ends.
+	if _, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}

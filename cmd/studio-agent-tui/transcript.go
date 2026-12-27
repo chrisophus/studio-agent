@@ -30,6 +30,8 @@ type entry struct {
 	// one; the title is cut to its first line.
 	command string
 	status  acp.ToolCallStatus
+	// diffs are the files the call changed.
+	diffs []fileDiff
 	// ofCall marks a note about a call (a permission answer), folded with
 	// the calls of an older turn.
 	ofCall bool
@@ -80,16 +82,14 @@ func blockText(b acp.ContentBlock) string {
 	return ""
 }
 
-// toolText is the text of a tool call's content: its text blocks, and a line
-// for each diff.
+// toolText is the text of a tool call's content: its text blocks. The diffs
+// are drawn apart (callDiffs).
 func toolText(content []acp.ToolCallContent) string {
 	var parts []string
 	for _, c := range content {
 		switch {
 		case c.Content != nil:
 			parts = append(parts, blockText(c.Content.Content))
-		case c.Diff != nil:
-			parts = append(parts, "changed "+c.Diff.Path)
 		}
 	}
 	return strings.Join(parts, "\n")
@@ -115,7 +115,7 @@ func (t *transcript) apply(u acp.SessionUpdate) {
 		t.stream(kindThought, blockText(u.AgentThoughtChunk.Content))
 	case u.ToolCall != nil:
 		c := u.ToolCall
-		e := entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, command: rawCommand(c.RawInput), status: c.Status, text: toolText(c.Content)}
+		e := entry{kind: kindTool, id: string(c.ToolCallId), title: c.Title, command: rawCommand(c.RawInput), status: c.Status, text: toolText(c.Content), diffs: callDiffs(c.Content)}
 		// A client that loads a session mid-turn may be told of a call twice.
 		if old := t.tool(e.id); old != nil && old.status == acp.ToolCallStatusInProgress {
 			*old = e
@@ -136,7 +136,7 @@ func (t *transcript) apply(u acp.SessionUpdate) {
 		}
 		// An update's content replaces the content before it.
 		if content, ok := c.Content.Value(); ok {
-			e.text = toolText(content)
+			e.text, e.diffs = toolText(content), callDiffs(content)
 		}
 	case u.UsageUpdate != nil:
 		c := u.UsageUpdate
