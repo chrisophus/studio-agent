@@ -9,3 +9,5 @@ before changing how the loop, the transcript or the model clients behave.
 - No new dependencies without a reason stated in the pull request.
 - Update README.md and docs/design.md when behaviour or configuration changes.
 - Pull requests here are reviewed by Redline; its findings come back as review comments to answer or fix.
+- Review rule: when a pull request leaves a code path on a skip or exemption list (a test's skip map, a lint
+  exclusion), the reviewer must ask for a test that exercises that path under the property the list protects.
