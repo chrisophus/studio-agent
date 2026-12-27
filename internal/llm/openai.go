@@ -75,6 +75,38 @@ func (c *openaiClient) Send(ctx context.Context, system string, messages []json.
 	if n := outputLimit(ctx, c.m.MaxTokens); n > 0 {
 		body["max_completion_tokens"] = n
 	}
+	return c.chat(ctx, body, ev)
+}
+
+// Search asks the model to answer query through OpenRouter's web_search
+// server tool, which OpenRouter runs itself, at most maxUses times. Only a
+// tier set to "search": "openrouter" should call it.
+func (c *openaiClient) Search(ctx context.Context, system, query string, maxUses int) (*Reply, error) {
+	all := []json.RawMessage{}
+	if system != "" {
+		all = append(all, mustJSON(map[string]any{"role": "system", "content": system}))
+	}
+	all = append(all, c.UserMessage(query, nil))
+	tool := map[string]any{"type": "openrouter:web_search"}
+	if maxUses > 0 {
+		tool["parameters"] = map[string]any{"max_uses": maxUses}
+	}
+	body := map[string]any{"model": c.m.Model, "messages": all, "tools": []any{tool}}
+	n := outputLimit(ctx, c.m.MaxTokens)
+	if n <= 0 {
+		n = searchMaxTokens
+	}
+	body["max_completion_tokens"] = n
+	return c.chat(ctx, body, Events{})
+}
+
+// searchMaxTokens caps a search reply's output when the tier sets no
+// max_tokens: the answer is a short list of results.
+const searchMaxTokens = 8000
+
+// chat posts a chat completions request and reads the reply, streamed or
+// whole, as the tier's "stream" setting asks.
+func (c *openaiClient) chat(ctx context.Context, body map[string]any, ev Events) (*Reply, error) {
 	url := strings.TrimRight(c.m.BaseURL, "/")
 	if url == "" {
 		return nil, fmt.Errorf("model %s has no base_url (or base_url_env)", c.m.Model)
@@ -123,13 +155,17 @@ type chatToolCall struct {
 	} `json:"function"`
 }
 
-// chatUsage is chat completions' token counts.
+// chatUsage is chat completions' token counts. ServerTools is OpenRouter's
+// report of the server tools it ran for the request.
 type chatUsage struct {
 	Prompt     int64 `json:"prompt_tokens"`
 	Completion int64 `json:"completion_tokens"`
 	Details    struct {
 		Cached int64 `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
+	ServerTools *struct {
+		WebSearchRequests int `json:"web_search_requests"`
+	} `json:"server_tool_use_details"`
 }
 
 // chatReply is the assistant's reply, whether it came whole or streamed.
@@ -145,6 +181,9 @@ type chatReply struct {
 func (r *chatReply) reply() *Reply {
 	reply := &Reply{Text: r.Text}
 	reply.Usage = Usage{In: r.Usage.Prompt - r.Usage.Details.Cached, Out: r.Usage.Completion, CacheRead: r.Usage.Details.Cached}
+	if r.Usage.ServerTools != nil {
+		reply.Searches = r.Usage.ServerTools.WebSearchRequests
+	}
 	msg := map[string]any{"role": "assistant", "content": r.Text}
 	if len(r.ToolCalls) > 0 {
 		msg["tool_calls"] = r.ToolCalls

@@ -158,7 +158,7 @@ func helperSearch(ctx context.Context, cfg *config.Config, dir string, req Helpe
 		}
 	}
 	if len(tiers) == 0 {
-		return HelperResult{}, fmt.Errorf("search needs an Anthropic tier: none of the cheap, medium or strong tiers has \"api\": \"anthropic\"")
+		return HelperResult{}, fmt.Errorf("search needs a tier that can search: an \"api\": \"anthropic\" tier, or an \"api\": \"openai\" tier with \"search\": \"openrouter\" (none of the cheap, medium or strong tiers is one)")
 	}
 	n := req.N
 	if n <= 0 {
@@ -182,7 +182,7 @@ func helperSearch(ctx context.Context, cfg *config.Config, dir string, req Helpe
 			return HelperResult{}, err
 		}
 		m := client.Model()
-		cost := reply.Usage.Cost(m.PriceOf()) + float64(reply.Searches)*llm.SearchFee
+		cost := reply.Usage.Cost(m.PriceOf()) + float64(reply.Searches)*m.FeePerSearch()
 		charge(dir, "search", m.Model, reply.Usage, cost, nil, pricedExtra(m, map[string]any{"tier": tier, "searches": reply.Searches}))
 		res := HelperResult{Stdout: strings.TrimSpace(reply.Text) + "\n"}
 		if len(blocked) > 0 {

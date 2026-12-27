@@ -85,6 +85,26 @@ func TestCacheTTL(t *testing.T) {
 	}
 }
 
+func TestSearchSetting(t *testing.T) {
+	c := load(t, `{"tiers": {"cheap": {"api": "openai", "base_url": "http://r", "model": "m", "search": "openrouter"}}}`)
+	if got := c.Tiers["cheap"].Search; got != llm.OpenRouterSearch {
+		t.Errorf("search = %q", got)
+	}
+	for _, tc := range []struct{ body, want string }{
+		{`{"tiers": {"cheap": {"api": "openai", "base_url": "http://r", "model": "m", "search": "exa"}}}`, `tier cheap: search "exa" is not "openrouter"`},
+		{`{"tiers": {"cheap": {"api": "anthropic", "model": "m", "search": "openrouter"}}}`, `tier cheap: search "openrouter" applies only to "api": "openai" tiers`},
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STUDIO_AGENT_CONFIG", p)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.body, err, tc.want)
+		}
+	}
+}
+
 func TestBaseURLEnv(t *testing.T) {
 	t.Setenv("RELAY_ANTHROPIC", "http://relay.example/anthropic")
 	t.Setenv("RELAY_EMPTY", "")
