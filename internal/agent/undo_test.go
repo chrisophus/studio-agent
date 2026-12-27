@@ -248,3 +248,30 @@ func TestUndoCanBeRunAgainAfterStoppingHalfWay(t *testing.T) {
 	holds(t, dir, "a.txt", "mine\n")
 	holds(t, dir, "dir/b.txt", "bee\n")
 }
+
+// The agent's own files are not part of a turn when they lie in the repository
+// (a home directory under git, a state directory per project).
+func TestUndoLeavesOutTheStateDirectory(t *testing.T) {
+	repo := evalOr(t.TempDir())
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"echo two > a.txt"}}, fakellm.Step{Text: "done"})
+	home := filepath.Join(repo, "state [1]")
+	s := newSession(t, f)
+	t.Setenv("STUDIO_AGENT_HOME", home)
+	s.Dir = filepath.Join(home, "sessions", "s1")
+	s.Meta.Cwd, s.Meta.Mode = repo, ModeInteractive
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	putIn(t, repo, "a.txt", "one\n")
+	undoRun(t, repo, "init", "-q")
+	ask(t, s, "change")
+	s.event("later", nil)
+	r, err := s.Undo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.Files, " ") != "a.txt" {
+		t.Errorf("files = %q", r.Files)
+	}
+	holds(t, repo, "a.txt", "one\n")
+}
