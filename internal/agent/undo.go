@@ -105,7 +105,20 @@ func (s *Session) gitPath(ctx context.Context, root, name string) (string, error
 
 // snapTree records the work tree of root and returns the tree's id.
 func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
-	out, err := s.undoGit(ctx, root, "", "", nil, "ls-files", "--others", "--exclude-standard", "-z")
+	// The agent's state directory may lie in the repository; its files change
+	// all the time and are no part of a turn.
+	paths := []string{"--", "."}
+	if home := evalOr(Home()); within(home, root) {
+		rel, err := filepath.Rel(root, home)
+		if err != nil {
+			return "", err
+		}
+		if rel == "." {
+			return "", errors.New("the repository is the agent's own state directory")
+		}
+		paths = append(paths, ":(top,exclude,literal)"+filepath.ToSlash(rel))
+	}
+	out, err := s.undoGit(ctx, root, "", "", nil, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, paths...)...)
 	if err != nil {
 		return "", err
 	}
@@ -147,7 +160,7 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		}
 	}
 	defer os.Remove(index)
-	if _, err := s.undoGit(ctx, root, index, objects, nil, "add", "-A", "--", "."); err != nil {
+	if _, err := s.undoGit(ctx, root, index, objects, nil, append([]string{"add", "-A"}, paths...)...); err != nil {
 		return "", err
 	}
 	tree, err := s.undoGit(ctx, root, index, objects, nil, "write-tree")

@@ -1933,7 +1933,7 @@ The last 20 turns that changed files can be undone, newest first, also after
 - The records are git trees in the session's own directory, which commands under
   `--sandbox` cannot write (`undo`). The repository's
   index, history and object store are not touched.
-- Not covered: ignored files, files outside the repository, the inside of
+- Not covered: ignored files, the agent's own state directory, files outside the repository, the inside of
   submodules, and what a background job writes after the turn ended.
 - Anything else that changed files in the repository during the turn (you in an editor,
   another agent) counts as part of the turn and is undone with it.
