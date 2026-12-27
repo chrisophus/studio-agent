@@ -2,6 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,7 +151,7 @@ func TestSearchNeedsAnAnthropicTier(t *testing.T) {
 	}
 	dir := t.TempDir()
 	res := RunHelper(context.Background(), cfg, dir, HelperRequest{Kind: "search", Text: "q"})
-	if !strings.Contains(res.Error, "search needs an Anthropic tier") {
+	if !strings.Contains(res.Error, "search needs a tier that can search") {
 		t.Errorf("error = %q", res.Error)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ledger.jsonl")); err == nil {
@@ -161,6 +165,69 @@ func TestSearchIsListedOnlyWhenATierCanRun(t *testing.T) {
 	without := systemPrompt("", "t.json", "img", "studio-agent", nil, false, false, nil)
 	if !strings.Contains(with, "studio-agent search ") || strings.Contains(without, "studio-agent search") {
 		t.Errorf("with:\n%s\nwithout:\n%s", with, without)
+	}
+}
+
+// An "api": "openai" tier set to "search": "openrouter" searches with
+// OpenRouter's web_search server tool, and the ledger charges $0.007 a
+// search there.
+func TestSearchThroughOpenRouter(t *testing.T) {
+	llm.Retries = 0
+	t.Setenv("TEST_KEY", "k")
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"1. Go\n   https://go.dev\n   The Go site."}}],
+			"usage":{"prompt_tokens":100,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":0},
+			         "server_tool_use_details":{"web_search_requests":2,"tool_calls_requested":2,"tool_calls_executed":2}}}`)
+	}))
+	defer srv.Close()
+	m := llm.Model{API: "openai", BaseURL: srv.URL, KeyEnv: "TEST_KEY", Model: "deepseek/deepseek-v4.1-flash-1214",
+		Stream: "off", Search: llm.OpenRouterSearch, Price: &llm.Price{In: 0.10, Out: 0.50}}
+	cfg := searchConfig(m, llm.Model{API: "openai"}, llm.Model{API: "openai"})
+	if got := SearchTier(cfg); got != "cheap" {
+		t.Fatalf("SearchTier = %q", got)
+	}
+	dir := t.TempDir()
+	res := RunHelper(context.Background(), cfg, dir, HelperRequest{Kind: "search", Text: "golang", N: 3})
+	if res.Error != "" || !strings.Contains(res.Stdout, "https://go.dev") {
+		t.Fatalf("result = %+v", res)
+	}
+	tools, _ := json.Marshal(body["tools"])
+	if !strings.Contains(string(tools), `"openrouter:web_search"`) || !strings.Contains(string(tools), `"max_uses":3`) {
+		t.Errorf("tools = %s", tools)
+	}
+	msgs, _ := json.Marshal(body["messages"])
+	if !strings.Contains(string(msgs), "golang") || !strings.Contains(string(msgs), "at most 3") {
+		t.Errorf("messages = %s", msgs)
+	}
+	ledger, _ := os.ReadFile(filepath.Join(dir, "ledger.jsonl"))
+	for _, want := range []string{`"kind":"search"`, `"tier":"cheap"`, `"searches":2`} {
+		if !strings.Contains(string(ledger), want) {
+			t.Errorf("ledger lacks %s: %s", want, ledger)
+		}
+	}
+	// Two searches at $0.007 plus 100 in and 50 out tokens.
+	if got, want := LedgerCost(dir), 2*0.007+(100*0.10+50*0.50)/1e6; got < want-1e-9 || got > want+1e-9 {
+		t.Errorf("ledger cost = %v, want %v", got, want)
+	}
+}
+
+func TestOpenAITierSearchesOnlyWhenSetToOpenRouter(t *testing.T) {
+	m := llm.Model{API: "openai", Model: "x"}
+	if m.CanSearch() {
+		t.Error("a plain openai tier can search")
+	}
+	if !(llm.Model{API: "openai", Search: llm.OpenRouterSearch}).CanSearch() {
+		t.Error("an openrouter search tier cannot search")
+	}
+	if got := (llm.Model{API: "openai", Search: llm.OpenRouterSearch}).FeePerSearch(); got != 0.007 {
+		t.Errorf("openrouter fee = %v", got)
+	}
+	if got := (llm.Model{API: "anthropic"}).FeePerSearch(); got != llm.SearchFee {
+		t.Errorf("anthropic fee = %v", got)
 	}
 }
 

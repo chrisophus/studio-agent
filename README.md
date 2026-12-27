@@ -243,8 +243,10 @@ command.
   an edit that puts a bare item at the top level is refused. When the transcript is edited or the session moves to another model,
   the reasoning items after the change are dropped, with the ids of the items
   beside them.
-- Not there: `search` (it uses Anthropic's search tool, so it needs an
-  Anthropic tier), `cache_ttl` (OpenAI's prompt cache has no marks), and the
+- `search` on a Responses tier is not there: it uses Anthropic's search tool
+  (`"api": "anthropic"`) or OpenRouter's (`"api": "openai"` with
+  `"search": "openrouter"`). `cache_ttl` is not there either (OpenAI's prompt
+  cache has no marks), nor are the
   requests that reuse a warm Anthropic cache (suggestions and the warm
   compaction summary). The transcript of a session cannot move between this
   format and another one.
@@ -285,18 +287,30 @@ session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
 
 `search [-n 5] "<query>"` searches the web: it sends the query to the cheap tier
-with Anthropic's web search server tool (`web_search_20260209`, at most 3
-searches) and prints a short list of up to `-n` results, each with a title, a
-URL and a sentence or two on what the page says about the query. Only a tier
-with `"api": "anthropic"` can run it: when the cheap tier is not one, `search`
-tries medium, then strong, and fails with "search needs an Anthropic tier" when
-none is. When the model API answers a tier with a 403 `permission_error` (a proxy
-blocks the search tool for that model), `search` tries the next tier that can
-search and notes on stderr which tier answered; if every tier is blocked, the
-error names each tier's failure. Other errors do not move on to another tier.
-The prompt lists `search` among the commands only when some tier can
-run it. Its ledger line (`"kind": "search"`) carries the tier, the number of
-`searches` and a cost of the tokens plus $0.01 per search.
+and prints a short list of up to `-n` results, each with a title, a URL and a
+sentence or two on what the page says about the query. A tier with
+`"api": "anthropic"` searches with Anthropic's web search server tool
+(`web_search_20260209`, at most 3 searches); a tier with `"api": "openai"` on
+OpenRouter searches with OpenRouter's web search server tool
+(`openrouter:web_search`, the same at most 3) when it sets
+`"search": "openrouter"`. Only those tiers can run it: when the cheap tier
+cannot, `search` tries medium, then strong, and fails with "search needs a tier
+that can search" when none can. When the model API answers a tier with a 403
+`permission_error` (a proxy blocks the search tool for that model), `search`
+tries the next tier that can search and notes on stderr which tier answered; if
+every tier is blocked, the error names each tier's failure. Other errors do not
+move on to another tier. The prompt lists `search` among the commands only when
+some tier can run it. Its ledger line (`"kind": "search"`) carries the tier, the
+number of `searches` and a cost of the tokens plus $0.01 per search on an
+Anthropic tier and $0.007 per search on OpenRouter (Exa's default engine; other
+engines OpenRouter offers cost more).
+
+```json
+{"tiers": {
+  "cheap": {"api": "openai", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
+            "model": "deepseek/deepseek-v4.1-flash-1214", "search": "openrouter"}
+}}
+```
 
 `sub` runs on the medium tier. `sub -tier strong` fails unless it has
 `-why "<reason>"`; the reason is written to the helper's line in

@@ -66,6 +66,51 @@ func TestOpenAIRoundTrip(t *testing.T) {
 	}
 }
 
+// Search on a chat completions tier sends OpenRouter's web_search server
+// tool, reads the searches the usage reports, and keeps the message in the
+// chat completions shape.
+func TestOpenAISearch(t *testing.T) {
+	var got map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Go 1.27.5, https://go.dev/dl/"}}],
+			"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40},
+			         "server_tool_use_details":{"web_search_requests":3}}}`)
+	}))
+	defer srv.Close()
+	t.Setenv("K", "secret")
+	c, err := New(Model{API: "openai", BaseURL: srv.URL, KeyEnv: "K", Model: "m", Stream: "off", Search: OpenRouterSearch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Model().CanSearch() {
+		t.Fatal("an openrouter search tier cannot search")
+	}
+	reply, err := c.(Searcher).Search(context.Background(), "SYS", "latest Go?", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := string(got["tools"])
+	if !strings.Contains(tools, `"openrouter:web_search"`) || !strings.Contains(tools, `"max_uses":3`) {
+		t.Errorf("tools = %s", tools)
+	}
+	msgs := string(got["messages"])
+	if !strings.Contains(msgs, `"role":"system"`) || !strings.Contains(msgs, "latest Go?") {
+		t.Errorf("messages = %s", msgs)
+	}
+	if string(got["max_completion_tokens"]) != "8000" {
+		t.Errorf("max_completion_tokens = %s", got["max_completion_tokens"])
+	}
+	if reply.Text != "Go 1.27.5, https://go.dev/dl/" || reply.Stop != StopEnd || reply.Searches != 3 {
+		t.Errorf("reply = %+v", reply)
+	}
+	if reply.Usage != (Usage{In: 60, Out: 20, CacheRead: 40}) {
+		t.Errorf("usage = %+v", reply.Usage)
+	}
+}
+
 func TestAnthropicRetriesThenSucceeds(t *testing.T) {
 	Retries, RetryBase = 3, time.Millisecond
 	n := 0

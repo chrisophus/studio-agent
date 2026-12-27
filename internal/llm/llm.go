@@ -53,6 +53,9 @@ type Model struct {
 	// default) or "1h", for sessions whose commands run longer than five
 	// minutes. Only Anthropic tiers take it.
 	CacheTTL string `json:"cache_ttl,omitempty"`
+	// Search is "openrouter" to let an "api": "openai" tier on OpenRouter
+	// search the web with its web_search server tool.
+	Search string `json:"search,omitempty"`
 	// ContextLimit is this tier's own context limit in tokens; it wins over
 	// the config's context_limit. Zero means the config's.
 	ContextLimit int               `json:"context_limit,omitempty"`
@@ -410,14 +413,50 @@ const WebSearchTool = "web_search_20260209"
 // SearchFee is what one web search costs, in dollars ($10 per 1000).
 const SearchFee = 0.01
 
+// OpenRouterSearch is the value of a tier's "search" that turns on
+// OpenRouter's web search server tool.
+const OpenRouterSearch = "openrouter"
+
+// OpenRouterSearchFee is what one search through OpenRouter's web_search
+// tool costs, in dollars: its default engine, Exa's auto mode, charges
+// $0.007 a request.
+const OpenRouterSearchFee = 0.007
+
 // Searcher is a Client that can answer with the web search server tool.
 type Searcher interface {
 	Search(ctx context.Context, system, query string, maxUses int) (*Reply, error)
 }
 
-// CanSearch says whether a model's API has the web search server tool: only
-// Anthropic's does.
-func (m Model) CanSearch() bool { return m.API == "" || m.API == "anthropic" }
+// CanSearch says whether a model has a web search server tool: Anthropic's
+// API has one, and so does OpenRouter's when the tier sets "search":
+// "openrouter".
+func (m Model) CanSearch() bool {
+	return m.API == "" || m.API == "anthropic" || m.Search == OpenRouterSearch
+}
+
+// FeePerSearch is what one web search on this tier costs in dollars, beyond
+// the tokens.
+func (m Model) FeePerSearch() float64 {
+	if m.Search == OpenRouterSearch {
+		return OpenRouterSearchFee
+	}
+	return SearchFee
+}
+
+// CheckSearch refuses a search setting other than "openrouter", and that on
+// any tier but an "api": "openai" one.
+func (m Model) CheckSearch(tier string) error {
+	if m.Search == "" {
+		return nil
+	}
+	if m.Search != OpenRouterSearch {
+		return fmt.Errorf("tier %s: search %q is not %q", tier, m.Search, OpenRouterSearch)
+	}
+	if m.API != "openai" {
+		return fmt.Errorf(`tier %s: search %q applies only to "api": "openai" tiers (this one is %q)`, tier, m.Search, m.API)
+	}
+	return nil
+}
 
 // APIError is a non-2xx answer from a model API.
 type APIError struct {
