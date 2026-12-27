@@ -224,3 +224,42 @@ func TestHolderIsNotWrittenThroughALink(t *testing.T) {
 	unchanged(t, out)
 	isRegular(t, filepath.Join(s.Dir, HolderFile))
 }
+
+// A link to another directory inside the session directory stays within what
+// os.Root allows, so only the check in subRoot refuses it.
+func TestDirectoryThatIsALinkInsideTheSessionIsRefused(t *testing.T) {
+	for _, name := range []string{"out", "jobs", "edits"} {
+		t.Run(name, func(t *testing.T) {
+			s := jobSession(t, fakellm.NewDecisions(t, nil))
+			target := filepath.Join(s.Dir, "other")
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(filepath.Join(s.Dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			plant(t, s, name, "other")
+			var err error
+			switch name {
+			case "out":
+				log := filepath.Join(s.Dir, "out", "0001-0.log")
+				text, exit, _ := runBash(context.Background(), "echo hi", s.Meta.Cwd, "", nil, 10, os.Environ(), log, nil, nil, nil)
+				if exit != -1 || !strings.Contains(text, "could not create the output file") {
+					t.Errorf("exit %d, %q", exit, text)
+				}
+			case "jobs":
+				_, err = s.startJob("web", "echo hi", "", "")
+				if err == nil {
+					t.Error("the job started")
+				}
+			case "edits":
+				if got := s.saveBeforeEdit(nil); got != "" {
+					t.Errorf("saved to %q", got)
+				}
+			}
+			if entries, _ := os.ReadDir(target); len(entries) != 0 {
+				t.Errorf("the link's target changed: %v", entries)
+			}
+		})
+	}
+}
