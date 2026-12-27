@@ -269,7 +269,7 @@ func TestMCPOAuthSignInUnderASession(t *testing.T) {
 	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
 	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{"strong": m},
 		MCPServers: []config.MCPServer{{Name: "docs", Type: "http", URL: mcp.URL + "/mcp"}}}
-	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir()})
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir(), Mode: agent.ModeInteractive})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +322,47 @@ func TestMCPOAuthSignInUnderASession(t *testing.T) {
 	}
 	if ev, _ := os.ReadFile(filepath.Join(s.Dir, "events.jsonl")); !strings.Contains(string(ev), `"mcp_signin"`) {
 		t.Errorf("no mcp_signin event: %s", ev)
+	}
+}
+
+// An unattended session (task mode: a ticket, `run -json`) offers no sign-in:
+// it reports the server as needing it and goes on at once.
+func TestMCPSignInIsNotOfferedInTaskMode(t *testing.T) {
+	mcp := fakeOAuthMCP(t, "tok-SECRET-1234")
+	f := fakellm.New(t, fakellm.Step{Commands: []string{`studio-agent mcp list docs`}}, fakellm.Step{Text: "All done."})
+	onPath(t)
+	llm.Retries = 0
+	home := t.TempDir()
+	t.Setenv("STUDIO_AGENT_HOME", home)
+	t.Setenv("TEST_KEY", "k")
+	m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 60, MaxParallel: 1, Tiers: map[string]llm.Model{"strong": m},
+		MCPServers: []config.MCPServer{{Name: "docs", Type: "http", URL: mcp.URL + "/mcp"}}}
+	s, err := agent.New(cfg, agent.Options{Cwd: t.TempDir(), Mode: agent.ModeTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var mu sync.Mutex
+	var th strings.Builder
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err := s.Prompt(ctx, "go", nil, agent.Events{
+		Thought: func(d string) { mu.Lock(); th.WriteString(d); mu.Unlock() },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the session waited %v", d)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(th.String(), "/authorize") || !strings.Contains(th.String(), "needs sign-in") {
+		t.Errorf("thoughts: %s", th.String())
+	}
+	if ev, _ := os.ReadFile(filepath.Join(s.Dir, "events.jsonl")); strings.Contains(string(ev), `"mcp_signin"`) {
+		t.Errorf("a sign-in was announced: %s", ev)
 	}
 }
 

@@ -128,7 +128,11 @@ func (s *Session) ensureMCP(ctx context.Context, ev Events) {
 	}
 	var tmu sync.Mutex
 	var signIn func(name, authURL string)
-	if ev.Thought != nil {
+	if ev.Thought != nil && s.Meta.Mode == ModeInteractive {
+		// Only a person at the driver is offered sign-in: an unattended session
+		// (a ticket, `run -json`) would wait for nobody, so it reports the
+		// server as needing sign-in and goes on.
+		//
 		// The URL goes to the person as a thought, which every client shows.
 		// It holds no token: a client id, a PKCE challenge and a state.
 		signIn = func(name, authURL string) {

@@ -240,16 +240,18 @@ have started.
 
 Sign-in is part of that start, not a separate step: a server that answers 401
 and has no token makes the session run the authorization code flow there, and
-the start waits for the person (at most 3 minutes), because the model cannot
+the start (in an interactive session; task mode reports the server as needing sign-in and goes on) waits for the person (at most 3 minutes), because the model cannot
 use a server that is not connected and a start that returned early would need
 a way to add a server to a running hub. The address goes out as a thought: it
-is the one output every ACP client shows. Tokens live in files of the state
+is the one output every ACP client shows. Discovery refuses a resource that is not the server (RFC 9728 section 3.3) and an issuer that is not the one asked for (RFC 8414 section 3.3); token and registration requests do not follow redirects, since a 307 would resend the form. Refresh takes a lock file in `mcp-auth` and rereads the token file: another session's rotated token is used, and a missing file means signed out, so nothing is refreshed or saved. Tokens live in files of the state
 directory, not in the session's directory, since they belong to the server and
 the person, not to a session, and the session's directory holds the transcript
 and events, which must never hold a token. `mcp login` and `logout` are not helper
 commands: they work on the person's own files and so are refused to the
-model's commands: by the helper socket variable and by there being no terminal
-on stdin (the variable alone can be unset). The sandbox empties `mcp-auth` in
+model's plain commands: by the helper socket variable and by there being no terminal
+on stdin (the variable alone can be unset). That stops a plain command only
+and is not a security boundary (`script -qec` gives a command a terminal); the
+emptied token directory under `--sandbox` is what protects the tokens. The sandbox empties `mcp-auth` in
 the box, as `--sandbox-hide` does; without a sandbox the files are as readable
 as any of the person's.
 

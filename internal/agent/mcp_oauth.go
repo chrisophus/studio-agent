@@ -153,7 +153,7 @@ func (s *oauthSource) token(ctx context.Context) string {
 		return ""
 	}
 	if !s.tok.Expiry.IsZero() && time.Until(s.tok.Expiry) < oauthExpirySlack {
-		if s.refreshLocked(ctx) != nil {
+		if s.refreshLocked(ctx) != nil || s.tok == nil {
 			return ""
 		}
 	}
@@ -174,8 +174,30 @@ func (s *oauthSource) refresh(ctx context.Context, refused string) bool {
 	return s.refreshLocked(ctx) == nil
 }
 
+// refreshLocked renews the held token. It takes the lock shared with other
+// processes and rereads the token file first: another session may already have
+// refreshed (a rotated refresh token is good once), and a missing file means
+// the person signed out, so nothing is refreshed or written back.
 func (s *oauthSource) refreshLocked(ctx context.Context) error {
+	unlock, err := lockTokens(ctx, s.server)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t := s.tok
+	cur, err := loadTokens(s.server)
+	if errors.Is(err, os.ErrNotExist) {
+		s.tok = nil
+		return errNeedsSignIn
+	}
+	if err == nil && (cur.AccessToken != t.AccessToken || cur.RefreshToken != t.RefreshToken) {
+		// Someone else renewed it. Use theirs when it is still good.
+		s.tok = cur
+		if cur.Expiry.IsZero() || time.Until(cur.Expiry) >= oauthExpirySlack {
+			return nil
+		}
+		t = cur
+	}
 	if t.RefreshToken == "" {
 		return errors.New("no refresh token")
 	}
@@ -202,6 +224,38 @@ func (s *oauthSource) refreshLocked(ctx context.Context) error {
 	return nil
 }
 
+// lockTokens takes a lock shared between processes for a server's token file:
+// a lock file made with O_EXCL, taken over when it is old (its holder died).
+func lockTokens(ctx context.Context, m config.MCPServer) (func(), error) {
+	if err := os.MkdirAll(oauthDir(), 0o700); err != nil {
+		return nil, err
+	}
+	path := oauthPath(m) + ".lock"
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return func() { os.Remove(path) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if fi, serr := os.Stat(path); serr == nil && time.Since(fi.ModTime()) > 30*time.Second {
+			os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("the token file is locked by another process")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // set replaces the tokens, after a sign-in.
 func (s *oauthSource) set(t *oauthTokens) {
 	s.mu.Lock()
@@ -218,7 +272,7 @@ func tokenRequest(ctx context.Context, hc *http.Client, endpoint string, form ur
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := hc.Do(req)
+	resp, err := noRedirects(hc).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("token request: %w", urlErrorOnly(err))
 	}
@@ -273,6 +327,28 @@ type authServerMeta struct {
 	CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
 }
 
+// noRedirects is hc without following redirects: a token or registration
+// request carries secrets (a refresh token, a code) that a 307 would resend to
+// whatever host it names. A 3xx answer is an error there.
+func noRedirects(hc *http.Client) *http.Client {
+	c := *hc
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
+// metadataClient is hc following one redirect, and only to an address that
+// passes checkEndpoint.
+func metadataClient(hc *http.Client) *http.Client {
+	c := *hc
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 1 {
+			return errors.New("too many redirects")
+		}
+		return checkEndpoint(req.URL.String())
+	}
+	return &c
+}
+
 func getJSON(ctx context.Context, hc *http.Client, u string, v any) error {
 	if err := checkEndpoint(u); err != nil {
 		return err
@@ -283,7 +359,7 @@ func getJSON(ctx context.Context, hc *http.Client, u string, v any) error {
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
-	resp, err := hc.Do(req)
+	resp, err := metadataClient(hc).Do(req)
 	if err != nil {
 		return urlErrorOnly(err)
 	}
@@ -327,6 +403,40 @@ func challengeParam(challenge, name string) string {
 	return strings.TrimSpace(v)
 }
 
+// checkResource refuses protected-resource metadata that names another
+// server's resource (RFC 9728 section 3.3): without it a server could send the
+// person to sign in for a different server and be handed that server's token.
+// The resource must have the URL's scheme, host and port, and its path must be
+// the URL's path or a parent of it on a "/" boundary.
+func checkResource(resource, serverURL string) error {
+	mismatch := fmt.Errorf("the resource metadata of %s names %q, which is not that server", serverURL, resource)
+	su, err := url.Parse(serverURL)
+	if err != nil {
+		return err
+	}
+	ru, err := url.Parse(resource)
+	if err != nil || resource == "" {
+		return mismatch
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	if !strings.EqualFold(su.Scheme, ru.Scheme) || !strings.EqualFold(su.Hostname(), ru.Hostname()) || port(su) != port(ru) {
+		return mismatch
+	}
+	rp, sp := strings.TrimSuffix(ru.Path, "/"), strings.TrimSuffix(su.Path, "/")
+	if rp != "" && sp != rp && !strings.HasPrefix(sp, rp+"/") {
+		return mismatch
+	}
+	return nil
+}
+
 // discover finds the authorization server of an MCP server, from the
 // resource_metadata its 401 pointed to or the well-known address.
 func discover(ctx context.Context, hc *http.Client, serverURL, challenge string) (meta authServerMeta, resource string, err error) {
@@ -356,7 +466,10 @@ func discover(ctx context.Context, hc *http.Client, serverURL, challenge string)
 		issuer = prm.AuthorizationServers[0]
 	}
 	resource = serverURL
-	if found && prm.Resource != "" {
+	if found {
+		if err := checkResource(prm.Resource, serverURL); err != nil {
+			return meta, "", err
+		}
 		resource = prm.Resource
 	}
 	iu, err := url.Parse(issuer)
@@ -390,6 +503,9 @@ func discover(ctx context.Context, hc *http.Client, serverURL, challenge string)
 	}
 	if meta.Issuer == "" {
 		meta.Issuer = issuer
+	} else if ok && strings.TrimSuffix(meta.Issuer, "/") != strings.TrimSuffix(issuer, "/") {
+		// RFC 8414 section 3.3.
+		return meta, "", fmt.Errorf("the authorization server metadata names issuer %s, not the %s it was asked for", meta.Issuer, issuer)
 	}
 	// The spec has a client refuse when the metadata does not list S256. The
 	// fixed-path fallback has no metadata to read, so it is exempt.
@@ -559,7 +675,7 @@ func register(ctx context.Context, hc *http.Client, endpoint, redirect string) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := hc.Do(req)
+	resp, err := noRedirects(hc).Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("client registration: %w", urlErrorOnly(err))
 	}

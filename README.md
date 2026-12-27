@@ -1181,11 +1181,17 @@ parameter, receives the code on `127.0.0.1` (the `state` is checked), and
 trades it for tokens. A server that offers no dynamic registration, or no
 PKCE S256 in its metadata, cannot be signed in to (a legacy server with no
 metadata at all, using the fixed `/authorize` and `/token` paths, is tried
-anyway). A token that is set by hand in the server's
+anyway). Sign-in is also refused when the protected-resource metadata names a
+`resource` that is not the server (same scheme, host and port, and a path that
+is the server's or a parent of it), so a server cannot send the person to sign
+in for another server and be handed that server's token, and when the
+authorization server's metadata names an `issuer` other than the one asked for.
+Token and registration requests do not follow redirects (a 3xx is an error);
+metadata requests follow one, to an https (or loopback) address. A token that is set by hand in the server's
 `headers` (`Authorization`) is used as it is and never replaced.
 
-- Under ACP (and any session with a client that shows thoughts), the server's
-  start waits for the person: the sign-in address goes to the client as an
+- In an interactive session with a client that shows thoughts (ACP with
+  `_meta.mode` `interactive`), the server's start waits for the person: the sign-in address goes to the client as an
   agent thought, "MCP server docs needs sign-in. Open this address in a browser
   on this machine ...", and the session goes on when they have signed in, or
   without the server after 3 minutes or a cancel. The browser must be on the
@@ -1196,20 +1202,30 @@ anyway). A token that is set by hand in the server's
   Clients checked: none by hand. The thought is tested through the agent's
   own event stream, and `studio-agent-tui` shows thoughts (it shows a server
   that did not start the same way); Zed and other editors were not tried, and
-  whether the address is clickable is up to the client.
+  whether the address is clickable is up to the client. A session in task mode
+  (`run`, `run -json`, a studio ticket) is not offered sign-in, since nobody
+  may be there to finish it: the server is reported as needing sign-in and the
+  session goes on at once; sign in beforehand with `mcp login`.
 - By hand: `studio-agent mcp login <server>` prints the address and waits;
   `studio-agent mcp logout <server>` deletes the tokens. The server is one
   named in the config file's `mcp_servers` (a server only a client sent is
   signed in to under ACP). Both are for a person at a terminal: run from the
-  model's commands they are refused (they need a terminal on stdin, which a
-  command has none of). Under `--sandbox` the token directory is empty in the
+  model's plain commands they are refused (they need a terminal on stdin, which
+  a plain command has none of). That check is not a security boundary: a
+  command can give itself a terminal (`script -qec`). What protects the tokens
+  from the model is the emptied token directory under `--sandbox`. Under `--sandbox` the token directory is empty in the
   box, so a command cannot read the tokens; without `--sandbox` a command runs
   as the same user and can read the files.
 - Tokens are kept per server in `$STUDIO_AGENT_HOME/mcp-auth/`, one file named for the server's name and a hash of its
   URL, mode 600 in a mode 700 directory, so a server moved to another URL does
   not get the old one's token. An access token that has expired (or is
   refused with a 401) is renewed with the refresh token, and the new ones
-  saved. With none to renew, the server needs sign-in again.
+  saved. Renewal takes a lock file shared between processes and rereads the
+  token file first, so sessions that share a server do not spend one
+  another's rotated refresh token; a token another session already renewed is
+  used. If the file is gone (`mcp logout`), the server needs sign-in again and
+  nothing is renewed or written back. With no refresh token, the server needs
+  sign-in again.
 - A token is sent only in the `Authorization` header to its server. The model
   never sees it, and it is written to neither the transcript, the events nor an
   error message (a token endpoint's error shows only its `error` and
