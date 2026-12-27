@@ -536,7 +536,7 @@ prompt response carries this prompt's token usage, and `_meta` has `costUSD`
 prompt's cost alone, with the helper and decision-model calls made during
 it), `turns`, `contextTokens`, `costLimitReached`, and this prompt's own `modelSeconds` (waiting
 for the loop's model), `commandSeconds` (running commands, wall time: calls
-of one reply that run at the same time count once), `cacheReadShare`
+of one reply that run at the same time count once; the wait for a confirm answer is not in it), `cacheReadShare`
 (the share of its input tokens read from the cache), `tier` (the tier that
 ran it) and `checksFlagged` (the names of the finish checks it flagged, `[]`
 when none). When a model with no price ran, `costUSD` and `promptCostUSD` are
