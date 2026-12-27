@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 )
 
 // Model is one configured model: where it lives, how to pay for it.
@@ -295,10 +296,21 @@ func (m Model) Key() (string, error) {
 	}
 	k := os.Getenv(m.KeyEnv)
 	if k == "" {
-		return "", fmt.Errorf("%s is not set (the key for model %s)", m.KeyEnv, m.Model)
+		msg := fmt.Sprintf("%s is not set (the key for model %s)", m.KeyEnv, m.Model)
+		if note, _ := keptNote.Load().(string); note != "" {
+			msg += "; " + note
+		}
+		return "", errors.New(msg)
 	}
 	return k, nil
 }
+
+var keptNote atomic.Value
+
+// SetKeptNote sets a sentence added to the missing-key error: a kept agent
+// uses the environment it was started with, which a client that attached
+// later may not know. "" clears it. It must not hold a key's value.
+func SetKeptNote(note string) { keptNote.Store(note) }
 
 // ToolCall is one bash call the model asked for.
 type ToolCall struct {

@@ -157,6 +157,9 @@ func (s *server) newHub() *share.Hub {
 func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	s.hmu.Lock()
 	defer s.hmu.Unlock()
+	if !hello.Watch {
+		s.noteKept() // a client that joins meets the environment the agent was started with
+	}
 	h := s.hub()
 	if hello.Hub != "" {
 		// The client comes back to the hub it knows.
