@@ -276,7 +276,7 @@ do, and refuses a non-dumpable one its sockets and connections. There the
 protection is the sandbox's, so keep the model key out of the agent's
 environment altogether (an OpenShell provider or a relay token).
 The helpers still work: the session listens on a unix
-socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `<home>/helpers/<session id>.sock` (or, when that path is too long for a socket, in `<temporary directory>/studio-agent-helpers-<uid>`, a folder the agent makes with mode 700 and refuses to use if it is a link, not the user's own or open to others; if that path is too long too, helpers are unavailable and the message says so). A sandboxed command sees both folders empty with only its own session's socket bound back (and still runs if that socket file has gone), so it cannot reach another session's helpers. The session gives commands
+socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `<home>/helpers/<session id>.sock` (or, when that path is too long for a socket, in `<temporary directory>/sa-helpers-<uid>` under a short name made from the session's directory; that is a folder the agent makes with mode 700 and refuses to use if it is a link, not the user's own or open to others; if that path is too long too, helpers are unavailable and the message says so). A sandboxed command sees both folders empty with only its own session's socket bound back (and still runs if that socket file has gone), so it cannot reach another session's helpers. The session gives commands
 its socket's path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
 the cost in the ledger, and hands back the output. A sub-agent runs inside
@@ -442,7 +442,7 @@ with the other helper calls, so the status line includes it.
 ```sh
 studio-agent acp                              # Agent Client Protocol on stdin/stdout
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
-studio-agent run -resume <session dir> "..."  # continue a session
+studio-agent run -resume <session dir> "..."  # continue a session (with -tier T, on that tier from now on)
 studio-agent run -tier auto "<task>"          # start on medium, move to strong on evidence
 studio-agent run -time-limit 15m "<task>"     # tell the model how long this prompt has (see "The status line")
 studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)
@@ -1779,7 +1779,7 @@ In the box:
   working directory is a git worktree, the session's own directory in the state
   directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
   helper socket, and each `--sandbox-rw <dir>`; the git `config` and `hooks`
-  of the repository are read-only, since the agent still runs some git outside the box (the undo store); the agent's own git calls for diffs, checks, confirm facts and the `git reset --hard` check run in the session's box (a box that cannot be built means no diff or fact), and so cannot run a program the configuration names outside it; `--sandbox-ro <dir>` adds read-only directories (a file
+  of the repository are read-only, since the agent's own git calls for diffs, checks, confirm facts and the `git reset --hard` check run in the session's box (a box that cannot be built means no diff or fact), and the undo store's calls never read it, so none can run a program the configuration names outside it; `--sandbox-ro <dir>` adds read-only directories (a file
   works too) and wins over the rest; `--sandbox-hide <path>` (repeatable, the
   path must exist) hides a path from the box: a directory is replaced by an
   empty read-only tmpfs, a file by an empty read-only file. Hides are bound
@@ -2020,7 +2020,13 @@ The last 20 turns that changed files can be undone, newest first, also after
 - Commits stay. After an undo the files differ from a commit the turn made.
 - The records are git trees in the session's own directory, which commands under
   `--sandbox` cannot write (`undo`). The repository's
-  index, history and object store are not touched.
+  index, history and object store are not touched. The calls use a git directory
+  of the agent's own (not the repository's), so the repository's git configuration
+  is never read for them: a program it names, or a filter a `.gitattributes`
+  asks for, does not run (and `core.autocrlf`, `core.filemode` and the like do not
+  apply). `.gitignore`, `.git/info/exclude` and `.gitattributes` still do. Under
+  `--sandbox` the few facts it asks the repository (root, index, `HEAD`) are asked in the box, and the
+  files it copies from the git directory (`info/exclude`, `sharedindex.*`, `index`) are read there too, so a link a command left in `.git` cannot carry a hidden file into the session.
 - Not covered: ignored files, the agent's own state directory, files outside the repository, the inside of
   submodules, and what a background job writes after the turn ended.
 - Anything else that changed files in the repository during the turn (you in an editor,

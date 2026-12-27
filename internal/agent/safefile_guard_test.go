@@ -27,7 +27,7 @@ var notSessionFiles = map[string]string{
 	"mcp_oauth.go:loadTokens":  "OAuth tokens in the user's config directory, outside every session directory",
 	"sandbox.go:gitLinkedDirs": "reads a repository's .git pointer file, not a session file",
 	"skills.go:scanSkills":     "reads skill files from the user's and the project's skill directories, not the session directory",
-	"undo.go:snapTree":         "reads the repository's own git index (a copy of it is written into the session through writeFileIn)",
+	"undo.go:readRepoFile":     "reads a file in the repository's own git directory (with --sandbox it is read in the box), not the session directory",
 	"sandbox.go:emptyFile":     "the agent's own home, outside every session directory",
 	"mcp_oauth.go:saveTokens":  "OAuth tokens in the user's config directory, outside every session directory",
 	"mcp_oauth.go:lockTokens":  "lock file beside the OAuth tokens, outside every session directory",

@@ -77,7 +77,7 @@ mounts only an allowlist of system directories read-only and masks, inside
 `/etc` and `/opt`, what other users could not read (walked once per process),
 so the host's other files and the user's own key files are not there. The agent
 process stays outside it, because it holds the keys and needs the network; the
-helper sockets live in one directory (`<home>/helpers`, or for a path too long for a socket one private folder `<tmp>/studio-agent-helpers-<uid>`, checked for owner and mode) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back (`--bind-try`, so a missing file costs only the helpers), so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
+helper sockets live in one directory (`<home>/helpers`, or for a path too long for a socket one private folder `<tmp>/sa-helpers-<uid>`, checked for owner and mode) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back (`--bind-try`, so a missing file costs only the helpers), so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
 too, and a session whose directory the sandbox refuses is not started. Commands
 cannot steer the agent across turns: the state directory is read-only except
@@ -85,9 +85,9 @@ the session's own directory, whose `meta.json` (which holds the working
 directory) is read-only again, and so is its `undo` directory (which says what
 `/undo` writes, outside the box), so no session can be rewritten or made to name
 another directory; every file the agent writes there (command and job logs, `meta.json`, `transcript.json`, `events.jsonl`, `ledger.jsonl`, `edits/`, saved images) goes through the helpers in `internal/agent/safefile.go`, which never follow a link, replace a file through a random `O_EXCL` temporary name, and refuse a directory, a link or a file with two names (a refused write is an error in the command's output, or a `write_error` event, and `TestSessionFilesGoThroughSafeFile` fails when a new writer or reader skips them); every read of those files goes through the same helpers (`openIn`, `readFileIn`: below the session directory with `os.Root`, no link in any part of the path, a regular file with one name only; a refused read of a job's log shows as an error in its output), except where the agent made the file itself and still has it open: a command's log is read through the handle it was created with, and a command moved to the background is tailed through that handle too; a fork copies the original's files the same way and leaves a link out; the git common directory is trusted only when it points back
-at the worktree; the repository's git `config` and `hooks` are read-only (the
-agent runs some git outside the box, such as the undo store, and a config could name a program to run;
-its git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
+at the worktree; the repository's git `config` and `hooks` are read-only (a config could name a program to run;
+the undo store runs git with a git directory of its own in the session's `undo` directory, as `GIT_DIR`, with the repository's root as `GIT_WORK_TREE` and its objects as an alternate, so the repository's `config` is never read by those calls, and what it needs from the repository (root, index, objects, `HEAD`, `info/exclude`) it asks through `Session.GitCommand` or reads as a file (`TestUndoNeverReadsTheRepositoryConfiguration`). With `--sandbox` those files (`info/exclude`, `sharedindex.*`, `index`) are read in the box, since commands can write the git directory and leave a link there: the agent copies only what a command could read itself (a file the box cannot read counts as missing; for `index` the turn is not recorded) (`TestUndoDoesNotCopyWhatTheBoxCannotRead`);
+its other git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
 the session's box, and fails rather than run outside it when the box cannot be built;
 `TestGitCallsUseTheHelper` fails for a new direct `git` call in `agent` or `acpserver`); a
 `sub` request may name only a directory inside the session's working directory

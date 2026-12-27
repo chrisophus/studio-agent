@@ -191,6 +191,10 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 			exit = ee.ExitCode()
 			status = fmt.Sprintf("[exit code: %d]", exit)
 		} else {
+			// A missing directory fails the start with an error that names bash.
+			if err := CheckCwd(cwd); err != nil {
+				runErr = err
+			}
 			status, exit = "[harness] could not run the command: "+runErr.Error(), -1
 		}
 	default:

@@ -255,7 +255,7 @@ func cmdVersion(args []string) error {
 func cmdRun(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	dir := fs.String("C", ".", "the directory to work in")
-	tier := fs.String("tier", "", "the tier that runs the loop (default: the config's main tier); auto starts on medium and moves to strong on evidence")
+	tier := fs.String("tier", "", "the tier that runs the loop (default: the config's main tier, or with -resume the session's own); auto starts on medium and moves to strong on evidence")
 	resume := fs.String("resume", "", "continue the session in this directory")
 	asJSON := fs.Bool("json", false, "print events as JSON lines instead of text")
 	quiet := fs.Bool("quiet", false, "print only the final reply")
@@ -298,6 +298,15 @@ func cmdRun(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if *resume != "" && *tier != "" {
+		moved, err := s.SetTier(ctx, *tier, true)
+		if err != nil {
+			return err
+		}
+		if moved.Err != nil {
+			fmt.Fprintln(os.Stderr, "studio-agent: the conversation was not shortened for the new tier:", moved.Err)
+		}
+	}
 	s.EndsWithTurn = true // run ends with its one task, and its jobs with it
 	fmt.Fprintln(os.Stderr, "session:", s.Dir)
 	if *asJSON {

@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -854,7 +853,7 @@ func TestSandboxLeavesAnUnusableFallbackPathAlone(t *testing.T) {
 			cwd := evalOr(t.TempDir())
 			mustWrite(t, filepath.Join(cwd, "file.txt"), "data")
 			s := sandboxSession(t, cwd)
-			base := fmt.Sprintf("studio-agent-helpers-%d", os.Getuid())
+			base := filepath.Base(FallbackHelpersDir())
 			t.Setenv("TMPDIR", tc.setup(cwd, base))
 			for name, prefix := range map[string][]string{"command": s.sandboxPrefix(), "job": s.jobPrefix()} {
 				out, exit, _ := runBash(context.Background(), "cat file.txt && echo more > new.txt && cat new.txt", cwd, "", prefix, 20,

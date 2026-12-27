@@ -3,6 +3,8 @@ package agent
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -402,9 +404,17 @@ const maxSocketPath = 103
 
 // FallbackHelpersDir is where helper sockets go when the path in HelpersDir
 // is too long for a socket: one private folder per user in the temporary
-// directory. Like HelpersDir, every box sees it empty.
+// directory. Like HelpersDir, every box sees it empty. The name is short, as
+// macOS's own temporary directory takes 56 of the bytes in maxSocketPath.
 func FallbackHelpersDir() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("studio-agent-helpers-%d", os.Getuid()))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("sa-helpers-%d", os.Getuid()))
+}
+
+// fallbackSocketName names a session's socket in FallbackHelpersDir. A session
+// id is too long there, so it is a hash of the session's directory.
+func fallbackSocketName(dir string) string {
+	sum := sha256.Sum256([]byte(dir))
+	return hex.EncodeToString(sum[:8]) + ".sock"
 }
 
 // ensureFallbackDir makes the fallback folder, mode 700, and refuses it when
@@ -447,7 +457,7 @@ func (s *Session) serveHelpers(ctx context.Context) (stop func(), err error) {
 		if err != nil {
 			return nil, fmt.Errorf("serving helper commands: %w", err)
 		}
-		path = filepath.Join(d, name)
+		path = filepath.Join(d, fallbackSocketName(s.Dir))
 		if len(path) > maxSocketPath {
 			return nil, fmt.Errorf("serving helper commands: the socket path %s is too long (over %d bytes); use a shorter STUDIO_AGENT_HOME or TMPDIR", path, maxSocketPath)
 		}
