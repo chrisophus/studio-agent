@@ -109,7 +109,7 @@ func git(sess *agent.Session, root string, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	// A status must not take the index lock a command may want.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
 	return cmd.Output()
 }
 
@@ -332,7 +332,7 @@ func readOld(sess *agent.Session, root, commit string, paths []string) map[strin
 	if err != nil {
 		return nil
 	}
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
 	var in strings.Builder
 	for _, p := range paths {
 		in.WriteString(commit + ":" + p + "\n")

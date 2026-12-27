@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chrisophus/studio-agent/internal/config"
 )
 
 // fsmonitorScript writes the program a repository's configuration names as
@@ -137,4 +139,18 @@ func TestGitCallsUseTheHelper(t *testing.T) {
 	}
 	checkNoDirectGit(t, ".", skip)
 	checkNoDirectGit(t, filepath.Join("..", "acpserver"), nil)
+}
+
+func TestGitEnvLeavesOutModelKeys(t *testing.T) {
+	t.Setenv(SocketEnv, "x")
+	t.Setenv("STUDIO_TEST_KEY", "secret")
+	s := &Session{cfg: &config.Config{}}
+	for _, kv := range s.gitEnv() {
+		if strings.HasPrefix(kv, SocketEnv+"=") {
+			t.Fatalf("helper variable in git env: %s", kv)
+		}
+	}
+	if len(s.gitEnv()) == 0 {
+		t.Fatal("git env is empty")
+	}
 }

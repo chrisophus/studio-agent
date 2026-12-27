@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"strings"
 )
 
 // GitCommand is the one way the agent runs git for itself (a diff, a check's
@@ -23,7 +25,7 @@ import (
 func (s *Session) GitCommand(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	argv := append([]string{"git", "-C", dir}, args...)
 	if currentSandbox() == nil {
-		return exec.CommandContext(ctx, argv[0], argv[1:]...), nil
+		return s.gitCmd(ctx, argv), nil
 	}
 	if s == nil {
 		return nil, fmt.Errorf("--sandbox: no session to box git in")
@@ -39,5 +41,30 @@ func (s *Session) GitCommand(ctx context.Context, dir string, args ...string) (*
 		return nil, fmt.Errorf("--sandbox: the box for git could not be built")
 	}
 	argv = append(prefix, argv...)
-	return exec.CommandContext(ctx, argv[0], argv[1:]...), nil
+	return s.gitCmd(ctx, argv), nil
+}
+
+// gitEnv is the environment of the agent's own git: the agent's, without the
+// model keys and the helper variables Session.env() also keeps from commands.
+func (s *Session) gitEnv() []string {
+	drop := map[string]bool{SocketEnv: true, SessionEnv: true, PreviousEnv: true, UnavailableEnv: true}
+	if s != nil && s.cfg != nil {
+		for _, k := range s.cfg.KeyEnvs() {
+			drop[k] = true
+		}
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !drop[name] {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+func (s *Session) gitCmd(ctx context.Context, argv []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = s.gitEnv()
+	return cmd
 }
