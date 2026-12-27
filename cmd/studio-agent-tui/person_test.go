@@ -63,7 +63,7 @@ func TestResumeCommandOpensAnotherSession(t *testing.T) {
 	r.waitFor("first-reply")
 	r.waitFor("· done ")
 	r.type_("/clear\r")
-	r.waitFor("a new session")
+	r.waitFor("the old one is kept")
 	r.type_("beta question\r")
 	r.waitFor("second-reply")
 	r.waitForAfter("second-reply", "· done ")
@@ -168,7 +168,7 @@ func TestClosedSessionIsNotListedAsRunning(t *testing.T) {
 	r.waitFor("first-reply")
 	r.waitFor("· done ")
 	r.type_("/clear\r")
-	r.waitFor("a new session")
+	r.waitFor("the old one is kept")
 	r.type_("/resume\r")
 	r.waitFor("1 of 1 · up/down choose")
 	if strings.Contains(r.scr.text(), "alpha (running)") {
@@ -184,5 +184,30 @@ func TestOpeningAHeldSessionSaysHowToJoinIt(t *testing.T) {
 	m.Update(openedMsg{old: "s", sid: "x", err: errors.New("session x is held by an agent still running (pid 7); attach to it: studio-agent attach x")})
 	if m.sid != "s" || !strings.Contains(m.vp.View(), "studio-agent-tui -resume x") {
 		t.Errorf("on %s:\n%s", m.sid, m.vp.View())
+	}
+}
+
+// A message sent while /clear is still at work stays in the input: it is not
+// sent to the session being left, whose reply would not be shown.
+func TestMessageDuringClearIsKept(t *testing.T) {
+	m := newModel(nil, options{cwd: "/w"})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(connectedMsg{sid: "old", cwd: "/w"})
+	submitText(m, "/clear") // its command is not run: the clear is under way
+	submitText(m, "hello")
+	if m.input.Value() != "hello" || m.busy {
+		t.Fatalf("during the clear: input %q, busy %v", m.input.Value(), m.busy)
+	}
+	m.Update(clearMsg{old: "old", sid: "new"})
+	submitText(m, "hello")
+	if m.input.Value() != "" || !m.busy || m.sid != "new" {
+		t.Errorf("after the clear: input %q, busy %v, session %s", m.input.Value(), m.busy, m.sid)
+	}
+	// A clear that fails lets messages through again too.
+	m.busy = false
+	submitText(m, "/clear")
+	m.Update(clearMsg{old: "new", err: os.ErrPermission})
+	if m.sess.working != "" {
+		t.Errorf("still %q after a failed clear", m.sess.working)
 	}
 }
