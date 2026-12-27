@@ -442,7 +442,7 @@ with the other helper calls, so the status line includes it.
 ```sh
 studio-agent acp                              # Agent Client Protocol on stdin/stdout
 studio-agent run -C <dir> "<task>"            # one task; -json for events as JSON lines
-studio-agent run -resume <session dir> "..."  # continue a session
+studio-agent run -resume <session dir> "..."  # continue a session (with -tier T, on that tier from now on)
 studio-agent run -tier auto "<task>"          # start on medium, move to strong on evidence
 studio-agent run -time-limit 15m "<task>"     # tell the model how long this prompt has (see "The status line")
 studio-agent run -label ticket=T-1 "<task>"   # label the session (repeatable; keys below)

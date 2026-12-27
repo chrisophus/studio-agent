@@ -236,6 +236,9 @@ func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	if !filepath.IsAbs(p.Cwd) {
 		return acp.NewSessionResponse{}, invalid("cwd must be an absolute path")
 	}
+	if err := agent.CheckCwd(p.Cwd); err != nil {
+		return acp.NewSessionResponse{}, invalid("%v", err)
+	}
 	system, err := systemText(p.SystemPrompt)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
