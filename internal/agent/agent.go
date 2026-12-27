@@ -1156,7 +1156,10 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 			defer wg.Done()
 			for i := range jobs {
 				call := calls[i]
-				t0 := time.Now()
+				// t0 starts when the gate has answered: the wait for the
+				// person is on the confirm event (waited_seconds), not in
+				// the command's seconds. A call that never runs has none.
+				var t0 time.Time
 				out, exit := notRun, -1
 				// A cancel while the call waited its turn means it never runs.
 				// A command the user declined (or that a cancel caught while
@@ -1168,6 +1171,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				if refused != "" && ctx.Err() == nil {
 					out = refused
 				} else if ctx.Err() == nil {
+					t0 = time.Now()
 					madeP, movedP := s.noteMakes(call.Command, s.Meta.Cwd)
 					var progress func(string)
 					if ev.ToolOutput != nil {
@@ -1190,7 +1194,11 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				}
 				outputs[i] = out
 				if ev.ToolEnd != nil {
-					ev.ToolEnd(call.ID, out, exit, time.Since(t0))
+					var ran time.Duration
+					if !t0.IsZero() {
+						ran = time.Since(t0)
+					}
+					ev.ToolEnd(call.ID, out, exit, ran)
 				}
 			}
 		}()

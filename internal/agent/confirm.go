@@ -276,8 +276,11 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		}
 	}
 	answer := ConfirmReject
+	var waited time.Duration
 	if ev.Confirm != nil {
+		asked := time.Now()
 		answer = ev.Confirm(ctx, ConfirmRequest{ID: call.ID, Command: call.Command, Cwd: cwd, Reason: reason})
+		waited = time.Since(asked)
 	}
 	cancelledMid := ctx.Err() != nil
 	if cancelledMid {
@@ -293,6 +296,10 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 		logged = "no_prompt"
 	}
 	f := map[string]any{"command": clip(call.Command), "flagged": true, "by": by, "reason": reason, "answer": logged}
+	if ev.Confirm != nil {
+		// From the question shown to the answer (or the cancel).
+		f["waited_seconds"] = waited.Seconds()
+	}
 	s.confirmFields(f, by, reason, p, stage2)
 	if by == "model_error" {
 		f["error"] = err.Error()
