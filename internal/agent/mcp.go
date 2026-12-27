@@ -536,28 +536,14 @@ func saveImage(outDir string, req HelperRequest, i int, mime string, data []byte
 	}
 	path := filepath.Join(outDir, name)
 	// A boxed command could replace out with a symlink; the agent writes
-	// outside the box, so refuse to follow it.
-	if fi, err := os.Lstat(outDir); err == nil {
-		if !fi.IsDir() {
-			return "", fmt.Errorf("%s is a symlink or not a directory; not saving there", outDir)
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(outDir, 0o755); err != nil {
-			return "", err
-		}
-	} else {
+	// outside the box. The session directory is the trusted base, so openRoot
+	// checks out/ itself (a link or file there is refused, a missing one made).
+	// The file name is made fresh and a link planted there is replaced, not
+	// followed. The file is now mode 0600, as every session file is.
+	if err := writeFileIn(filepath.Dir(outDir), filepath.Base(outDir)+"/"+name, data); err != nil {
 		return "", err
 	}
-	// O_EXCL does not follow a symlink planted at the file name either.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return "", err
-	}
-	return path, f.Close()
+	return path, nil
 }
 
 func safeName(s string) string {

@@ -84,7 +84,7 @@ cannot steer the agent across turns: the state directory is read-only except
 the session's own directory, whose `meta.json` (which holds the working
 directory) is read-only again, and so is its `undo` directory (which says what
 `/undo` writes, outside the box), so no session can be rewritten or made to name
-another directory; the git common directory is trusted only when it points back
+another directory; every file the agent writes there (command and job logs, `meta.json`, `transcript.json`, `events.jsonl`, `ledger.jsonl`, `edits/`, saved images) goes through the helpers in `internal/agent/safefile.go`, which never follow a link, replace a file through a random `O_EXCL` temporary name, and refuse a directory, a link or a file with two names (a refused write is an error in the command's output, or a `write_error` event, and `TestSessionFilesGoThroughSafeFile` fails when a new writer skips them); the git common directory is trusted only when it points back
 at the worktree; the repository's git `config` and `hooks` are read-only (the
 agent runs some git outside the box, such as the undo store, and a config could name a program to run;
 its git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in

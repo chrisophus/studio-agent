@@ -82,10 +82,8 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 	if timeoutS > MaxTimeoutS {
 		timeoutS = MaxTimeoutS
 	}
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
-		return "[harness] could not create the output directory: " + err.Error(), -1, run
-	}
-	log, err := os.Create(logPath)
+	// A log lives one directory below the one the agent trusts (out/ in the session directory).
+	log, err := createFile(filepath.Dir(filepath.Dir(logPath)), filepath.Join(filepath.Base(filepath.Dir(logPath)), filepath.Base(logPath)), 0o644)
 	if err != nil {
 		return "[harness] could not create the output file: " + err.Error(), -1, run
 	}

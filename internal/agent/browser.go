@@ -211,7 +211,7 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 		"--no-default-browser-check",
 		"about:blank",
 	)
-	log, err := os.Create(filepath.Join(dir, "..", "browser.log"))
+	log, err := createFile(s.Dir, "browser.log", 0o600)
 	if err != nil {
 		return "", false, err
 	}
@@ -231,7 +231,7 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 	port, err := waitDevToolsPort(ctx, filepath.Join(dir, "DevToolsActivePort"), b.done)
 	if err != nil {
 		stopBrowser(b)
-		return "", false, fmt.Errorf("%w (its output is in %s)", err, log.Name())
+		return "", false, fmt.Errorf("%w (its output is in %s)", err, filepath.Join(s.Dir, "browser.log"))
 	}
 	b.url = "http://127.0.0.1:" + strconv.Itoa(port)
 	s.browser = b

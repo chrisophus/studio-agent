@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -256,11 +255,7 @@ func charge(dir, kind, model string, u llm.Usage, cost float64, callErr error, e
 		return
 	}
 	b, _ := json.Marshal(entry)
-	f, err := os.OpenFile(filepath.Join(dir, "ledger.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "studio-agent: %s: %s\n", kind, b)
-		return
+	if err := appendFileIn(dir, "ledger.jsonl", append(b, '\n')); err != nil {
+		fmt.Fprintf(os.Stderr, "studio-agent: could not write the ledger: %v; %s: %s\n", err, kind, b)
 	}
-	defer f.Close()
-	_, _ = f.Write(append(b, '\n'))
 }

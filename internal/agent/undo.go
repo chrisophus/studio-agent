@@ -152,7 +152,7 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(index, data, 0o600); err != nil {
+		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "index"), data); err != nil {
 			return "", err
 		}
 		if err := os.Chtimes(index, fi.ModTime(), fi.ModTime()); err != nil {
@@ -240,11 +240,7 @@ func (s *Session) saveUndo(turns []undoTurn) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.Dir, undoDir, undoFile)
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return writeFileIn(s.Dir, filepath.Join(undoDir, undoFile), data)
 }
 
 // treeChange is a path that differs between two trees.
