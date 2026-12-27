@@ -133,7 +133,6 @@ func TestGitCallsUseTheHelper(t *testing.T) {
 	skip := map[string]bool{
 		"sandbox.go": true, // rev-parse before a box exists, to build it
 		"undo.go":    true, // the undo store: its own index and objects, no box
-		"confirm.go": true, // unpushedWork: flagged-command check with no session at hand
 		"gitbox.go":  true, // the helper
 	}
 	checkNoDirectGit(t, ".", skip)

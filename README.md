@@ -1691,7 +1691,7 @@ In the box:
   working directory is a git worktree, the session's own directory in the state
   directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
   helper socket, and each `--sandbox-rw <dir>`; the git `config` and `hooks`
-  of the repository are read-only, since the agent still runs some git outside the box (the undo store, the check of `git reset --hard`); the agent's own git calls for diffs, checks and confirm facts run in the session's box (a box that cannot be built means no diff or fact), and so cannot run a program the configuration names outside it; `--sandbox-ro <dir>` adds read-only directories (a file
+  of the repository are read-only, since the agent still runs some git outside the box (the undo store); the agent's own git calls for diffs, checks, confirm facts and the `git reset --hard` check run in the session's box (a box that cannot be built means no diff or fact), and so cannot run a program the configuration names outside it; `--sandbox-ro <dir>` adds read-only directories (a file
   works too) and wins over the rest; `--sandbox-hide <path>` (repeatable, the
   path must exist) hides a path from the box: a directory is replaced by an
   empty read-only tmpfs, a file by an empty read-only file. Hides are bound
