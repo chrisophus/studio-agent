@@ -170,6 +170,75 @@ func (s *Session) gitPath(ctx context.Context, root, name string) (string, error
 	return p, nil
 }
 
+var errRepoFileMissing = errors.New("no such file")
+
+// readRepoFile reads a file in the repository's git directory. Commands can
+// write there and may have left a link, so with --sandbox it is read in the box:
+// the agent gets what a command could read itself. It returns the file's
+// modification time too. A file the box cannot read is an error; errors.Is
+// errRepoFileMissing says nothing (not even a link) is there.
+func (s *Session) readRepoFile(ctx context.Context, path string) ([]byte, time.Time, error) {
+	if currentSandbox() == nil {
+		fi, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, time.Time{}, errRepoFileMissing
+		}
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		data, err := os.ReadFile(path)
+		return data, fi.ModTime(), err
+	}
+	const script = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 3; fi
+stat -L -c %.9Y -- "$1" || exit 4
+cat -- "$1" || exit 4`
+	cmd, err := s.boxCommand(ctx, []string{"sh", "-c", script, "sh", path})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 3 {
+			return nil, time.Time{}, errRepoFileMissing
+		}
+		return nil, time.Time{}, fmt.Errorf("read %s in the box: %w", path, err)
+	}
+	line, data, _ := bytes.Cut(out, []byte("\n"))
+	secs, frac, _ := strings.Cut(string(line), ".")
+	sec, err1 := strconv.ParseInt(secs, 10, 64)
+	ns, err2 := strconv.ParseInt((frac + "000000000")[:9], 10, 64)
+	if err1 != nil || err2 != nil {
+		return nil, time.Time{}, fmt.Errorf("read %s in the box: no modification time", path)
+	}
+	return data, time.Unix(sec, ns), nil
+}
+
+// sharedIndexes lists the sharedindex.* files of a git directory, in the box
+// with --sandbox, so a link to a directory the box cannot see lists nothing.
+func (s *Session) sharedIndexes(ctx context.Context, dir string) []string {
+	if currentSandbox() == nil {
+		files, _ := filepath.Glob(filepath.Join(dir, "sharedindex.*"))
+		return files
+	}
+	const script = `for f in "$1"/sharedindex.*; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done`
+	cmd, err := s.boxCommand(ctx, []string{"sh", "-c", script, "sh", dir})
+	if err != nil {
+		return nil
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
 // copyExclude gives the store the repository's info/exclude, which git reads
 // from the git directory it works in.
 func (s *Session) copyExclude(ctx context.Context, root string) error {
@@ -178,15 +247,13 @@ func (s *Session) copyExclude(ctx context.Context, root string) error {
 		return err
 	}
 	dst := filepath.Join(s.undoGitDir(), "info", "exclude")
-	data, err := os.ReadFile(src)
-	if errors.Is(err, os.ErrNotExist) {
+	data, _, err := s.readRepoFile(ctx, src)
+	if err != nil {
+		// A file the box cannot read counts as missing.
 		err = os.Remove(dst)
 		if errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
-		return err
-	}
-	if err != nil {
 		return err
 	}
 	return os.WriteFile(dst, data, 0o600)
@@ -226,15 +293,15 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 	}
 	index := s.undoIndex()
 	_ = os.Remove(index)
-	if fi, err := os.Stat(own); err == nil {
-		data, err := os.ReadFile(own)
-		if err != nil {
-			return "", err
-		}
+	data, mod, err := s.readRepoFile(ctx, own)
+	if err != nil && !errors.Is(err, errRepoFileMissing) {
+		return "", err
+	}
+	if err == nil {
 		if err := os.WriteFile(index, data, 0o600); err != nil {
 			return "", err
 		}
-		if err := os.Chtimes(index, fi.ModTime(), fi.ModTime()); err != nil {
+		if err := os.Chtimes(index, mod, mod); err != nil {
 			return "", err
 		}
 		// A split index (core.splitIndex) names sharedindex.<sha> files that
@@ -243,9 +310,9 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		for _, f := range old {
 			_ = os.Remove(f)
 		}
-		shared, _ := filepath.Glob(filepath.Join(filepath.Dir(own), "sharedindex.*"))
-		for _, f := range shared {
-			data, err := os.ReadFile(f)
+		for _, f := range s.sharedIndexes(ctx, filepath.Dir(own)) {
+			// A file the box cannot read counts as missing.
+			data, _, err := s.readRepoFile(ctx, f)
 			if err != nil {
 				continue
 			}

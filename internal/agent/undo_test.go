@@ -382,3 +382,116 @@ func TestUndoLeavesOutWhatInfoExcludeIgnores(t *testing.T) {
 	holds(t, dir, "secret.log", "x\n")
 	holds(t, dir, "ignored", "y\n")
 }
+
+// secretIn reports a file under dir that holds secret.
+func secretIn(t *testing.T, dir, secret string) string {
+	t.Helper()
+	var found string
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), secret) {
+				found = p
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+// hiddenBox is a sandbox that hides a directory with a made-up secret in it.
+func hiddenBox(t *testing.T) (home, hidden string) {
+	t.Helper()
+	home = sandboxed(t, Sandbox{})
+	hidden = filepath.Join(home, "hidden")
+	mustWrite(t, filepath.Join(hidden, "secret.txt"), undoSecret+"\n")
+	if err := EnableSandbox(Sandbox{Hide: []string{hidden}}); err != nil {
+		t.Fatal(err)
+	}
+	return home, hidden
+}
+
+const undoSecret = "SECRET-xyzzy-4711"
+
+// Undo reads files of the repository's git directory outside the box and writes
+// them where commands can read. A link a command left there, or a .git that names
+// a hidden directory, must not carry what the box cannot read into the session.
+func TestUndoDoesNotCopyWhatTheBoxCannotRead(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	links := map[string]string{
+		"info/exclude": "info/exclude",
+		"sharedindex":  "sharedindex.zz",
+		"index":        "index",
+		"gitdir file":  "",
+	}
+	for name, rel := range links {
+		t.Run(name, func(t *testing.T) {
+			home, hidden := hiddenBox(t)
+			proj := filepath.Join(home, "proj")
+			putIn(t, proj, "a.txt", "x\n")
+			undoRun(t, proj, "init", "-q")
+			undoRun(t, proj, "add", "a.txt")
+			git := filepath.Join(proj, ".git")
+			if rel != "" {
+				dst := filepath.Join(git, rel)
+				_ = os.Remove(dst)
+				if err := os.Symlink(filepath.Join(hidden, "secret.txt"), dst); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				other := filepath.Join(hidden, "other")
+				undoRun(t, hidden, "init", "-q", other)
+				mustWrite(t, filepath.Join(other, ".git", "info", "exclude"), undoSecret+"\n")
+				if err := os.RemoveAll(git); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, git, "gitdir: "+filepath.Join(other, ".git")+"\n")
+			}
+			s := sandboxSession(t, proj)
+			s.Meta.Mode = ModeInteractive
+			end := s.beginUndo("change")
+			if out, exit := runIn(t, s, "echo y > a.txt"); exit != 0 {
+				t.Fatalf("write in the box: %q", out)
+			}
+			end()
+			if p := secretIn(t, s.Dir, undoSecret); p != "" {
+				t.Errorf("the secret is in %s", p)
+			}
+		})
+	}
+}
+
+// Undo works in the box in a repository with a split index.
+func TestSandboxUndoSplitIndex(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	putIn(t, proj, "a.txt", "x\n")
+	putIn(t, proj, "b.txt", "b\n")
+	undoRun(t, proj, "init", "-q")
+	undoRun(t, proj, "add", "a.txt", "b.txt")
+	undoRun(t, proj, "update-index", "--split-index")
+	undoRun(t, proj, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(undoRun(t, proj, "hash-object", "a.txt"))+",c.txt")
+	if m, _ := filepath.Glob(filepath.Join(proj, ".git", "sharedindex.*")); len(m) == 0 {
+		t.Fatal("no split index")
+	}
+	s := sandboxSession(t, proj)
+	s.Meta.Mode = ModeInteractive
+	end := s.beginUndo("change")
+	if out, exit := runIn(t, s, "echo y > a.txt && echo n > new.txt"); exit != 0 {
+		t.Fatalf("write in the box: %q", out)
+	}
+	end()
+	res, err := s.Undo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 2 {
+		t.Errorf("files %v", res.Files)
+	}
+	holds(t, proj, "a.txt", "x\n")
+	holds(t, proj, "new.txt", "")
+}

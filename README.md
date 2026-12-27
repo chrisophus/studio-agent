@@ -2025,7 +2025,8 @@ The last 20 turns that changed files can be undone, newest first, also after
   is never read for them: a program it names, or a filter a `.gitattributes`
   asks for, does not run (and `core.autocrlf`, `core.filemode` and the like do not
   apply). `.gitignore`, `.git/info/exclude` and `.gitattributes` still do. Under
-  `--sandbox` the few facts it asks the repository (root, index, `HEAD`) are asked in the box.
+  `--sandbox` the few facts it asks the repository (root, index, `HEAD`) are asked in the box, and the
+  files it copies from the git directory (`info/exclude`, `sharedindex.*`, `index`) are read there too, so a link a command left in `.git` cannot carry a hidden file into the session.
 - Not covered: ignored files, the agent's own state directory, files outside the repository, the inside of
   submodules, and what a background job writes after the turn ended.
 - Anything else that changed files in the repository during the turn (you in an editor,
