@@ -190,6 +190,10 @@ type QueuedSteer struct {
 type Session struct {
 	Dir  string
 	Meta Meta
+	// tierMu is held to write Meta.Tier and Meta.Effort, and by Tier and
+	// Effort, which a server calls while a turn may be moving the session to
+	// another tier. The goroutine that owns the session reads them without it.
+	tierMu sync.Mutex
 
 	cfg *config.Config
 	// client is nil while the tier is "auto" and the first prompt has not
