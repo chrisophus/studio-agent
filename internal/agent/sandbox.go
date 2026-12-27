@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -465,9 +466,6 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	} else {
 		ro = append(ro, evalOr(s.Dir))
 	}
-	if s.socket != "" && sessionRW {
-		rw = append(rw, filepath.Dir(s.socket))
-	}
 	rw = append(rw, sb.RW...)
 	// The session's meta.json holds the working directory the next turn
 	// binds writable, so a command must not rewrite it.
@@ -500,6 +498,25 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// folder is emptied in the box, always, since a job may outlive a detach.
 	_ = os.MkdirAll(AgentsDir(), 0o700)
 	args = append(args, "--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
+	// The helper sockets of all sessions share one directory (and, for a long
+	// path, a second in the temporary directory), emptied here as the agents'
+	// is; only this session's own socket is bound back, for jobs and
+	// sub-agents as well as commands. The bind is -try: a socket file that is
+	// gone must not stop the command, only its helpers.
+	_ = os.MkdirAll(HelpersDir(), 0o700)
+	hdirs := []string{evalOr(HelpersDir())}
+	if d, ok := fallbackBoxDir(); ok {
+		hdirs = append(hdirs, d)
+	}
+	for _, d := range hdirs {
+		args = append(args, "--tmpfs", d)
+	}
+	if s.socket != "" {
+		args = append(args, "--bind-try", s.socket, s.socket)
+	}
+	for _, d := range hdirs {
+		args = append(args, "--remount-ro", d)
+	}
 	// Last, so nothing above can uncover a hidden path.
 	// The MCP sign-in tokens sit in the state directory, which is mounted
 	// read-only above: empty them in the box, always.
@@ -518,6 +535,42 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// is an empty tmpfs where the unresolved path may not exist.
 	args = append(args, "--chdir", cwd)
 	return append([]string{"bwrap"}, append(args, "--")...)
+}
+
+// fallbackBoxDir is the fallback helpers folder when a box should empty it:
+// only a real directory (never a link, a file or a missing path, which a
+// tmpfs mount could redirect onto the project or make bwrap fail). A real
+// directory is emptied even when ensureFallbackDir refuses it. A missing one
+// is made, so a session started later cannot show its sockets to a running
+// command, but only in a temporary directory that is a real directory owned
+// by the user or sticky.
+func fallbackBoxDir() (string, bool) {
+	d := FallbackHelpersDir()
+	fi, err := os.Lstat(d)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return "", false
+		}
+		ti, terr := os.Lstat(os.TempDir())
+		if terr != nil || !ti.IsDir() {
+			return "", false
+		}
+		owned := false
+		if st, ok := ti.Sys().(*syscall.Stat_t); ok {
+			owned = int(st.Uid) == os.Getuid()
+		}
+		if !owned && ti.Mode()&os.ModeSticky == 0 {
+			return "", false
+		}
+		_ = os.Mkdir(d, 0o700)
+		if fi, err = os.Lstat(d); err != nil {
+			return "", false
+		}
+	}
+	if !fi.IsDir() {
+		return "", false
+	}
+	return evalOr(d), true
 }
 
 // emptyFile is an empty file in the state directory, which a hidden file is

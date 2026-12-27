@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
@@ -387,30 +388,74 @@ func CallHelper(ctx context.Context, socket string, req HelperRequest) (HelperRe
 	return res, nil
 }
 
+// HelpersDir is the directory of the sessions' helper sockets. A connection
+// to a socket makes the connecting command that session's helper client, and
+// a read-only mount does not stop it, so a box sees this directory empty and
+// has only its own session's socket bound back.
+func HelpersDir() string {
+	return filepath.Join(Home(), "helpers")
+}
+
 // maxSocketPath is the longest unix socket path every supported system takes
 // (macOS allows 104 bytes with the terminating zero, Linux 108).
 const maxSocketPath = 103
 
+// FallbackHelpersDir is where helper sockets go when the path in HelpersDir
+// is too long for a socket: one private folder per user in the temporary
+// directory. Like HelpersDir, every box sees it empty.
+func FallbackHelpersDir() string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("studio-agent-helpers-%d", os.Getuid()))
+}
+
+// ensureFallbackDir makes the fallback folder, mode 700, and refuses it when
+// it is a link, is not the user's own, or is open to others: another user
+// could have made it first.
+func ensureFallbackDir() (string, error) {
+	d := FallbackHelpersDir()
+	if err := os.Mkdir(d, 0o700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	fi, err := os.Lstat(d)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a directory (a link or a file)", d)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		return "", fmt.Errorf("%s is not owned by this user", d)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%s is open to other users (mode %o)", d, fi.Mode().Perm())
+	}
+	return evalOr(d), nil
+}
+
 // serveHelpers listens on the session's socket until stop is called, and
 // answers each helper request with ctx's lifetime. The socket is
-// helpers.sock in the session directory, or in a private temporary directory
-// when that path is too long for a socket.
+// <id>.sock in HelpersDir, which every box sees empty (only the session's own
+// socket is bound back), or in FallbackHelpersDir when that path is too long
+// for a socket; a box empties that folder the same way.
 func (s *Session) serveHelpers(ctx context.Context) (stop func(), err error) {
-	path := filepath.Join(s.Dir, "helpers.sock")
-	tmp := ""
+	if err := os.MkdirAll(HelpersDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("serving helper commands: %w", err)
+	}
+	name := filepath.Base(s.Dir) + ".sock"
+	path := filepath.Join(evalOr(HelpersDir()), name)
 	if len(path) > maxSocketPath {
-		if tmp, err = os.MkdirTemp("", "studio-agent-"); err != nil {
-			return nil, err
+		d, err := ensureFallbackDir()
+		if err != nil {
+			return nil, fmt.Errorf("serving helper commands: %w", err)
 		}
-		path = filepath.Join(tmp, "helpers.sock")
+		path = filepath.Join(d, name)
+		if len(path) > maxSocketPath {
+			return nil, fmt.Errorf("serving helper commands: the socket path %s is too long (over %d bytes); use a shorter STUDIO_AGENT_HOME or TMPDIR", path, maxSocketPath)
+		}
 	}
 	// A socket left by a process that died would block the listen.
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
-		if tmp != "" {
-			_ = os.RemoveAll(tmp)
-		}
 		return nil, fmt.Errorf("serving helper commands: %w", err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -437,9 +482,6 @@ func (s *Session) serveHelpers(ctx context.Context) (stop func(), err error) {
 		ln.Close()
 		wg.Wait()
 		_ = os.Remove(path)
-		if tmp != "" {
-			_ = os.RemoveAll(tmp)
-		}
 	}, nil
 }
 
