@@ -42,7 +42,7 @@ func replaceWith(t *testing.T, s *Session, kind, rel, target string) string {
 		err = os.Symlink(target, p)
 	}
 	if err != nil {
-		t.Skipf("cannot make a %s: %v", kind, err)
+		t.Fatalf("cannot make a %s: %v", kind, err)
 	}
 	return p
 }

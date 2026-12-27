@@ -140,7 +140,15 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 			case <-detachC:
 				gm.Lock()
 				id, err := 0, error(nil)
+				// Read the output so far before the job gets the handle:
+				// it closes the file once the command exits.
+				var (
+					out  string
+					size int64
+					rerr error
+				)
 				if runCtx.Err() == nil {
+					out, size, rerr = readCapped(log)
 					id, err = adopt(cmd, waitc, command, logPath, log)
 				}
 				if runCtx.Err() != nil || err != nil {
@@ -154,7 +162,6 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 				close(fin)
 				stopProgress()
 				run.Backgrounded = true
-				out, size, rerr := readCapped(log)
 				run.OutputBytes = size
 				if rerr != nil {
 					out = readFailed(rerr)
