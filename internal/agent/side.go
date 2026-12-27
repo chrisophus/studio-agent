@@ -322,7 +322,7 @@ func OpenSideThreads(parent string) []SideThread {
 // ledgerJoined reports whether the ledger in dir has a join that did not fail
 // and was not marked unusable.
 func ledgerJoined(dir string) bool {
-	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	f, err := openIn(dir, "ledger.jsonl")
 	if err != nil {
 		return false
 	}

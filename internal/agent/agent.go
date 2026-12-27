@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -451,9 +453,11 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 		if !filepath.IsAbs(o.Previous) {
 			return nil, fmt.Errorf("previous session %q is not an absolute path", o.Previous)
 		}
-		if _, err := os.Stat(filepath.Join(o.Previous, "meta.json")); err != nil {
+		pf, err := openIn(o.Previous, "meta.json")
+		if err != nil {
 			return nil, fmt.Errorf("previous session %s: %w", o.Previous, err)
 		}
+		pf.Close()
 	}
 	id := newID()
 	s := &Session{Dir: filepath.Join(Home(), "sessions", id), cfg: cfg}
@@ -540,7 +544,7 @@ func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 		s.Meta.Usage, s.Meta.Cost, s.Meta.CostUnknown, s.Meta.ActiveMS = llm.Usage{}, 0, false, 0
 		title := src.Meta.Title
 		if title == "" {
-			title = firstUserText(filepath.Join(dir, "transcript.json"))
+			title = firstUserText(dir)
 		}
 		s.Meta.Title = CutBytes(ForkTitle+strings.TrimPrefix(title, ForkTitle), maxTitle)
 	}
@@ -556,18 +560,23 @@ func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 		copied = append(copied, "ledger.jsonl", EventsFile)
 	}
 	for _, name := range copied {
-		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-			data = data[:bytes.LastIndexByte(data, '\n')+1]
-			if err := os.WriteFile(filepath.Join(s.Dir, name), data, 0o600); err != nil {
-				return nil, err
-			}
+		data, err := readFileIn(dir, name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
+		if err := os.WriteFile(filepath.Join(s.Dir, name), data, 0o600); err != nil {
+			return nil, err
 		}
 	}
 	// The transcript names files in the original's out/ and edits/. Copy
 	// them and point the transcript at the copies, so the fork outlives the
 	// original. This rewrites earlier messages once (one cache miss).
 	for _, sub := range []string{"out", "edits", "jobs"} {
-		if err := copyTree(filepath.Join(dir, sub), filepath.Join(s.Dir, sub)); err != nil {
+		if err := copyTree(dir, sub, filepath.Join(s.Dir, sub)); err != nil {
 			return nil, err
 		}
 	}
@@ -633,38 +642,71 @@ func jsonEscaped(path string) string {
 	return string(b[1 : len(b)-1])
 }
 
-// copyTree copies the files under src to dst; a missing src is not an error.
-func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			if p == src && errors.Is(err, os.ErrNotExist) {
-				return nil
+// copyTree copies the files under base/sub to dst; a missing base/sub is not an
+// error. It reads below base with os.Root and follows no link: a link is left
+// out, and a file with more than one name is an error.
+func copyTree(base, sub, dst string) error {
+	root, err := openDir(base, ".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(sub); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return copyDir(root, sub, dst)
+}
+
+func copyDir(root *os.Root, dir, dst string) error {
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	d, err := root.Open(dir)
+	if err != nil {
+		return err
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		rel := path.Join(dir, e.Name())
+		switch {
+		case e.IsDir():
+			fi, err := root.Lstat(rel)
+			if err != nil || !fi.IsDir() {
+				continue
 			}
-			return err
+			if err := copyDir(root, rel, filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+		case e.Type().IsRegular():
+			f, err := openRegular(root, rel)
+			if err != nil {
+				return err
+			}
+			data, err := io.ReadAll(f)
+			f.Close()
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600); err != nil {
+				return err
+			}
 		}
-		rel, _ := filepath.Rel(src, p)
-		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dst, rel), data, 0o600)
-	})
+	}
+	return nil
 }
 
 // Load reopens a session from its directory.
 func Load(cfg *config.Config, dir string) (*Session, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	data, err := readFileIn(dir, "meta.json")
 	if err != nil {
 		return nil, err
 	}
 	return open(cfg, dir, data, func() ([]byte, error) {
-		return os.ReadFile(filepath.Join(dir, "transcript.json"))
+		return readFileIn(dir, "transcript.json")
 	})
 }
 
@@ -721,7 +763,7 @@ type Summary struct {
 // client and checks neither the tier's key nor the sandbox.
 func Peek(dir string) (Summary, error) {
 	var sum Summary
-	f, err := os.Open(filepath.Join(dir, "meta.json"))
+	f, err := openIn(dir, "meta.json")
 	if err != nil {
 		return sum, err
 	}
@@ -734,14 +776,14 @@ func Peek(dir string) (Summary, error) {
 	}
 	sum.Title = sum.Meta.Title
 	if sum.Title == "" {
-		sum.Title = firstUserText(filepath.Join(dir, "transcript.json"))
+		sum.Title = firstUserText(dir)
 	}
 	return sum, nil
 }
 
 // firstUserText streams the transcript up to its first user message.
-func firstUserText(path string) string {
-	f, err := os.Open(path)
+func firstUserText(dir string) string {
+	f, err := openIn(dir, "transcript.json")
 	if err != nil {
 		return ""
 	}
@@ -933,7 +975,7 @@ func parseTranscript(raw []byte) ([]json.RawMessage, error) {
 // before: stat.firstChanged is the index of the first message that differs.
 func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, stat editStat, err error) {
 	stat = editStat{messagesBefore: len(before), bytesBefore: len(s.written)}
-	raw, rerr := os.ReadFile(s.transcriptPath())
+	raw, rerr := readFileIn(s.Dir, "transcript.json")
 	if rerr != nil {
 		return nil, stat, fmt.Errorf("transcript.json could not be read (%v); the framework's copy was restored", rerr)
 	}
@@ -972,7 +1014,7 @@ func (s *Session) helperCost() float64 { return LedgerCost(s.Dir) }
 // `sub` and `decide`, the finish checks and the tier choice each append a
 // line to ledger.jsonl.
 func LedgerCost(dir string) float64 {
-	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	f, err := openIn(dir, "ledger.jsonl")
 	if err != nil {
 		return 0
 	}
@@ -994,7 +1036,7 @@ func LedgerCost(dir string) float64 {
 // by the tier they ran on. Entries without a tier (the decision model, or a
 // ledger from before tiers were recorded) are left out.
 func LedgerTiers(dir string) map[string]float64 {
-	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	f, err := openIn(dir, "ledger.jsonl")
 	if err != nil {
 		return nil
 	}

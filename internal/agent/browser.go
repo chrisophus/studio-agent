@@ -228,7 +228,7 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 	}
 	b := &sessionBrowser{cmd: cmd, done: make(chan struct{})}
 	go func() { _ = cmd.Wait(); close(b.done) }()
-	port, err := waitDevToolsPort(ctx, filepath.Join(dir, "DevToolsActivePort"), b.done)
+	port, err := waitDevToolsPort(ctx, dir, b.done)
 	if err != nil {
 		stopBrowser(b)
 		return "", false, fmt.Errorf("%w (its output is in %s)", err, filepath.Join(s.Dir, "browser.log"))
@@ -240,12 +240,12 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 
 // waitDevToolsPort reads the port Chromium writes to the first line of
 // DevToolsActivePort once it listens.
-func waitDevToolsPort(ctx context.Context, path string, died <-chan struct{}) (int, error) {
+func waitDevToolsPort(ctx context.Context, dir string, died <-chan struct{}) (int, error) {
 	deadline := time.After(browserStartWait)
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if f, err := os.Open(path); err == nil {
+		if f, err := openIn(dir, "DevToolsActivePort"); err == nil {
 			line, _ := bufio.NewReader(f).ReadString('\n')
 			f.Close()
 			if p, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && p > 0 {

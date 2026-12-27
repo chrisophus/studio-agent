@@ -193,7 +193,7 @@ func checkSubCwd(parentDir, cwd string) error {
 	}
 	abs = evalOr(abs)
 	var parent string
-	if data, err := os.ReadFile(filepath.Join(parentDir, "meta.json")); err == nil {
+	if data, err := readFileIn(parentDir, "meta.json"); err == nil {
 		var m Meta
 		if json.Unmarshal(data, &m) == nil {
 			parent = evalOr(m.Cwd)

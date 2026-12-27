@@ -436,7 +436,7 @@ func (s *Session) reapJob(j *job, wait func() error) {
 // adoptJob turns a command that runs in the foreground (and is writing to
 // logPath) into a job, when the user moves it to the background. waitc
 // delivers the result of cmd.Wait.
-func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath string) (int, error) {
+func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath string, log *os.File) (int, error) {
 	js := s.jobSet()
 	js.mu.Lock()
 	running := js.starting
@@ -456,32 +456,36 @@ func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath s
 	js.jobs = append(js.jobs, j)
 	js.mu.Unlock()
 	exited := make(chan struct{})
-	go tailInto(j, logPath, exited)
+	go tailInto(j, log, exited)
 	s.mcpEvent("job", map[string]any{"id": id, "started": true, "backgrounded": true})
 	go s.reapJob(j, func() error { err := <-waitc; close(exited); return err })
 	go s.watchJob(j, jobQuiet, jobMaxWait, jobMinGap)
 	return id, nil
 }
 
-// tailInto feeds what a command writes to path to the job's watcher, until
-// exited is closed and the file is read to its end; then it closes j.drained.
-func tailInto(j *job, path string, exited <-chan struct{}) {
+// tailInto feeds what a command writes to f, the log it made and still has open,
+// to the job's watcher, until exited is closed and the file is read to its end;
+// then it closes f and j.drained. It reads at its own offset: the command's
+// output goes through the same open file description.
+func tailInto(j *job, f *os.File, exited <-chan struct{}) {
 	defer close(j.drained)
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
 	defer f.Close()
 	buf := make([]byte, 32<<10)
+	var off int64
+	read := func() int {
+		n, _ := f.ReadAt(buf, off)
+		off += int64(n)
+		return n
+	}
 	for {
-		if n, _ := f.Read(buf); n > 0 {
+		if n := read(); n > 0 {
 			_, _ = j.Write(buf[:n])
 			continue
 		}
 		select {
 		case <-exited:
 			for {
-				n, _ := f.Read(buf)
+				n := read()
 				if n == 0 {
 					return
 				}
@@ -902,7 +906,7 @@ func (s *Session) JobDetails(output bool) []JobDetail {
 		d.Seconds = end.Sub(j.started).Seconds()
 		d.Done = d.State != "running" && !d.Draining && s.jobHeard(j)
 		if output {
-			d.Output = tailOfFile(j.log, jobDetailBytes)
+			d.Output = s.jobLogTail(j)
 		}
 		out = append(out, d)
 	}
@@ -941,17 +945,38 @@ func (s *Session) turnEnded() {
 	js.mu.Unlock()
 }
 
-// tailOfFile is the last max bytes of the file, from a line start where
-// there is one; "" when it cannot be read.
-func tailOfFile(path string, limit int64) string {
-	f, err := os.Open(path)
+// jobLogTail is the end of the job's log. A log that cannot be read safely (a
+// link or a file with several names in its place) shows as an error, not as an
+// empty output; one that is not there yet shows as "".
+func (s *Session) jobLogTail(j *job) string {
+	rel, err := filepath.Rel(s.Dir, j.log)
+	if err == nil && !filepath.IsLocal(rel) {
+		err = fmt.Errorf("%s is outside the session directory", j.log)
+	}
 	if err != nil {
-		return ""
+		return readFailed(err)
+	}
+	t, err := tailOfFile(s.Dir, rel, jobDetailBytes)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+		return readFailed(err)
+	}
+	return t
+}
+
+// tailOfFile is the last max bytes of base/rel, from a line start where
+// there is one.
+func tailOfFile(base, rel string, limit int64) (string, error) {
+	f, err := openIn(base, rel)
+	if err != nil {
+		return "", err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	from := max(st.Size()-limit, 0)
 	b := make([]byte, st.Size()-from)
@@ -962,7 +987,7 @@ func tailOfFile(path string, limit int64) string {
 			t = t[i+1:]
 		}
 	}
-	return strings.TrimRight(t, "\n")
+	return strings.TrimRight(t, "\n"), nil
 }
 
 // StopJobByUser stops job id for the person at the client. Unlike a stop by

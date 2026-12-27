@@ -229,7 +229,7 @@ func (s *Session) beginUndo(request string) (end func()) {
 
 func (s *Session) undoTurns() []undoTurn {
 	var turns []undoTurn
-	if data, err := os.ReadFile(filepath.Join(s.Dir, undoDir, undoFile)); err == nil {
+	if data, err := readFileIn(s.Dir, filepath.Join(undoDir, undoFile)); err == nil {
 		_ = json.Unmarshal(data, &turns)
 	}
 	return turns
