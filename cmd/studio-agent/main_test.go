@@ -287,7 +287,14 @@ func TestRunResumeTakesATier(t *testing.T) {
 // they were; a holder file that names a gone process does not stop it.
 func TestRunResumeRefusesAHeldSession(t *testing.T) {
 	f := fakellm.New(t, fakellm.Step{Text: "one"}, fakellm.Step{Text: "two"})
-	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	// A short home: a socket's path has a limit (104 bytes on macOS), and
+	// t.TempDir() there is longer.
+	home, err := os.MkdirTemp("", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("STUDIO_AGENT_HOME", home)
 	t.Setenv("TEST_KEY", "k")
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	cfg := `{"tiers": {"strong": {"api": "anthropic", "base_url": "` + f.URL() + `", "key_env": "TEST_KEY", "model": "claude-opus-5-5"}}}`
