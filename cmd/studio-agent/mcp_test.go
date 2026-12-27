@@ -332,6 +332,14 @@ func TestMCPLoginAndLogoutAreForAPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	// No terminal on stdin (a command the model runs, even with the socket
+	// variable cleared): refused.
+	if err := cmdMCP(context.Background(), []string{"logout", "docs"}); err == nil || !strings.Contains(err.Error(), "person at a terminal") {
+		t.Errorf("logout without a terminal: %v", err)
+	}
+	old := stdinIsTerminal
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = old })
 	if err := cmdMCP(context.Background(), []string{"logout", "docs"}); err != nil {
 		t.Errorf("logout without tokens: %v", err)
 	}

@@ -38,6 +38,7 @@ import (
 	"github.com/chrisophus/studio-agent/internal/llm"
 	"github.com/chrisophus/studio-agent/internal/stats"
 	"github.com/chrisophus/studio-agent/internal/version"
+	"github.com/mattn/go-isatty"
 )
 
 func main() {
@@ -563,11 +564,16 @@ func cmdMCP(ctx context.Context, args []string) error {
 	return errors.New(use)
 }
 
+// stdinIsTerminal is a variable so that a test can stand in for a person.
+var stdinIsTerminal = func() bool { return isatty.IsTerminal(os.Stdin.Fd()) }
+
 // cmdMCPAuth signs in to an HTTP MCP server named in the config file, or
 // forgets its tokens. It is for a person at a terminal: a command the model
 // runs has the helper socket in its environment and is refused.
 func cmdMCPAuth(ctx context.Context, verb, name string) error {
-	if os.Getenv(agent.SocketEnv) != "" {
+	// The model can clear the environment variable, so a terminal on stdin is
+	// the check that counts: a command it runs has none.
+	if os.Getenv(agent.SocketEnv) != "" || !stdinIsTerminal() {
 		return fmt.Errorf("mcp %s is for a person at a terminal; ask them to run it", verb)
 	}
 	cfg, err := config.Load()

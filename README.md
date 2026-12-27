@@ -1199,7 +1199,10 @@ PKCE S256, cannot be signed in to. A token that is set by hand in the server's
   `studio-agent mcp logout <server>` deletes the tokens. The server is one
   named in the config file's `mcp_servers` (a server only a client sent is
   signed in to under ACP). Both are for a person at a terminal: run from the
-  model's commands they are refused.
+  model's commands they are refused (they need a terminal on stdin, which a
+  command has none of). Under `--sandbox` the token directory is empty in the
+  box, so a command cannot read the tokens; without `--sandbox` a command runs
+  as the same user and can read the files.
 - Tokens are kept per server in `$STUDIO_AGENT_HOME/mcp-auth/`, one file named for the server's name and a hash of its
   URL, mode 600 in a mode 700 directory, so a server moved to another URL does
   not get the old one's token. An access token that has expired (or is

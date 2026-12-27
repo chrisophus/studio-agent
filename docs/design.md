@@ -248,7 +248,10 @@ directory, not in the session's directory, since they belong to the server and
 the person, not to a session, and the session's directory holds the transcript
 and events, which must never hold a token. `mcp login` and `logout` are not helper
 commands: they work on the person's own files and so are refused to the
-model's commands.
+model's commands: by the helper socket variable and by there being no terminal
+on stdin (the variable alone can be unset). The sandbox empties `mcp-auth` in
+the box, as `--sandbox-hide` does; without a sandbox the files are as readable
+as any of the person's.
 
 The terminal client can pass servers (`-mcp`, in the config file's shape) and
 shows them (`/mcp`, from the extension method `_studio-agent/mcp`). That is

@@ -77,6 +77,10 @@ func connectMCP(ctx context.Context, m config.MCPServer, env []string, cwd strin
 	if err == nil || announce == nil || !errors.As(err, &se) {
 		return c, err
 	}
+	// A header set by hand always wins, so a signed-in token would go unused.
+	if hasAuthorizationHeader(m) {
+		return c, err
+	}
 	hc := &http.Client{Timeout: 30 * time.Second}
 	if _, err := signIn(ctx, hc, m, se.Challenge, announce); err != nil {
 		return nil, fmt.Errorf("sign-in failed: %w", err)
@@ -342,8 +346,10 @@ type httpClient struct {
 
 // hasConfiguredAuth is whether the server's own headers set Authorization: a
 // token the person configured is not replaced by an OAuth one.
-func (c *httpClient) hasConfiguredAuth() bool {
-	for _, h := range c.server.Headers {
+func (c *httpClient) hasConfiguredAuth() bool { return hasAuthorizationHeader(c.server) }
+
+func hasAuthorizationHeader(m config.MCPServer) bool {
+	for _, h := range m.Headers {
 		if strings.EqualFold(h.Name, "Authorization") {
 			return true
 		}
