@@ -46,8 +46,11 @@ func runHook(t *testing.T, content string) (int, string) {
 }
 
 func TestPreCommitGoFiles(t *testing.T) {
+	// The hook adds /usr/local/go/bin to PATH itself; do the same, and fail rather than skip
+	// when gofmt is missing, so a regression of the fix cannot go unnoticed.
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/local/go/bin")
 	if _, err := exec.LookPath("gofmt"); err != nil {
-		t.Skip("gofmt not on PATH")
+		t.Fatalf("gofmt not found: %v", err)
 	}
 	t.Run("formatted", func(t *testing.T) {
 		if code, out := runHook(t, "package a\n\nfunc f() {}\n"); code != 0 {
