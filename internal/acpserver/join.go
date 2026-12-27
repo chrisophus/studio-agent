@@ -28,18 +28,13 @@ import (
 const JoinMethod = "_studio-agent/join"
 
 func (s *server) joinSession(ctx context.Context, id acp.SessionId, fork *agent.Session, parentID acp.SessionId, note string) (any, error) {
-	s.mu.Lock()
-	if s.busy[id] {
-		s.mu.Unlock()
-		return nil, invalid("session %s is working on a prompt; join it when the prompt ends", id)
+	// Work that session/cancel, a close or a delete stops: the note is a model
+	// call. A cancelled join delivers nothing and keeps the fork as it was.
+	ctx, release, err := s.beginWork(ctx, id, "join it", true)
+	if err != nil {
+		return nil, err
 	}
-	s.busy[id] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.busy, id)
-		s.mu.Unlock()
-	}()
+	defer release()
 	from := acp.SessionId(fork.Meta.ForkedFrom)
 	if from == "" {
 		return nil, invalid("session %s is not a side thread: it was not forked from another session", id)

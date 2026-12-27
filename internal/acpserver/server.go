@@ -865,18 +865,14 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 	if err != nil {
 		return acp.SetSessionConfigOptionResponse{}, err
 	}
-	s.mu.Lock()
-	if s.busy[r.SessionId] {
-		s.mu.Unlock()
-		return acp.SetSessionConfigOptionResponse{}, invalid("the session is working; change it when the turn ends")
+	// Held as work that session/cancel, a close or a delete stops: a model
+	// change may trim the conversation, which is a model call. A cancelled
+	// trim leaves the session as it was.
+	wctx, release, err := s.beginWork(ctx, r.SessionId, "change it", true)
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, err
 	}
-	s.busy[r.SessionId] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.busy, r.SessionId)
-		s.mu.Unlock()
-	}()
+	defer release()
 	value := string(r.Value)
 	var trimmed agent.CompactResult
 	if r.ConfigId == optionModel {
@@ -889,7 +885,7 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 				return acp.SetSessionConfigOptionResponse{}, invalid("_meta.trim must be true or false")
 			}
 		}
-		trimmed, err = sess.SetTier(ctx, value, trim)
+		trimmed, err = sess.SetTier(wctx, value, trim)
 	} else {
 		err = sess.SetEffort(value)
 	}

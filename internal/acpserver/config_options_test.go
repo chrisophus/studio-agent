@@ -204,7 +204,7 @@ func TestConfigOptionRefusals(t *testing.T) {
 			t.Fatal("command never started")
 		}
 	}
-	if _, err := setOption(conn, id, "model", "cheap"); err == nil || !strings.Contains(err.Error(), "the session is working") {
+	if _, err := setOption(conn, id, "model", "cheap"); err == nil || !strings.Contains(err.Error(), "working on a prompt") {
 		t.Errorf("set while working: %v", err)
 	}
 	if err := conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id}); err != nil {
