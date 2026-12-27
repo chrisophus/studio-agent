@@ -758,3 +758,102 @@ func TestListFlagEventsCarryTheRule(t *testing.T) {
 		t.Fatalf("events %+v", got)
 	}
 }
+
+// The wait for the person's answer is on the confirm event, not in the
+// command's seconds or the seconds the driver is told when the command ends.
+func TestConfirmWaitIsNotCommandTime(t *testing.T) {
+	const wait = 400 * time.Millisecond
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"rm -rf scratch-dir && true"}},
+		fakellm.Step{Text: "Done."},
+	)
+	cfg := guidedConfig(t, f, nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: nonTempDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var ended time.Duration
+	ev := Events{
+		Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer {
+			time.Sleep(wait)
+			return ConfirmAllowOnce
+		},
+		ToolEnd: func(_, _ string, _ int, d time.Duration) { ended = d },
+		Person:  true,
+	}
+	if _, err := s.Prompt(context.Background(), "clean up", nil, ev); err != nil {
+		t.Fatal(err)
+	}
+	var confirmed, command *Event
+	es := readEvents(t, s)
+	for i, e := range es {
+		switch {
+		case e.Type == "confirm" && e.Flagged:
+			confirmed = &es[i]
+		case e.Type == "command":
+			command = &es[i]
+		}
+	}
+	if confirmed == nil || command == nil {
+		t.Fatalf("events: %s", types(es))
+	}
+	if confirmed.WaitedSeconds < wait.Seconds() {
+		t.Errorf("waited_seconds %v, want at least %v", confirmed.WaitedSeconds, wait.Seconds())
+	}
+	if command.Seconds >= wait.Seconds()/2 || ended >= wait/2 {
+		t.Errorf("command seconds %v, tool end %v: they include the wait", command.Seconds, ended)
+	}
+}
+
+// Result.CommandSeconds leaves out the wait for a confirm answer.
+func TestCommandSecondsLeavesOutConfirmWait(t *testing.T) {
+	const wait = 600 * time.Millisecond
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"rm -rf scratch-dir && true"}},
+		fakellm.Step{Text: "Done."},
+	)
+	cfg := guidedConfig(t, f, nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: nonTempDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	ev := Events{
+		Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer {
+			time.Sleep(wait)
+			return ConfirmAllowOnce
+		},
+		Person: true,
+	}
+	res, err := s.Prompt(context.Background(), "clean up", nil, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CommandSeconds >= wait.Seconds()/2 {
+		t.Errorf("CommandSeconds %v includes the %v wait", res.CommandSeconds, wait)
+	}
+}
+
+// Commands of one reply that run at the same time count once.
+func TestCommandSecondsCountsParallelCommandsOnce(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"sleep 0.5", "sleep 0.5"}},
+		fakellm.Step{Text: "Done."},
+	)
+	cfg := guidedConfig(t, f, nil, nil)
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	res, err := s.Prompt(context.Background(), "wait", nil, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CommandSeconds < 0.5 || res.CommandSeconds >= 0.9 {
+		t.Errorf("CommandSeconds %v, want about 0.5 (one command's time, not the sum)", res.CommandSeconds)
+	}
+}

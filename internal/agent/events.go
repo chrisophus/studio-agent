@@ -137,6 +137,9 @@ type Event struct {
 	By      string  `json:"by,omitempty"`
 	Answer  string  `json:"answer,omitempty"`
 	AskedP  float64 `json:"asked_p,omitempty"`
+	// WaitedSeconds is how long the question was open, shown to answered; set
+	// when the client was asked.
+	WaitedSeconds float64 `json:"waited_seconds,omitempty"`
 	// A confirm event's second stage: AskP is the decision model's probability
 	// that the person should be asked, AskThreshold the limit it was held to
 	// (so a missing AskP next to it is 0), and Facts what the program worked

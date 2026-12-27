@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1118,8 +1119,10 @@ const notRun = "[stopped: the turn was cancelled before this command ran]"
 // cfg.MaxParallel at once, and returns their outputs in call order. exits[i]
 // is nil for a call whose command never ran. ToolStart is called for every
 // call before any ToolEnd; ToolEnd is called from the goroutine that ran the
-// call, as it finishes.
-func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events) (outputs []string, exits []*int) {
+// call, as it finishes. busy is the wall time during which at least one
+// command was running: parallel commands count once, and the time every call
+// waited at the confirm gate does not count.
+func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events) (outputs []string, exits []*int, busy time.Duration) {
 	outputs = make([]string, len(calls))
 	exits = make([]*int, len(calls))
 	limit := s.cfg.MaxParallel
@@ -1148,6 +1151,8 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	// one after another as written.
 	took := make([]time.Duration, len(calls))
 	runs := make([]bashRun, len(calls))
+	began := make([]time.Time, len(calls))
+	ended := make([]time.Time, len(calls))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for w := 0; w < min(limit, len(started)); w++ {
@@ -1156,7 +1161,10 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 			defer wg.Done()
 			for i := range jobs {
 				call := calls[i]
-				t0 := time.Now()
+				// t0 starts when the gate has answered: the wait for the
+				// person is on the confirm event (waited_seconds), not in
+				// the command's seconds. A call that never runs has none.
+				var t0 time.Time
 				out, exit := notRun, -1
 				// A cancel while the call waited its turn means it never runs.
 				// A command the user declined (or that a cancel caught while
@@ -1168,6 +1176,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				if refused != "" && ctx.Err() == nil {
 					out = refused
 				} else if ctx.Err() == nil {
+					t0 = time.Now()
 					madeP, movedP := s.noteMakes(call.Command, s.Meta.Cwd)
 					var progress func(string)
 					if ev.ToolOutput != nil {
@@ -1180,6 +1189,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					s.delFg(fg)
 					s.settleMakes(madeP, movedP, exit)
 					took[i] = time.Since(t0)
+					began[i], ended[i] = t0, t0.Add(took[i])
 					exits[i] = &exit
 				}
 				if exits[i] != nil {
@@ -1190,7 +1200,11 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				}
 				outputs[i] = out
 				if ev.ToolEnd != nil {
-					ev.ToolEnd(call.ID, out, exit, time.Since(t0))
+					var ran time.Duration
+					if !t0.IsZero() {
+						ran = time.Since(t0)
+					}
+					ev.ToolEnd(call.ID, out, exit, ran)
 				}
 			}
 		}()
@@ -1206,7 +1220,32 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 			s.commandEvent(call.Command, took[i], *exits[i], runs[i], "")
 		}
 	}
-	return outputs, exits
+	return outputs, exits, unionTime(began, ended)
+}
+
+// unionTime is the total time covered by the intervals [began[i], ended[i]];
+// a zero began is an interval that never happened.
+func unionTime(began, ended []time.Time) time.Duration {
+	var idx []int
+	for i := range began {
+		if !began[i].IsZero() {
+			idx = append(idx, i)
+		}
+	}
+	slices.SortFunc(idx, func(a, b int) int { return began[a].Compare(began[b]) })
+	var total time.Duration
+	var end time.Time
+	for _, i := range idx {
+		b := began[i]
+		if b.Before(end) {
+			b = end
+		}
+		if ended[i].After(b) {
+			total += ended[i].Sub(b)
+			end = ended[i]
+		}
+	}
+	return total
 }
 
 func (s *Session) addFg(f *fgCmd) {
@@ -1686,12 +1725,12 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			return Result{Text: reply.Text, Stop: reply.Stop, Detail: reply.Detail}, err
 		}
 
-		// The calls run at the same time, so their time is the wall time of
-		// the whole batch.
-		t0 := time.Now()
+		// The calls run at the same time, so their time is the wall time
+		// during which one of them ran, not the sum and not the wait at the
+		// confirm gate.
 		answering = false
-		outputs, exits := s.runCalls(ctx, reply.Calls, ev)
-		commandTime += time.Since(t0)
+		outputs, exits, busy := s.runCalls(ctx, reply.Calls, ev)
+		commandTime += busy
 		s.noteRereads(reply.Calls, exits)
 		for i, call := range reply.Calls {
 			if exits[i] != nil {
