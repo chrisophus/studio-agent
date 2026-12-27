@@ -74,7 +74,10 @@ type server struct {
 	busy     map[acp.SessionId]bool
 	// cancels stop the running prompt of a session (see promptContext).
 	cancels map[acp.SessionId]context.CancelFunc
-	diffs   diffs
+	// loadWaits holds the sessions at work on something a load must wait
+	// for although session/cancel can stop it (a compaction; see beginWork).
+	loadWaits map[acp.SessionId]bool
+	diffs     diffs
 	// prompted holds the sessions whose commands were (re)sent for their first
 	// prompt, or at load, in this process.
 	prompted map[acp.SessionId]bool
@@ -112,7 +115,7 @@ type server struct {
 // newServer is a server with no client yet.
 func newServer(ctx context.Context, cfg *config.Config) *server {
 	llm.SetKeptNote("")
-	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, subSeq: map[acp.SessionId]int{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), stop: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
+	return &server{ctx: ctx, cfg: cfg, sessions: map[acp.SessionId]*agent.Session{}, busy: map[acp.SessionId]bool{}, cancels: map[acp.SessionId]context.CancelFunc{}, loadWaits: map[acp.SessionId]bool{}, prompted: map[acp.SessionId]bool{}, waking: map[acp.SessionId]bool{}, budgets: map[acp.SessionId]promptBudget{}, subs: map[acp.SessionId][]*subInfo{}, subOf: map[acp.SessionId]*subInfo{}, subSeq: map[acp.SessionId]int{}, asides: map[asideKey]*context.CancelFunc{}, lost: make(chan struct{}), stop: make(chan struct{}), changed: make(chan struct{}, 1), adopted: map[acp.SessionId]bool{}, replies: map[acp.SessionId]reply{}, sendWaits: map[acp.SessionId]map[acp.SessionId]int{}}
 }
 
 // Serve speaks ACP on in and out until the client disconnects.
@@ -457,7 +460,7 @@ func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	// compaction, a join, another load) has no turn whose end would be sent,
 	// so the load waits for it: those are short.
 	s.mu.Lock()
-	for s.busy[p.SessionId] && s.cancels[p.SessionId] == nil {
+	for s.busy[p.SessionId] && (s.cancels[p.SessionId] == nil || s.loadWaits[p.SessionId]) {
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -1077,28 +1080,11 @@ func (s *server) runTyped(ctx context.Context, id acp.SessionId, sess *agent.Ses
 	if strings.TrimSpace(command) == "" {
 		return nil, invalid("no command to run")
 	}
-	s.mu.Lock()
-	if s.busy[id] {
-		s.mu.Unlock()
-		return nil, invalid("session %s is working on a prompt; run commands between prompts", id)
+	ctx, release, err := s.beginWork(ctx, id, "run commands", false)
+	if err != nil {
+		return nil, err
 	}
-	s.busy[id] = true
-	ctx, end := s.promptContext(ctx, id)
-	s.stopAsides(id)
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.busy, id)
-		delete(s.waking, id)
-		adopted := s.adopted[id]
-		delete(s.adopted, id)
-		s.mu.Unlock()
-		if adopted {
-			// A client that loaded the session mid-command hears of its end.
-			s.notifyWoken(id, false)
-		}
-	}()
-	defer end()
+	defer release()
 	r := sess.RunTyped(ctx, command, s.eventsFor(ctx, id, sess, time.Time{}, false))
 	return map[string]any{"output": r.Output, "exit": r.Exit, "seconds": r.Seconds}, nil
 }
@@ -1126,18 +1112,11 @@ func (s *server) undo(ctx context.Context, id acp.SessionId, sess *agent.Session
 }
 
 func (s *server) compactSession(ctx context.Context, id acp.SessionId, sess *agent.Session, note string) (any, error) {
-	s.mu.Lock()
-	if s.busy[id] {
-		s.mu.Unlock()
-		return nil, invalid("session %s is working on a prompt; compact it between prompts", id)
+	ctx, release, err := s.beginWork(ctx, id, "compact it", true)
+	if err != nil {
+		return nil, err
 	}
-	s.busy[id] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.busy, id)
-		s.mu.Unlock()
-	}()
+	defer release()
 	r := sess.Compact(ctx, note)
 	if r.Err != nil {
 		if r.Cost > 0 {
@@ -1255,6 +1234,43 @@ func (s *server) Cancel(_ context.Context, n acp.CancelNotification) error {
 		cancel()
 	}
 	return nil
+}
+
+// beginWork marks an idle session busy for work the driver asked for (a
+// typed command, a compaction) and registers a cancel for it, so that
+// session/cancel, a close or a delete stops it. It returns the context to run
+// in and the release, which the caller must call; a busy session is refused
+// with "session X is working on a prompt; <what> between prompts". With
+// loadWaits a load of the session waits for the work to end, as it does for
+// work that cannot be cancelled; otherwise the client is told of its end as
+// of a woken turn.
+func (s *server) beginWork(ctx context.Context, id acp.SessionId, what string, loadWaits bool) (context.Context, func(), error) {
+	s.mu.Lock()
+	if s.busy[id] {
+		s.mu.Unlock()
+		return nil, nil, invalid("session %s is working on a prompt; %s between prompts", id, what)
+	}
+	s.busy[id] = true
+	if loadWaits {
+		s.loadWaits[id] = true
+	}
+	ctx, end := s.promptContext(ctx, id)
+	s.stopAsides(id)
+	s.mu.Unlock()
+	return ctx, func() {
+		end()
+		s.mu.Lock()
+		delete(s.busy, id)
+		delete(s.loadWaits, id)
+		delete(s.waking, id)
+		adopted := s.adopted[id]
+		delete(s.adopted, id)
+		s.mu.Unlock()
+		if adopted {
+			// A client that loaded the session mid-command hears of its end.
+			s.notifyWoken(id, false)
+		}
+	}, nil
 }
 
 // promptContext is the context a prompt runs in. The SDK cancels a session's

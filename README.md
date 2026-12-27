@@ -1001,7 +1001,9 @@ automatic compaction happens.
   (estimated tokens; `by` is the model that wrote the note) and a
   `usage_update` follows with the new size. The event has `"by_driver": true`
   and the cost is charged as an automatic compaction's is. It is refused while
-  a prompt runs on the session, and answers `{"before": n, "after": n,
+  a prompt runs on the session. `session/cancel` (or closing or deleting the
+  session) stops it: it answers an error and the conversation is as it was. It
+  answers `{"before": n, "after": n,
   "skipped": "nothing to compact"}` when there is nothing before the kept turns.
   Unlike the automatic one it never falls back to cutting command results: if
   the note cannot be written, it is an error and the conversation is unchanged.

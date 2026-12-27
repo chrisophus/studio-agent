@@ -2,6 +2,7 @@ package acpserver
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -350,4 +351,125 @@ func TestUndoRefusedWhileWorking(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-done
+}
+
+// startCompaction fills a session with turns, then starts a compaction whose
+// model call hangs, and returns when that call is under way.
+func startCompaction(t *testing.T) (conn *acp.ClientSideConnection, id acp.SessionId, f *fakellm.Model, done chan error) {
+	t.Helper()
+	var steps []fakellm.Step
+	for range 8 {
+		steps = append(steps, fakellm.Step{Text: "ok"})
+	}
+	steps = append(steps, fakellm.Step{Text: "never", Delay: time.Hour})
+	f = fakellm.New(t, steps...).Then(fakellm.Step{Text: "ok"})
+	conn, _, _ = confirmSetup(t, f, nil, choose(optReject))
+	id = newSession(t, conn, t.TempDir(), nil).SessionId
+	for range 8 {
+		if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done = make(chan error, 1)
+	go func() {
+		_, err := conn.CallExtension(context.Background(), CompactMethod, map[string]any{"sessionId": id})
+		done <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); f.Requests() < 9; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("compaction never called the model")
+		}
+	}
+	return conn, id, f, done
+}
+
+func messageCount(t *testing.T, conn *acp.ClientSideConnection, id acp.SessionId) string {
+	t.Helper()
+	raw, err := conn.CallExtension(context.Background(), ContextMethod, map[string]any{"sessionId": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Messages json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil || len(c.Messages) == 0 {
+		t.Fatalf("context answer: %s, %v", raw, err)
+	}
+	return string(c.Messages)
+}
+
+func TestCancelStopsACompaction(t *testing.T) {
+	conn, id, _, done := startCompaction(t)
+	before := messageCount(t, conn, id)
+	start := time.Now()
+	if err := conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "compaction failed") {
+			t.Errorf("cancelled compaction: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("compaction still running 10s after session/cancel")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Error("cancel was slow")
+	}
+	if got := messageCount(t, conn, id); got != before {
+		t.Errorf("transcript changed: %s, was %s", got, before)
+	}
+	if _, err := conn.Prompt(context.Background(), acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("again")}}); err != nil {
+		t.Errorf("prompt after a cancelled compaction: %v", err)
+	}
+}
+
+func TestCloseDoesNotWaitForACompaction(t *testing.T) {
+	conn, id, _, done := startCompaction(t)
+	closed := make(chan error, 1)
+	go func() {
+		_, err := conn.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id})
+		closed <- err
+	}()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("close waited for the model call")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("compaction still running after close")
+	}
+}
+
+// A load during a compaction waits for it, as it did before the compaction
+// could be cancelled.
+func TestLoadWaitsForACompaction(t *testing.T) {
+	conn, id, _, done := startCompaction(t)
+	loaded := make(chan error, 1)
+	go func() {
+		_, err := conn.LoadSession(context.Background(), acp.LoadSessionRequest{SessionId: id, Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+		loaded <- err
+	}()
+	select {
+	case err := <-loaded:
+		t.Fatalf("load returned during the compaction: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := conn.Cancel(context.Background(), acp.CancelNotification{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	select {
+	case err := <-loaded:
+		if err != nil {
+			t.Errorf("load after the compaction: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("load never finished")
+	}
 }
