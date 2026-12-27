@@ -459,10 +459,11 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckCwd(cwd); err != nil {
+	// The sandbox's refusal comes first: it also covers a path that is missing.
+	if err := checkSandboxCwd(cwd); err != nil {
 		return nil, err
 	}
-	if err := checkSandboxCwd(cwd); err != nil {
+	if err := CheckCwd(cwd); err != nil {
 		return nil, err
 	}
 	if o.Previous != "" {
