@@ -60,7 +60,8 @@ type UndoResult struct {
 // undoGit runs git in root for the session's undo store. index "" leaves the
 // repository's own index in use, for commands that only read.
 func (s *Session) undoGit(ctx context.Context, root, index, objects string, stdin []byte, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	// No fsmonitor: it is a program the repository's config names.
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
@@ -272,6 +273,12 @@ func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
 	t := turns[len(turns)-1]
 	ctx, cancel := context.WithTimeout(ctx, 4*undoTimeout)
 	defer cancel()
+	// The record says where to write; it must be this session's repository.
+	if out, err := s.undoGit(ctx, s.Meta.Cwd, "", "", nil, "rev-parse", "--show-toplevel"); err != nil {
+		return UndoResult{}, err
+	} else if top := strings.TrimRight(string(out), "\r\n"); top != t.Root {
+		return UndoResult{}, fmt.Errorf("not undone: the turn ran in %s, which is not the repository of the session's directory now", t.Root)
+	}
 	objects, err := s.gitPath(ctx, t.Root, "objects")
 	if err != nil {
 		return UndoResult{}, err
@@ -287,6 +294,16 @@ func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
 	since, err := s.treeDiff(ctx, t.Root, objects, t.After, now)
 	if err != nil {
 		return UndoResult{}, err
+	}
+	left, err := s.treeDiff(ctx, t.Root, objects, t.Before, now)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	// A path that holds what it did before the turn is undone already, by hand
+	// or by an undo that stopped half way.
+	differs := map[string]bool{}
+	for _, c := range left {
+		differs[c.path] = true
 	}
 	res := UndoResult{Files: []string{}, Request: t.Request, Committed: t.Head != t.HeadEnd, Left: len(turns) - 1}
 	touched := map[string]bool{}
@@ -306,7 +323,7 @@ func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
 	}
 	var drift []string
 	for _, c := range since {
-		if touched[c.path] {
+		if touched[c.path] && differs[c.path] {
 			drift = append(drift, c.path)
 		}
 	}
@@ -315,14 +332,20 @@ func (s *Session) Undo(ctx context.Context) (UndoResult, error) {
 	}
 
 	// Files the turn added go first: one may stand where a directory was.
+	// os.Root keeps the removals in the repository whatever links are in it.
+	root, err := os.OpenRoot(t.Root)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	defer root.Close()
 	sort.Sort(sort.Reverse(sort.StringSlice(remove)))
 	for _, p := range remove {
-		if err := os.Remove(filepath.Join(t.Root, p)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := root.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return UndoResult{}, fmt.Errorf("undone only in part: %w", err)
 		}
 		// The directories it leaves empty go with it; git does not keep them.
 		for d := filepath.Dir(p); d != "."; d = filepath.Dir(d) {
-			if os.Remove(filepath.Join(t.Root, d)) != nil {
+			if root.Remove(d) != nil {
 				break
 			}
 		}

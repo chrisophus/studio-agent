@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,7 +181,7 @@ func TestOpeningAHeldSessionSaysHowToJoinIt(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.Update(connectedMsg{sid: "s", cwd: "/w"})
 	m.opening = &opening{sid: "x"}
-	m.Update(openedMsg{old: "s", sid: "x", held: true, err: os.ErrPermission})
+	m.Update(openedMsg{old: "s", sid: "x", err: errors.New("session x is held by an agent still running (pid 7); attach to it: studio-agent attach x")})
 	if m.sid != "s" || !strings.Contains(m.vp.View(), "studio-agent-tui -resume x") {
 		t.Errorf("on %s:\n%s", m.sid, m.vp.View())
 	}
