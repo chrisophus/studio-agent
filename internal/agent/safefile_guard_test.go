@@ -9,21 +9,28 @@ import (
 	"testing"
 )
 
-// unsafeWriters are the os functions that create or write a file by path,
-// following a link. Session files go through safefile.go instead.
+// unsafeWriters are the os functions that create, write or open a file by path,
+// following a link. Session files go through safefile.go instead (reads
+// through openIn and readFileIn).
 var unsafeWriters = map[string]bool{
 	"Create": true, "OpenFile": true, "WriteFile": true, "Rename": true, "CreateTemp": true, "Symlink": true, "Link": true,
+	"Open": true, "ReadFile": true,
 }
 
 // notSessionFiles are the writers that may use os directly, each with why:
 // none of them writes a file a sandboxed command can reach through a link.
 var notSessionFiles = map[string]string{
-	"safefile.go:":            "the helper itself",
-	"agent.go:forkOf":         "fork: fills the new session's directory, which no command runs in yet",
-	"agent.go:copyTree":       "fork: fills the new session's directory, which no command runs in yet",
-	"sandbox.go:emptyFile":    "the agent's own home, outside every session directory",
-	"mcp_oauth.go:saveTokens": "OAuth tokens in the user's config directory, outside every session directory",
-	"mcp_oauth.go:lockTokens": "lock file beside the OAuth tokens, outside every session directory",
+	"safefile.go:":             "the helper itself",
+	"agent.go:forkOf":          "fork: fills the new session's directory, which no command runs in yet",
+	"agent.go:copyDir":         "fork: fills the new session's directory, which no command runs in yet (it reads the original through openRegular)",
+	"instructions.go:readable": "reads AGENTS.md-style files from the project and the user's config, not the session directory",
+	"mcp_oauth.go:loadTokens":  "OAuth tokens in the user's config directory, outside every session directory",
+	"sandbox.go:gitLinkedDirs": "reads a repository's .git pointer file, not a session file",
+	"skills.go:scanSkills":     "reads skill files from the user's and the project's skill directories, not the session directory",
+	"undo.go:readRepoFile":     "reads a file in the repository's own git directory (with --sandbox it is read in the box), not the session directory",
+	"sandbox.go:emptyFile":     "the agent's own home, outside every session directory",
+	"mcp_oauth.go:saveTokens":  "OAuth tokens in the user's config directory, outside every session directory",
+	"mcp_oauth.go:lockTokens":  "lock file beside the OAuth tokens, outside every session directory",
 }
 
 // TestSessionFilesGoThroughSafeFile fails when code in this package writes a
@@ -66,7 +73,7 @@ func TestSessionFilesGoThroughSafeFile(t *testing.T) {
 					used[key] = true
 					return true
 				}
-				t.Errorf("%s: %s calls os.%s; write session files with createFile, writeFileIn or appendFileIn (safefile.go), or list the function in notSessionFiles with a reason",
+				t.Errorf("%s: %s calls os.%s; write session files with createFile, writeFileIn or appendFileIn and read them with openIn or readFileIn (safefile.go), or list the function in notSessionFiles with a reason",
 					fset.Position(call.Pos()), key, sel.Sel.Name)
 				return true
 			})

@@ -36,8 +36,10 @@ func (f *fgCmd) background() {
 }
 
 // adoptFunc turns a running command into a job, returning its id. An error
-// (no free job slot) leaves the command a foreground one.
-type adoptFunc func(cmd *exec.Cmd, waitc <-chan error, command, logPath string) (int, error)
+// (no free job slot) leaves the command a foreground one. On success the job
+// owns log, the file the command writes to, and closes it when it has read it
+// to the end.
+type adoptFunc func(cmd *exec.Cmd, waitc <-chan error, command, logPath string, log *os.File) (int, error)
 
 type bashRun struct {
 	// OutputBytes is the size of the whole output; Cut says the model read
@@ -87,7 +89,12 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 	if err != nil {
 		return "[harness] could not create the output file: " + err.Error(), -1, run
 	}
-	defer log.Close()
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			log.Close()
+		}
+	}()
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
 	defer cancel()
@@ -103,7 +110,7 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 	cmd.Stdin = nil
 	// Its own process group, so a timeout or a stop also ends what it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stopProgress := watchOutput(logPath, progress)
+	stopProgress := watchOutput(log, logPath, progress)
 	var runErr error
 	if runErr = cmd.Start(); runErr == nil {
 		waitc := make(chan error, 1)
@@ -133,8 +140,16 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 			case <-detachC:
 				gm.Lock()
 				id, err := 0, error(nil)
+				// Read the output so far before the job gets the handle:
+				// it closes the file once the command exits.
+				var (
+					out  string
+					size int64
+					rerr error
+				)
 				if runCtx.Err() == nil {
-					id, err = adopt(cmd, waitc, command, logPath)
+					out, size, rerr = readCapped(log)
+					id, err = adopt(cmd, waitc, command, logPath, log)
 				}
 				if runCtx.Err() != nil || err != nil {
 					// Being killed anyway, or no job slot: keep waiting.
@@ -142,12 +157,15 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 					continue
 				}
 				detached = true
+				handedOver = true
 				gm.Unlock()
 				close(fin)
 				stopProgress()
 				run.Backgrounded = true
-				out, size := readCapped(logPath)
 				run.OutputBytes = size
+				if rerr != nil {
+					out = readFailed(rerr)
+				}
 				out, run.Cut = capOutput(out, size, logPath)
 				if out != "" && out[len(out)-1] != '\n' {
 					out += "\n"
@@ -183,8 +201,11 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 		status = "[exit code: 0]"
 	}
 
-	out, size := readCapped(logPath)
+	out, size, rerr := readCapped(log)
 	run.OutputBytes = size
+	if rerr != nil {
+		out = readFailed(rerr)
+	}
 	out, run.Cut = capOutput(out, size, logPath)
 	if out != "" && out[len(out)-1] != '\n' {
 		out += "\n"
@@ -211,7 +232,7 @@ var ProgressEvery = time.Second
 // watchOutput reports the log file's text so far to progress every
 // ProgressEvery while it keeps growing. The returned function stops it and
 // waits until no report is in flight.
-func watchOutput(logPath string, progress func(string)) (stop func()) {
+func watchOutput(log *os.File, logPath string, progress func(string)) (stop func()) {
 	if progress == nil {
 		return func() {}
 	}
@@ -227,7 +248,14 @@ func watchOutput(logPath string, progress func(string)) (stop func()) {
 				return
 			case <-t.C:
 			}
-			out, size := readCapped(logPath)
+			out, size, err := readCapped(log)
+			if err != nil {
+				if last >= 0 {
+					last = -1
+					progress(readFailed(err))
+				}
+				continue
+			}
 			if size == last {
 				continue
 			}
@@ -256,27 +284,28 @@ func trimPartialRune(s string) string {
 	return s
 }
 
-// readCapped returns the file's text, or its first and last halves joined
+// readCapped reads from f, the log the agent made and still has open (not the
+// path again, which a command could have replaced with a link). It returns the file's text, or its first and last halves joined
 // when it is larger than outputCap, and the file's full size.
-func readCapped(path string) (string, int64) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0
-	}
-	defer f.Close()
+func readCapped(f *os.File) (string, int64, error) {
 	st, err := f.Stat()
 	if err != nil {
-		return "", 0
+		return "", 0, err
 	}
 	size := st.Size()
 	if size <= outputCap {
 		b := make([]byte, size)
 		n, _ := f.ReadAt(b, 0)
-		return string(b[:n]), size
+		return string(b[:n]), size, nil
 	}
 	half := int64(outputCap / 2)
 	b := make([]byte, outputCap)
 	_, _ = f.ReadAt(b[:half], 0)
 	_, _ = f.ReadAt(b[half:], size-half)
-	return string(b), size
+	return string(b), size, nil
+}
+
+// readFailed is what the model reads in place of an output that could not be read.
+func readFailed(err error) string {
+	return "[harness] could not read the command's output: " + err.Error()
 }

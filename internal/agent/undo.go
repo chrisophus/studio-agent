@@ -106,8 +106,7 @@ func (s *Session) ensureUndoGitDir(ctx context.Context, root string) error {
 	if out, err := s.repoGit(ctx, root, "rev-parse", "--show-object-format"); err == nil && strings.TrimSpace(string(out)) == "sha256" {
 		cfg = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n"
 	}
-	path := filepath.Join(dir, "config")
-	if old, err := os.ReadFile(path); err != nil || string(old) != cfg {
+	if old, err := readFileIn(s.Dir, filepath.Join(undoDir, "git", "config")); err != nil || string(old) != cfg {
 		if err := writeFileIn(s.Dir, filepath.Join(undoDir, "git", "config"), []byte(cfg)); err != nil {
 			return err
 		}
@@ -404,7 +403,7 @@ func (s *Session) beginUndo(request string) (end func()) {
 
 func (s *Session) undoTurns() []undoTurn {
 	var turns []undoTurn
-	if data, err := os.ReadFile(filepath.Join(s.Dir, undoDir, undoFile)); err == nil {
+	if data, err := readFileIn(s.Dir, filepath.Join(undoDir, undoFile)); err == nil {
 		_ = json.Unmarshal(data, &turns)
 	}
 	return turns

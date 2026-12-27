@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/llm"
@@ -95,7 +93,7 @@ func (s *Session) CostUnknown() bool { return s.Meta.CostUnknown || LedgerCostUn
 // LedgerCostUnknown says whether the ledger of the session in dir holds a call
 // to a model with no price.
 func LedgerCostUnknown(dir string) bool {
-	f, err := os.Open(filepath.Join(dir, "ledger.jsonl"))
+	f, err := openIn(dir, "ledger.jsonl")
 	if err != nil {
 		return false
 	}

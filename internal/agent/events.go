@@ -166,7 +166,7 @@ type Event struct {
 // before the log existed has none, and lines that cannot be read are
 // skipped.
 func ReadEvents(dir string) ([]Event, error) {
-	data, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	data, err := readFileIn(dir, EventsFile)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +412,7 @@ func RecordSubNumber(dir, id string, n int) error {
 // LastSubNumber is the highest number RecordSubNumber gave in the session in
 // dir, 0 when none was given.
 func LastSubNumber(dir string) int {
-	data, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	data, err := readFileIn(dir, EventsFile)
 	if err != nil {
 		return 0
 	}
@@ -433,7 +433,7 @@ func LastSubNumber(dir string) int {
 // session id in the session in dir (the last one, if an id got several).
 func SubNumbers(dir string) map[string]int {
 	out := map[string]int{}
-	data, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	data, err := readFileIn(dir, EventsFile)
 	if err != nil {
 		return out
 	}

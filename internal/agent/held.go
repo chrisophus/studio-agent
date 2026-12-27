@@ -63,7 +63,7 @@ func ReadHolder(dir string) (h Holder, ok bool) {
 }
 
 func readHolder(dir string) (Holder, bool) {
-	b, err := os.ReadFile(filepath.Join(dir, HolderFile))
+	b, err := readFileIn(dir, HolderFile)
 	if err != nil {
 		return Holder{}, false
 	}

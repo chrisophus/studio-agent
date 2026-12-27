@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -238,7 +237,7 @@ func commandHash(command string) string {
 
 func (s *Session) readWatch() map[string]int {
 	w := map[string]int{}
-	if data, err := os.ReadFile(filepath.Join(s.Dir, watchFile)); err == nil {
+	if data, err := readFileIn(s.Dir, watchFile); err == nil {
 		_ = json.Unmarshal(data, &w)
 	}
 	return w
