@@ -146,7 +146,9 @@ details.call .cmd {
   font-family: var(--mono); font-size: 13px;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
 }
+details.call .cmd.full { display: none; }
 details.call[open] .cmd { display: block; white-space: pre-wrap; }
+details.call[open] .cmd:not(.full) { display: none; }
 details.call .tail {
   display: block; margin-top: 4px; color: var(--dim); font-family: var(--mono); font-size: 12px;
   white-space: pre-wrap; overflow-wrap: anywhere;

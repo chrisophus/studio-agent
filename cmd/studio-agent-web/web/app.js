@@ -684,7 +684,13 @@ function toolCall(v, u) {
   sum.appendChild(h('span', 'dot'));
   const col = h('span', 'sum');
   const command = u.rawInput && u.rawInput.command;
-  col.appendChild(h('span', 'cmd', command || u.title || 'command'));
+  if (command) {
+    // One line while the card is shut; a tap shows the command as it ran.
+    col.appendChild(h('span', 'cmd', collapsedCommand(command)));
+    col.appendChild(h('span', 'cmd full', command));
+  } else {
+    col.appendChild(h('span', 'cmd', u.title || 'command'));
+  }
   col.appendChild(h('span', 'tail'));
   sum.appendChild(col);
   el.appendChild(sum);

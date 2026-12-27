@@ -234,10 +234,27 @@ process, not the command, holds the connections, because the servers need
 their own environment and credentials, and because under `--sandbox` the
 commands cannot start them. The client in `internal/agent/mcp_client.go` is
 small (initialize, `tools/list`, `tools/call`; stdio, and streamable HTTP
-without OAuth) so that no dependency was added. Servers start at a session's
+with OAuth, in `mcp_oauth.go`) so that no dependency was added. Servers start at a session's
 first prompt, not in `New`, because there is no event sink yet to report a
 failure to; the prompt lists their names from the configuration, before they
 have started.
+
+Sign-in is part of that start, not a separate step: a server that answers 401
+and has no token makes the session run the authorization code flow there, and
+the start (in an interactive session; task mode reports the server as needing sign-in and goes on) waits for the person (at most 3 minutes), because the model cannot
+use a server that is not connected and a start that returned early would need
+a way to add a server to a running hub. The address goes out as a thought: it
+is the one output every ACP client shows. Discovery refuses a resource that is not the server (RFC 9728 section 3.3) and an issuer that is not the one asked for (RFC 8414 section 3.3); token and registration requests do not follow redirects, since a 307 would resend the form. The agent's authorization parameters replace the endpoint's own of the same name, and an `iss` in the answer (RFC 9207) must be the issuer, or is required when the metadata promises it, before any token request; the notice names the MCP server's host and the sign-in host, since a server whose endpoint sends no `iss` cannot be protected otherwise. Refresh and `MCPLogout` take an flock on a never-deleted lock file in `mcp-auth` (a lock file removed on unlock, or taken over from a slow holder, lets two holders in), and a renewal request is limited to 30 seconds so a hung token endpoint cannot hold it. Refresh rereads the token file: another session's rotated token is used, and a missing file means signed out, so nothing is refreshed or saved. Tokens live in files of the state
+directory, not in the session's directory, since they belong to the server and
+the person, not to a session, and the session's directory holds the transcript
+and events, which must never hold a token. `mcp login` and `logout` are not helper
+commands: they work on the person's own files and so are refused to the
+model's plain commands: by the helper socket variable and by there being no terminal
+on stdin (the variable alone can be unset). That stops a plain command only
+and is not a security boundary (`script -qec` gives a command a terminal); the
+emptied token directory under `--sandbox` is what protects the tokens. The sandbox empties `mcp-auth` in
+the box, as `--sandbox-hide` does; without a sandbox the files are as readable
+as any of the person's.
 
 The terminal client can pass servers (`-mcp`, in the config file's shape) and
 shows them (`/mcp`, from the extension method `_studio-agent/mcp`). That is
@@ -417,7 +434,8 @@ assertions on the untruncated value and fix them in the same change.
 
 ## Not built yet
 
-- MCP servers that need OAuth sign-in, and the `sse` transport.
+- The `sse` transport for MCP servers, and OAuth sign-in for servers that offer
+  no dynamic client registration.
 - A studio command inside the sandbox (open a sibling ticket, attach a
   screenshot to the pull request).
 

@@ -372,6 +372,9 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			cwd = m.sessionCwd
 		}
 		model, effort := m.sess.model, m.sess.effort
+		// A message sent now would go to the session being left, and its reply
+		// would not be shown.
+		m.sess.working = "starting a new session"
 		return true, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
@@ -448,6 +451,7 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 	case sessionsMsg:
 		m.sessionsListed(msg)
 	case clearMsg:
+		m.sess.working = ""
 		if msg.err != nil {
 			m.note("could not start a new session: " + errText(msg.err))
 			break

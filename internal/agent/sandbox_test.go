@@ -234,6 +234,22 @@ func TestSandboxHide(t *testing.T) {
 	}
 }
 
+// The MCP sign-in tokens are in the state directory, which the box mounts
+// read-only: a command must not read them.
+func TestSandboxHidesMCPTokens(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	tok := filepath.Join(oauthDir(), "docs-abc.json")
+	mustWrite(t, tok, `{"access_token":"SECRETTOKEN"}`)
+	s := sandboxSession(t, t.TempDir())
+	out, _ := runIn(t, s, "cat "+tok+" 2>/dev/null; ls -A "+oauthDir()+" | wc -l")
+	if strings.Contains(out, "SECRETTOKEN") || !strings.HasPrefix(strings.TrimSpace(out), "0") {
+		t.Errorf("token directory visible in the box: %q", out)
+	}
+	if b, _ := os.ReadFile(tok); !strings.Contains(string(b), "SECRETTOKEN") {
+		t.Errorf("token file changed: %q", b)
+	}
+}
+
 func TestSandboxHideNested(t *testing.T) {
 	home := evalOr(t.TempDir())
 	outer := filepath.Join(home, "etc")

@@ -186,14 +186,26 @@ func TestNoticesGoOutOnlyWhenNobodyLooks(t *testing.T) {
 // The page's outbox keeps messages across a lost connection and posts them
 // in order. Its tests are JavaScript, run here when node is installed.
 func TestOutbox(t *testing.T) {
+	nodeJS(t, "testdata/outbox.test.js")
+}
+
+// nodeJS runs a page script's tests with node, when node is installed.
+func nodeJS(t *testing.T, file string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	out, err := exec.Command(node, "--test", "testdata/outbox.test.js").CombinedOutput()
+	out, err := exec.Command(node, "--test", file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+}
+
+// A command's card shows a multi-line command as one line while it is shut,
+// and the whole command when it is opened.
+func TestCommandCollapsed(t *testing.T) {
+	nodeJS(t, "testdata/command.test.js")
 }
 
 // A message posted twice with one key reaches the agent once: the page posts

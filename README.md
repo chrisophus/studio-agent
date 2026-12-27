@@ -1076,6 +1076,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `not_asked`, or `unattended`; `asked` with `asked_p` in sessions from before the second stage), `waited_seconds` (when the client was asked: from the question shown to the answer or cancel; not part of the command's `seconds`), for `model` the first stage's `p` and `threshold`, and, when the second stage ran, `ask_p`, `ask_threshold` and `facts` (also when the person was asked, so their answer can be compared with them), and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
+| `mcp_signin` | an HTTP MCP server needs sign-in and the person was sent its address | `server` (never the address or a token) |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
 | `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
@@ -1147,8 +1148,8 @@ The agent has one tool, bash, and MCP servers are commands too. A session's
 servers come from two places, in the same shape (that of ACP's `session/new`
 `mcpServers`): the `mcp_servers` list of the config file, and the `mcpServers`
 an ACP client sends in `session/new` (or `session/load`). When both name a
-server, the session's wins. Stdio and HTTP servers (`"type": "http"`, no
-sign-in) are supported:
+server, the session's wins. Stdio and HTTP servers (`"type": "http"`, with OAuth
+sign-in, below) are supported:
 
 ```json
 {"mcp_servers": [
@@ -1161,8 +1162,8 @@ The agent process starts the servers at the session's first prompt and holds
 the connections until the session is closed (or `run` ends). They run outside
 `--sandbox`, in the session's working directory, with the agent's environment
 without the model keys, plus the server's own `env`. A server that does not
-start (a missing command, an HTTP server that asks for OAuth sign-in, which is
-not supported, an `sse` server) is reported as a thought and in the event log,
+start (a missing command, an HTTP server whose sign-in was not finished, an
+`sse` server) is reported as a thought and in the event log,
 and the session goes on without it.
 
 The model reaches them through the helper socket, like `ask`:
@@ -1176,6 +1177,81 @@ The model reaches them through the helper socket, like `ask`:
   (`$STUDIO_AGENT_SESSION/out`, never the project) and its absolute path
   printed; audio and binary resources are named with their size. A tool's own
   error prints its message and exits non-zero.
+
+#### OAuth sign-in for HTTP servers
+
+An HTTP server that answers 401 wants OAuth. The agent does the flow the MCP
+authorization spec describes: it finds the authorization server from the
+server's protected-resource metadata, registers itself there dynamically
+(RFC 7591, a public client with a loopback redirect), sends the person to the
+authorization endpoint with a PKCE S256 challenge and the `resource`
+parameter, receives the code on `127.0.0.1` (the `state` is checked), and
+trades it for tokens. A server that offers no dynamic registration, or no
+PKCE S256 in its metadata, cannot be signed in to (a legacy server with no
+metadata at all, using the fixed `/authorize` and `/token` paths, is tried
+anyway). Sign-in is also refused when the protected-resource metadata names a
+`resource` that is not the server (same scheme, host and port, and a path that
+is the server's or a parent of it), so a server cannot send the person to sign
+in for another server and be handed that server's token, and when the
+authorization server's metadata names an `issuer` other than the one asked for.
+The agent's own parameters (`resource`, the PKCE challenge, `state`)
+replace any of the same name in the authorization endpoint's query, and the
+other parameters of that query are kept. When the sign-in answer carries `iss`
+(RFC 9207) it must be the authorization server's issuer, or no token request is
+made; when the metadata says answers carry `iss` and one does not, it is
+refused too. A server whose authorization endpoint sends no `iss` cannot be
+protected this way: an MCP server whose metadata points its authorization
+endpoint at another host could receive that host's code. So the thought (and
+`mcp login`) names the MCP server and its host next to the host the person is
+signing in at, "MCP server docs (mcp.example.com), signing in at
+auth.example.com": check that the two belong together.
+Token and registration requests do not follow redirects (a 3xx is an error);
+metadata requests follow one, to an https (or loopback) address. A token that is set by hand in the server's
+`headers` (`Authorization`) is used as it is and never replaced.
+
+- In an interactive session with a client that shows thoughts (ACP with
+  `_meta.mode` `interactive`), the server's start waits for the person: the sign-in address goes to the client as an
+  agent thought, "MCP server docs needs sign-in. Open this address in a browser
+  on this machine ...", and the session goes on when they have signed in, or
+  without the server after 3 minutes or a cancel. The browser must be on the
+  machine the agent runs on, because the redirect is to its loopback address.
+  The address holds a client id, a PKCE challenge and a state: no token.
+  The client is not asked to open it: a thought is the one thing every ACP
+  client shows, and none has a standard way to take a URL from an agent.
+  Clients checked: none by hand. The thought is tested through the agent's
+  own event stream, and `studio-agent-tui` shows thoughts (it shows a server
+  that did not start the same way); Zed and other editors were not tried, and
+  whether the address is clickable is up to the client. A session in task mode
+  (`run`, `run -json`, a studio ticket) is not offered sign-in, since nobody
+  may be there to finish it: the server is reported as needing sign-in and the
+  session goes on at once; sign in beforehand with `mcp login`.
+- By hand: `studio-agent mcp login <server>` prints the address and waits;
+  `studio-agent mcp logout <server>` deletes the tokens. The server is one
+  named in the config file's `mcp_servers` (a server only a client sent is
+  signed in to under ACP). Both are for a person at a terminal: run from the
+  model's plain commands they are refused (they need a terminal on stdin, which
+  a plain command has none of). That check is not a security boundary: a
+  command can give itself a terminal (`script -qec`). What protects the tokens
+  from the model is the emptied token directory under `--sandbox`. Under `--sandbox` the token directory is empty in the
+  box, so a command cannot read the tokens; without `--sandbox` a command runs
+  as the same user and can read the files.
+- Tokens are kept per server in `$STUDIO_AGENT_HOME/mcp-auth/`, one file named for the server's name and a hash of its
+  URL, mode 600 in a mode 700 directory, so a server moved to another URL does
+  not get the old one's token. An access token that has expired (or is
+  refused with a 401) is renewed with the refresh token, and the new ones
+  saved (a renewal request is cut off after 30 seconds). Renewal and
+  `mcp logout` take an flock on a lock file in `mcp-auth` (never deleted, and
+  never taken from a slow holder; `mcp logout` waits for it 30 seconds at most),
+  so a logout during a renewal is not undone. Renewal rereads the token file first and rereads the
+  token file first, so sessions that share a server do not spend one
+  another's rotated refresh token; a token another session already renewed is
+  used. If the file is gone (`mcp logout`), the server needs sign-in again and
+  nothing is renewed or written back. With no refresh token, the server needs
+  sign-in again.
+- A token is sent only in the `Authorization` header to its server. The model
+  never sees it, and it is written to neither the transcript, the events nor an
+  error message (a token endpoint's error shows only its `error` and
+  `error_description`).
 
 The system prompt names `mcp` and the servers' names only when there are
 servers. The prompt is written when the session starts, so a session resumed
@@ -1986,8 +2062,11 @@ page's own origin can read.
 
 The page shows what the TUI shows, laid out for touch: the reply as it streams
 (markdown), reasoning as one dim line that opens on a tap, each command as a
-card with the last three lines of its output (a tap shows all of it, and the
-files it changed as diffs), and a status line under the title with the model,
+card whose header is the command on one line (a multi-line command shows its
+first line, the first line of the body when that only starts a script, and
+`(N lines)`, as in the TUI) and with the last three lines of its output (a tap
+shows the whole command and all of the output, and the files it changed as
+diffs), and a status line under the title with the model,
 the context size and the cost. A flagged command (sessions start with
 `confirm: destructive` and `mode: interactive`) is put to you as a card with a
 button for each answer. A message sent while the agent works steers it and is
