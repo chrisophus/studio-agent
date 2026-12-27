@@ -541,7 +541,10 @@ func (s *Session) flagStmt(st *syntax.Stmt, cwd string) string {
 	}
 	for _, r := range st.Redirs {
 		switch r.Op {
-		case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll:
+		case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll, syntax.DplOut:
+			if r.Op == syntax.DplOut && (r.Word == nil || isFDTarget(wordText(r.Word))) {
+				break
+			}
 			if r.Word != nil && overwritesOutside(wordText(r.Word), cwd) {
 				return "it overwrites " + wordText(r.Word) + ", a file outside the working directory"
 			}
@@ -566,6 +569,21 @@ func (s *Session) flagStmt(st *syntax.Stmt, cwd string) string {
 		}
 	}
 	return ""
+}
+
+// isFDTarget says the word after ">&" names a file descriptor, not a file: a
+// number, "-", or a number followed by "-".
+func isFDTarget(t string) bool {
+	t = strings.TrimSuffix(t, "-")
+	if t == "" {
+		return true
+	}
+	for _, c := range t {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // overwritesOutside says target is an existing file that is not under cwd.
