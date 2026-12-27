@@ -231,3 +231,20 @@ func TestJoinHubOfKeptAgentSetsKeptNote(t *testing.T) {
 		t.Fatalf("no kept note after joining the hub: %v", err)
 	}
 }
+
+// A sharing client that joins the hub of an agent nobody asked to keep gets
+// the plain missing-key error.
+func TestJoinHubOfUnkeptAgentLeavesKeyErrorPlain(t *testing.T) {
+	s := newServer(t.Context(), sharedConfig(t))
+	t.Cleanup(func() { llm.SetKeptNote("") })
+	s.newHub()
+	t.Setenv("KEPT_NOTE_KEY", "")
+	m := llm.Model{KeyEnv: "KEPT_NOTE_KEY", Model: "m"}
+	if _, ok := s.joinHub(share.Hello{}); !ok {
+		t.Fatal("join failed")
+	}
+	_, err := m.Key()
+	if want := "KEPT_NOTE_KEY is not set (the key for model m)"; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
