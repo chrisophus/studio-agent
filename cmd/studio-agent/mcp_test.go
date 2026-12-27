@@ -221,7 +221,7 @@ func fakeOAuthMCP(t *testing.T, secret string) *httptest.Server {
 		case "/.well-known/oauth-protected-resource":
 			js(map[string]any{"resource": base + "/mcp", "authorization_servers": []string{base}})
 		case "/.well-known/oauth-authorization-server":
-			js(map[string]any{"authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "registration_endpoint": base + "/register"})
+			js(map[string]any{"authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "registration_endpoint": base + "/register", "code_challenge_methods_supported": []string{"S256"}})
 		case "/register":
 			js(map[string]any{"client_id": "c"})
 		case "/authorize":

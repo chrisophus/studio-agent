@@ -1179,7 +1179,9 @@ server's protected-resource metadata, registers itself there dynamically
 authorization endpoint with a PKCE S256 challenge and the `resource`
 parameter, receives the code on `127.0.0.1` (the `state` is checked), and
 trades it for tokens. A server that offers no dynamic registration, or no
-PKCE S256, cannot be signed in to. A token that is set by hand in the server's
+PKCE S256 in its metadata, cannot be signed in to (a legacy server with no
+metadata at all, using the fixed `/authorize` and `/token` paths, is tried
+anyway). A token that is set by hand in the server's
 `headers` (`Authorization`) is used as it is and never replaced.
 
 - Under ACP (and any session with a client that shows thoughts), the server's

@@ -391,13 +391,15 @@ func discover(ctx context.Context, hc *http.Client, serverURL, challenge string)
 	if meta.Issuer == "" {
 		meta.Issuer = issuer
 	}
-	if len(meta.CodeChallengeMethods) > 0 {
+	// The spec has a client refuse when the metadata does not list S256. The
+	// fixed-path fallback has no metadata to read, so it is exempt.
+	if ok {
 		s256 := false
 		for _, m := range meta.CodeChallengeMethods {
 			s256 = s256 || m == "S256"
 		}
 		if !s256 {
-			return meta, "", errors.New("the authorization server does not support PKCE with S256")
+			return meta, "", errors.New("the authorization server does not advertise PKCE with S256")
 		}
 	}
 	return meta, resource, nil
