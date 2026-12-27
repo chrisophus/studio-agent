@@ -243,8 +243,10 @@ command.
   an edit that puts a bare item at the top level is refused. When the transcript is edited or the session moves to another model,
   the reasoning items after the change are dropped, with the ids of the items
   beside them.
-- Not there: `search` (it uses Anthropic's search tool, so it needs an
-  Anthropic tier), `cache_ttl` (OpenAI's prompt cache has no marks), and the
+- `search` on a Responses tier is not there: it uses Anthropic's search tool
+  (`"api": "anthropic"`) or OpenRouter's (`"api": "openai"` with
+  `"search": "openrouter"`). `cache_ttl` is not there either (OpenAI's prompt
+  cache has no marks), nor are the
   requests that reuse a warm Anthropic cache (suggestions and the warm
   compaction summary). The transcript of a session cannot move between this
   format and another one.
@@ -274,9 +276,8 @@ do, and refuses a non-dumpable one its sockets and connections. There the
 protection is the sandbox's, so keep the model key out of the agent's
 environment altogether (an OpenShell provider or a relay token).
 The helpers still work: the session listens on a unix
-socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `helpers.sock` in the session directory (or in a private temporary
-directory when that path is too long for a socket), and gives commands its
-path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
+socket (from its first prompt until the session closes, so a sub-agent or job started in one turn still reaches it after the turn ends), `<home>/helpers/<session id>.sock` (or, when that path is too long for a socket, in `<temporary directory>/studio-agent-helpers-<uid>`, a folder the agent makes with mode 700 and refuses to use if it is a link, not the user's own or open to others; if that path is too long too, helpers are unavailable and the message says so). A sandboxed command sees both folders empty with only its own session's socket bound back (and still runs if that socket file has gone), so it cannot reach another session's helpers. The session gives commands
+its socket's path in `STUDIO_AGENT_SOCKET`. `ask`, `search`, `sub` and `decide` started from bash send
 their request there; the agent makes the model call with its keys, records
 the cost in the ledger, and hands back the output. A sub-agent runs inside
 the agent's process, so its commands get no keys either. If the socket cannot be bound the prompt still runs,
@@ -286,18 +287,30 @@ session (no `STUDIO_AGENT_SOCKET`), the helpers read the config and call the
 model themselves.
 
 `search [-n 5] "<query>"` searches the web: it sends the query to the cheap tier
-with Anthropic's web search server tool (`web_search_20260209`, at most 3
-searches) and prints a short list of up to `-n` results, each with a title, a
-URL and a sentence or two on what the page says about the query. Only a tier
-with `"api": "anthropic"` can run it: when the cheap tier is not one, `search`
-tries medium, then strong, and fails with "search needs an Anthropic tier" when
-none is. When the model API answers a tier with a 403 `permission_error` (a proxy
-blocks the search tool for that model), `search` tries the next tier that can
-search and notes on stderr which tier answered; if every tier is blocked, the
-error names each tier's failure. Other errors do not move on to another tier.
-The prompt lists `search` among the commands only when some tier can
-run it. Its ledger line (`"kind": "search"`) carries the tier, the number of
-`searches` and a cost of the tokens plus $0.01 per search.
+and prints a short list of up to `-n` results, each with a title, a URL and a
+sentence or two on what the page says about the query. A tier with
+`"api": "anthropic"` searches with Anthropic's web search server tool
+(`web_search_20260209`, at most 3 searches); a tier with `"api": "openai"` on
+OpenRouter searches with OpenRouter's web search server tool
+(`openrouter:web_search`, the same at most 3) when it sets
+`"search": "openrouter"`. Only those tiers can run it: when the cheap tier
+cannot, `search` tries medium, then strong, and fails with "search needs a tier
+that can search" when none can. When the model API answers a tier with a 403
+`permission_error` (a proxy blocks the search tool for that model), `search`
+tries the next tier that can search and notes on stderr which tier answered; if
+every tier is blocked, the error names each tier's failure. Other errors do not
+move on to another tier. The prompt lists `search` among the commands only when
+some tier can run it. Its ledger line (`"kind": "search"`) carries the tier, the
+number of `searches` and a cost of the tokens plus $0.01 per search on an
+Anthropic tier and $0.007 per search on OpenRouter (Exa's default engine; other
+engines OpenRouter offers cost more).
+
+```json
+{"tiers": {
+  "cheap": {"api": "openai", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
+            "model": "deepseek/deepseek-v4.1-flash-1214", "search": "openrouter"}
+}}
+```
 
 `sub` runs on the medium tier. `sub -tier strong` fails unless it has
 `-why "<reason>"`; the reason is written to the helper's line in
@@ -568,8 +581,7 @@ gate on (see "Using the agent outside a sandbox") it is `true`.
 Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 `~/.local/state/studio-agent`): `transcript.json`, `meta.json`, `ledger.jsonl`
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
-(see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and, while a prompt runs,
-`helpers.sock`. A fork starts with copies of the original's ledger, event
+(see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and a helper socket in `<home>/helpers/` while the session serves helpers. A fork starts with copies of the original's ledger, event
 log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
 original's files, so the original can be deleted (the rewrite costs the fork one
 prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
@@ -1767,7 +1779,7 @@ In the box:
   working directory is a git worktree, the session's own directory in the state
   directory (the rest of `STUDIO_AGENT_HOME` is read-only), the directory of the
   helper socket, and each `--sandbox-rw <dir>`; the git `config` and `hooks`
-  of the repository are read-only, since the agent runs git outside the box; `--sandbox-ro <dir>` adds read-only directories (a file
+  of the repository are read-only, since the agent still runs some git outside the box (the undo store); the agent's own git calls for diffs, checks, confirm facts and the `git reset --hard` check run in the session's box (a box that cannot be built means no diff or fact), and so cannot run a program the configuration names outside it; `--sandbox-ro <dir>` adds read-only directories (a file
   works too) and wins over the rest; `--sandbox-hide <path>` (repeatable, the
   path must exist) hides a path from the box: a directory is replaced by an
   empty read-only tmpfs, a file by an empty read-only file. Hides are bound

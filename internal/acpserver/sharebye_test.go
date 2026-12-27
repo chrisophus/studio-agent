@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
+	"github.com/chrisophus/studio-agent/internal/share"
 )
 
 // The app quits while a page's turn runs: the page's turn is not cancelled.
@@ -209,5 +211,40 @@ func TestByeWaitsForAPagesTurnNotForJobs(t *testing.T) {
 	case <-served:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the agent kept running for its job")
+	}
+}
+
+// A sharing client that joins an existing hub of a kept agent is told, on a
+// missing key, that the agent has its old environment.
+func TestJoinHubOfKeptAgentSetsKeptNote(t *testing.T) {
+	s := newServer(t.Context(), sharedConfig(t))
+	t.Cleanup(func() { llm.SetKeptNote("") })
+	s.newHub()
+	llm.SetKeptNote("")
+	t.Setenv("KEPT_NOTE_KEY", "")
+	m := llm.Model{KeyEnv: "KEPT_NOTE_KEY", Model: "m"}
+	s.keptAsked.Store(true)
+	if _, ok := s.joinHub(share.Hello{}); !ok {
+		t.Fatal("join failed")
+	}
+	if _, err := m.Key(); err == nil || !strings.Contains(err.Error(), "studio-agent stop <session>") {
+		t.Fatalf("no kept note after joining the hub: %v", err)
+	}
+}
+
+// A sharing client that joins the hub of an agent nobody asked to keep gets
+// the plain missing-key error.
+func TestJoinHubOfUnkeptAgentLeavesKeyErrorPlain(t *testing.T) {
+	s := newServer(t.Context(), sharedConfig(t))
+	t.Cleanup(func() { llm.SetKeptNote("") })
+	s.newHub()
+	t.Setenv("KEPT_NOTE_KEY", "")
+	m := llm.Model{KeyEnv: "KEPT_NOTE_KEY", Model: "m"}
+	if _, ok := s.joinHub(share.Hello{}); !ok {
+		t.Fatal("join failed")
+	}
+	_, err := m.Key()
+	if want := "KEPT_NOTE_KEY is not set (the key for model m)"; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }

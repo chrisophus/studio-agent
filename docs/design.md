@@ -77,7 +77,7 @@ mounts only an allowlist of system directories read-only and masks, inside
 `/etc` and `/opt`, what other users could not read (walked once per process),
 so the host's other files and the user's own key files are not there. The agent
 process stays outside it, because it holds the keys and needs the network; the
-helper socket's directory is bound back so `ask`, `search`, `sub` and `decide` still
+helper sockets live in one directory (`<home>/helpers`, or for a path too long for a socket one private folder `<tmp>/studio-agent-helpers-<uid>`, checked for owner and mode) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back (`--bind-try`, so a missing file costs only the helpers), so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
 too, and a session whose directory the sandbox refuses is not started. Commands
 cannot steer the agent across turns: the state directory is read-only except
@@ -86,7 +86,10 @@ directory) is read-only again, and so is its `undo` directory (which says what
 `/undo` writes, outside the box), so no session can be rewritten or made to name
 another directory; every file the agent writes there (command and job logs, `meta.json`, `transcript.json`, `events.jsonl`, `ledger.jsonl`, `edits/`, saved images) goes through the helpers in `internal/agent/safefile.go`, which never follow a link, replace a file through a random `O_EXCL` temporary name, and refuse a directory, a link or a file with two names (a refused write is an error in the command's output, or a `write_error` event, and `TestSessionFilesGoThroughSafeFile` fails when a new writer skips them); the git common directory is trusted only when it points back
 at the worktree; the repository's git `config` and `hooks` are read-only (the
-agent runs git outside the box, and a config could name a program to run); a
+agent runs some git outside the box, such as the undo store, and a config could name a program to run;
+its git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
+the session's box, and fails rather than run outside it when the box cannot be built;
+`TestGitCallsUseTheHelper` fails for a new direct `git` call in `agent` or `acpserver`); a
 `sub` request may name only a directory inside the session's working directory
 or a `--sandbox-rw` directory; the box has no controlling terminal; and each
 `--sandbox-hide` path (a file as an empty read-only file, a directory as an
@@ -417,6 +420,11 @@ it through a Unix socket that it opens at the detach.
 - `studio-agent stop` sends SIGTERM rather than a shutdown request over the
   socket, because connecting would take the agent from an attached client.
   SIGTERM already cancels the turns, stops the jobs and closes the sessions.
+- A kept agent reads keys from the environment it was started with, not the
+  attaching client's. When a client attaches to an agent that was asked to keep
+  running and a model's key is missing, the error adds the agent's pid, its start
+  time and `studio-agent stop <session>` (`llm.SetKeptNote`). Passing the
+  client's variables on, or comparing them, is not done.
 
 See `docs/plans/detach.md` for the steps it was built in.
 

@@ -16,8 +16,12 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/llm"
 	"github.com/chrisophus/studio-agent/internal/share"
 )
+
+// startedAt is when this agent process began serving.
+var startedAt = time.Now()
 
 // DetachMethod is the extension request a client sends before it leaves to
 // keep the agent running: when the connection then ends, the turns, forks
@@ -181,6 +185,7 @@ func (s *server) leftKept(l *link) bool {
 // its connection no longer stops the agent. The first detach starts the
 // socket a later client attaches on.
 func (s *server) detach() (any, error) {
+	s.keptAsked.Store(true)
 	if l := s.current(); l != nil {
 		l.keep.Do(func() { close(l.kept) })
 	}
@@ -298,6 +303,15 @@ func (s *server) accept(ln net.Listener) {
 	}
 }
 
+// noteKept sets the missing-key hint when a client was asked to keep this
+// agent: a client that then attaches or joins the hub meets the old environment.
+func (s *server) noteKept() {
+	if s.keptAsked.Load() {
+		llm.SetKeptNote(fmt.Sprintf("this agent (pid %d) has kept running since %s and uses the environment it was started with; stop it with `studio-agent stop <session>` and attach again to use the current one",
+			os.Getpid(), startedAt.Format(time.RFC3339)))
+	}
+}
+
 // takeOver makes l the client. The client before it, if any, is told and
 // its connection closed.
 func (s *server) takeOver(l *link) {
@@ -305,6 +319,7 @@ func (s *server) takeOver(l *link) {
 	old := s.cur
 	s.cur = l
 	s.cmu.Unlock()
+	s.noteKept()
 	s.draining.Store(false) // a new client: the last one's bye is moot
 	slog.Info("a client attached")
 	if old != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -227,7 +226,7 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if remembered {
 		return "", ""
 	}
-	reason, p := flagBuiltin(call.Command, cwd), 0.0
+	reason, p := s.flagBuiltin(call.Command, cwd), 0.0
 	by := "list"
 	var err error
 	var stage2 askResult
@@ -420,7 +419,7 @@ var dbClients = map[string]bool{
 // flagBuiltin names the rule of the built-in list that a command breaks, or
 // "" when it breaks none. The command is parsed as shell; every call in it,
 // including those in substitutions, subshells and loop bodies, is checked.
-func flagBuiltin(command, cwd string) string {
+func (s *Session) flagBuiltin(command, cwd string) string {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
 		return "the command could not be parsed: " + err.Error()
@@ -436,9 +435,9 @@ func flagBuiltin(command, cwd string) string {
 			for i, w := range n.Args {
 				words[i] = wordText(w)
 			}
-			reason = flagWords(words, cwd)
+			reason = s.flagWords(words, cwd)
 		case *syntax.Stmt:
-			reason = flagStmt(n, cwd)
+			reason = s.flagStmt(n, cwd)
 		case *syntax.BinaryCmd:
 			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
 				if n.Y.Cmd != nil && isDBClient(n.Y.Cmd) && dropSQL.MatchString(sourceOf(n.X)) {
@@ -534,7 +533,7 @@ func isDBClient(c syntax.Command) bool {
 
 // flagStmt checks a statement's redirects: a ">" onto an existing file
 // outside the working directory, and SQL fed to a database client.
-func flagStmt(st *syntax.Stmt, cwd string) string {
+func (s *Session) flagStmt(st *syntax.Stmt, cwd string) string {
 	client := st.Cmd != nil && isDBClient(st.Cmd)
 	script := ""
 	if w := callWords(st.Cmd); len(w) > 0 && shells[path.Base(w[0])] && shellReadsStdin(w[1:]) {
@@ -548,7 +547,7 @@ func flagStmt(st *syntax.Stmt, cwd string) string {
 			}
 		case syntax.Hdoc, syntax.DashHdoc:
 			if script != "" && r.Hdoc != nil {
-				if reason := flagBuiltin(wordText(r.Hdoc), cwd); reason != "" {
+				if reason := s.flagBuiltin(wordText(r.Hdoc), cwd); reason != "" {
 					return reason
 				}
 			}
@@ -557,7 +556,7 @@ func flagStmt(st *syntax.Stmt, cwd string) string {
 			}
 		case syntax.WordHdoc:
 			if script != "" && r.Word != nil {
-				if reason := flagBuiltin(wordText(r.Word), cwd); reason != "" {
+				if reason := s.flagBuiltin(wordText(r.Word), cwd); reason != "" {
 					return reason
 				}
 			}
@@ -694,7 +693,7 @@ func wordText(w *syntax.Word) string {
 	return sb.String()
 }
 
-func flagWords(w []string, cwd string) string {
+func (s *Session) flagWords(w []string, cwd string) string {
 	w = skipDecoration(w)
 	if len(w) == 0 {
 		return ""
@@ -704,15 +703,15 @@ func flagWords(w []string, cwd string) string {
 	case name == "rm":
 		return flagRm(args)
 	case name == "git":
-		return flagGit(args, cwd)
+		return s.flagGit(args, cwd)
 	case name == "eval":
-		return flagBuiltin(strings.Join(args, " "), cwd)
+		return s.flagBuiltin(strings.Join(args, " "), cwd)
 	case shells[name]:
-		return flagShellScript(args, cwd)
+		return s.flagShellScript(args, cwd)
 	case name == "xargs":
-		return flagWords(afterXargs(args), cwd)
+		return s.flagWords(afterXargs(args), cwd)
 	case name == "find":
-		return flagFind(args, cwd)
+		return s.flagFind(args, cwd)
 	case name == "dd":
 		for _, a := range args {
 			if strings.HasPrefix(a, "of=") {
@@ -805,7 +804,7 @@ var shells = map[string]bool{"bash": true, "sh": true, "zsh": true, "dash": true
 
 // flagShellScript checks the script of "bash -c script" (also -lc and the
 // like).
-func flagShellScript(args []string, cwd string) string {
+func (s *Session) flagShellScript(args []string, cwd string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "-o" || a == "-O" || a == "+o" || a == "+O" {
@@ -820,7 +819,7 @@ func flagShellScript(args []string, cwd string) string {
 		}
 		if !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c") {
 			if i+1 < len(args) {
-				return flagBuiltin(args[i+1], cwd)
+				return s.flagBuiltin(args[i+1], cwd)
 			}
 			return ""
 		}
@@ -844,13 +843,13 @@ func afterXargs(args []string) []string {
 }
 
 // flagFind checks find's -delete and the command after -exec.
-func flagFind(args []string, cwd string) string {
+func (s *Session) flagFind(args []string, cwd string) string {
 	for i, a := range args {
 		switch a {
 		case "-delete":
 			return "find -delete removes what it finds"
 		case "-exec", "-execdir", "-ok", "-okdir":
-			if r := flagWords(args[i+1:], cwd); r != "" {
+			if r := s.flagWords(args[i+1:], cwd); r != "" {
 				return "find " + a + ": " + r
 			}
 		}
@@ -1046,7 +1045,7 @@ func safeTarget(t string) bool {
 	return ok
 }
 
-func flagGit(args []string, cwd string) string {
+func (s *Session) flagGit(args []string, cwd string) string {
 	// Skip git's own options (-C dir, -c k=v) to find the subcommand.
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		if (args[0] == "-C" || args[0] == "-c") && len(args) > 1 {
@@ -1083,7 +1082,7 @@ func flagGit(args []string, cwd string) string {
 	case "filter-branch":
 		return "git filter-branch rewrites history"
 	case "reset":
-		if contains(flags, "--hard") && unpushedWork(cwd) {
+		if contains(flags, "--hard") && s.unpushedWork(cwd) {
 			return "git reset --hard would drop work that is not pushed"
 		}
 	case "checkout":
@@ -1114,18 +1113,23 @@ func flagGit(args []string, cwd string) string {
 }
 
 // unpushedWork says the work tree has uncommitted changes or commits that no
-// upstream branch has. When git cannot tell, it counts as work at risk.
-func unpushedWork(cwd string) bool {
+// upstream branch has. When git cannot tell, it counts as work at risk. Git
+// runs through GitCommand, so with --sandbox in the session's box.
+func (s *Session) unpushedWork(cwd string) bool {
+	var boxErr error // git could not be started (no box): never "nothing to lose"
 	run := func(args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = cwd
+		cmd, err := s.GitCommand(ctx, cwd, args...)
+		if err != nil {
+			boxErr = err
+			return "", err
+		}
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err
 	}
 	if _, err := run("rev-parse", "--is-inside-work-tree"); err != nil {
-		return false // git reset fails here: nothing to lose
+		return boxErr != nil // git reset fails here: nothing to lose
 	}
 	if out, err := run("status", "--porcelain"); err != nil || out != "" {
 		return true

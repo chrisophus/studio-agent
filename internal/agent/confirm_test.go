@@ -183,8 +183,8 @@ func TestFlagBuiltin(t *testing.T) {
 		{"echo hi > /nonexistent/zzz", false},
 		{"echo hi > /etc/hosts", true},
 	} {
-		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
-			t.Errorf("flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
+		if got := (*Session)(nil).flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
+			t.Errorf("(*Session)(nil).flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
 		}
 	}
 }
@@ -235,12 +235,12 @@ func TestFlagBuiltinTempFolder(t *testing.T) {
 		{"echo hi > " + filepath.Join(repo, ".git", "HEAD"), true},
 		{"bash -c 'echo hi > " + log + "'", false},
 	} {
-		if got := flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
-			t.Errorf("flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
+		if got := (*Session)(nil).flagBuiltin(tc.command, cwd) != ""; got != tc.flagged {
+			t.Errorf("(*Session)(nil).flagBuiltin(%q) flagged = %v, want %v", tc.command, got, tc.flagged)
 		}
 	}
 	t.Setenv("TMPDIR", tmp)
-	if flagBuiltin("rm -rf "+plain, cwd) != "" {
+	if (*Session)(nil).flagBuiltin("rm -rf "+plain, cwd) != "" {
 		t.Error("TMPDIR root should be exempt")
 	}
 }
@@ -270,21 +270,21 @@ func TestFlagGitResetHard(t *testing.T) {
 	}
 	git(work, "add", "a")
 	git(work, "commit", "-m", "one")
-	if flagBuiltin("git reset --hard", work) == "" {
+	if (*Session)(nil).flagBuiltin("git reset --hard", work) == "" {
 		t.Error("an unpushed commit (and no upstream) was not flagged")
 	}
 	git(work, "push", "-u", "origin", "main")
-	if r := flagBuiltin("git reset --hard", work); r != "" {
+	if r := (*Session)(nil).flagBuiltin("git reset --hard", work); r != "" {
 		t.Errorf("a clean, pushed tree was flagged: %s", r)
 	}
 	if err := os.WriteFile(filepath.Join(work, "a"), []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if flagBuiltin("git reset --hard", work) == "" {
+	if (*Session)(nil).flagBuiltin("git reset --hard", work) == "" {
 		t.Error("uncommitted changes were not flagged")
 	}
 	git(work, "commit", "-am", "two")
-	if flagBuiltin("git reset --hard HEAD~1", work) == "" {
+	if (*Session)(nil).flagBuiltin("git reset --hard HEAD~1", work) == "" {
 		t.Error("a commit ahead of upstream was not flagged")
 	}
 }
@@ -450,12 +450,12 @@ func nonTempDir(t *testing.T) string {
 func flagWithin(t *testing.T, command, cwd string) string {
 	t.Helper()
 	done := make(chan string, 1)
-	go func() { done <- flagBuiltin(command, cwd) }()
+	go func() { done <- (*Session)(nil).flagBuiltin(command, cwd) }()
 	select {
 	case got := <-done:
 		return got
 	case <-time.After(5 * time.Second):
-		t.Fatalf("flagBuiltin(%q) did not return", command)
+		t.Fatalf("(*Session)(nil).flagBuiltin(%q) did not return", command)
 		return ""
 	}
 }
@@ -713,7 +713,7 @@ func TestEveryBuiltinReasonHasARule(t *testing.T) {
 		"git clean -fd":              "git clean",
 	}
 	for cmd, rule := range want {
-		reason := flagBuiltin(cmd, cwd)
+		reason := (*Session)(nil).flagBuiltin(cmd, cwd)
 		if reason == "" {
 			t.Errorf("%q is not flagged", cmd)
 			continue

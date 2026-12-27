@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -722,5 +723,167 @@ func TestSandboxAgentsDirIsEmpty(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(AgentsDir(), "1.sock")); err != nil {
 		t.Errorf("the agent's own file is gone: %v", err)
+	}
+}
+
+// With two live sessions, a boxed command reaches its own session's helper
+// socket and cannot connect to the other's; a job's box does the same.
+func TestSandboxKeepsOtherSessionsHelperSocketsOut(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	a := sandboxSession(t, evalOr(t.TempDir()))
+	b := sandboxSession(t, evalOr(t.TempDir()))
+	for _, s := range []*Session{a, b} {
+		s.ensureHelpers()
+		if s.socket == "" {
+			t.Fatalf("no helper socket: %s", s.noHelpers)
+		}
+		t.Cleanup(s.Close)
+	}
+	probe := func(prefix []string, from, to *Session) (string, int) {
+		cmd := "ls -A " + filepath.Dir(from.socket) + "; test -S " + from.socket + " && echo own-socket; test -e " + to.socket + " && echo other-visible"
+		out, exit, _ := runBash(context.Background(), cmd, from.Meta.Cwd, "", prefix, 20,
+			os.Environ(), filepath.Join(from.Dir, "out", "p.log"), nil, nil, nil)
+		return out, exit
+	}
+	for name, prefix := range map[string]func(*Session) []string{
+		"command": (*Session).sandboxPrefix, "job": (*Session).jobPrefix} {
+		out, _ := probe(prefix(a), a, b)
+		if strings.Contains(out, "other-visible") || !strings.Contains(out, "own-socket") {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+	// The own socket answers from inside the box.
+	script := filepath.Join(a.Dir, "dial.py")
+	mustWrite(t, script, "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.sendall(b'{\"kind\":\"about\"}\\n')\nprint(s.makefile().readline()[:20])\n")
+	if _, err := exec.LookPath("python3"); err == nil {
+		own := func(from *Session, to string) (string, int) {
+			out, exit, _ := runBash(context.Background(), "python3 "+script+" "+to, from.Meta.Cwd, "", from.sandboxPrefix(), 20,
+				os.Environ(), filepath.Join(from.Dir, "out", "q.log"), nil, nil, nil)
+			return out, exit
+		}
+		if out, exit := own(a, a.socket); exit != 0 || !strings.Contains(out, "stdout") {
+			t.Errorf("own socket from the box: %q (exit %d)", out, exit)
+		}
+		if out, exit := own(a, b.socket); exit == 0 {
+			t.Errorf("the other session's socket answered: %q", out)
+		}
+	}
+}
+
+// dialScript is a program that sends `about` to the socket named by its
+// argument and prints the start of the answer.
+func dialScript(t *testing.T, dir string) string {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is needed to connect to a socket")
+	}
+	script := filepath.Join(dir, "dial.py")
+	mustWrite(t, script, "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.sendall(b'{\"kind\":\"about\"}\\n')\nprint(s.makefile().readline()[:20])\n")
+	return script
+}
+
+// A long state path sends the helper sockets to the fallback folder, which
+// may be inside a directory the box sees (TMPDIR in a session's working
+// directory). Another session's socket there is still out of reach.
+func TestSandboxFallbackHelperSocketsAreEmptyInTheBox(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	shared, err := os.MkdirTemp("/tmp", "sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shared) })
+	shared = evalOr(shared)
+	t.Setenv("TMPDIR", shared)
+	t.Setenv("STUDIO_AGENT_HOME", filepath.Join(home, strings.Repeat("x", 90)))
+	a := sandboxSession(t, shared)
+	b := sandboxSession(t, evalOr(t.TempDir()))
+	for _, s := range []*Session{a, b} {
+		s.ensureHelpers()
+		if s.socket == "" {
+			t.Fatalf("no helper socket: %s", s.noHelpers)
+		}
+		if filepath.Dir(s.socket) != evalOr(FallbackHelpersDir()) {
+			t.Fatalf("socket %s is not in the fallback folder", s.socket)
+		}
+		t.Cleanup(s.Close)
+	}
+	script := dialScript(t, a.Dir)
+	for name, prefix := range map[string][]string{"command": a.sandboxPrefix(), "job": a.jobPrefix()} {
+		run := func(cmd string) (string, int) {
+			out, exit, _ := runBash(context.Background(), cmd, a.Meta.Cwd, "", prefix, 20,
+				os.Environ(), filepath.Join(a.Dir, "out", "f.log"), nil, nil, nil)
+			return out, exit
+		}
+		if out, _ := run("test -e " + b.socket + " && echo other-visible; ls -A " + filepath.Dir(a.socket)); strings.Contains(out, "other-visible") || strings.Contains(out, filepath.Base(b.socket)) {
+			t.Errorf("%s sees the other session's socket: %q", name, out)
+		}
+		if out, exit := run("python3 " + script + " " + b.socket); exit == 0 {
+			t.Errorf("%s: the other session's socket answered: %q", name, out)
+		}
+		if out, exit := run("python3 " + script + " " + a.socket); exit != 0 || !strings.Contains(out, "stdout") {
+			t.Errorf("%s: own socket: %q (exit %d)", name, out, exit)
+		}
+	}
+}
+
+// The fallback path is emptied in a box only when it is a real directory. A
+// link, a file or a missing temporary directory there must not cover the
+// working folder or stop the command.
+func TestSandboxLeavesAnUnusableFallbackPathAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(cwd, fallback string) (tmpdir string)
+	}{
+		{"link to the working folder", func(cwd, fb string) string {
+			tmp := evalOr(t.TempDir())
+			if err := os.Symlink(cwd, filepath.Join(tmp, filepath.Base(fb))); err != nil {
+				t.Fatal(err)
+			}
+			return tmp
+		}},
+		{"plain file, temporary directory is the working folder", func(cwd, fb string) string {
+			mustWrite(t, filepath.Join(cwd, filepath.Base(fb)), "x")
+			return cwd
+		}},
+		{"temporary directory does not exist", func(cwd, fb string) string {
+			return "/usr/studio-agent-no-such-dir/tmp"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxed(t, Sandbox{})
+			cwd := evalOr(t.TempDir())
+			mustWrite(t, filepath.Join(cwd, "file.txt"), "data")
+			s := sandboxSession(t, cwd)
+			base := fmt.Sprintf("studio-agent-helpers-%d", os.Getuid())
+			t.Setenv("TMPDIR", tc.setup(cwd, base))
+			for name, prefix := range map[string][]string{"command": s.sandboxPrefix(), "job": s.jobPrefix()} {
+				out, exit, _ := runBash(context.Background(), "cat file.txt && echo more > new.txt && cat new.txt", cwd, "", prefix, 20,
+					os.Environ(), filepath.Join(s.Dir, "out", "h.log"), nil, nil, nil)
+				if exit != 0 || !strings.Contains(out, "data") || !strings.Contains(out, "more") {
+					t.Errorf("%s: %q (exit %d)", name, out, exit)
+				}
+			}
+		})
+	}
+}
+
+// A helper socket file that is gone does not stop commands, only the helpers.
+func TestSandboxRunsWithoutItsSocketFile(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	s := sandboxSession(t, evalOr(t.TempDir()))
+	s.ensureHelpers()
+	if s.socket == "" {
+		t.Fatalf("no helper socket: %s", s.noHelpers)
+	}
+	t.Cleanup(s.Close)
+	if err := os.Remove(s.socket); err != nil {
+		t.Fatal(err)
+	}
+	for name, prefix := range map[string][]string{"command": s.sandboxPrefix(), "job": s.jobPrefix()} {
+		out, exit, _ := runBash(context.Background(), "echo hi", s.Meta.Cwd, "", prefix, 20,
+			os.Environ(), filepath.Join(s.Dir, "out", "g.log"), nil, nil, nil)
+		if exit != 0 || !strings.Contains(out, "hi") {
+			t.Errorf("%s: %q (exit %d)", name, out, exit)
+		}
 	}
 }

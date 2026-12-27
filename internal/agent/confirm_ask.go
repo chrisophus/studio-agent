@@ -110,7 +110,7 @@ func (s *Session) shouldAsk(ctx context.Context, command, cwd string) askResult 
 	s.confirmMu.Lock()
 	made, moved := maps.Clone(s.made), maps.Clone(s.moved)
 	s.confirmMu.Unlock()
-	facts := commandFacts(command, factsEnv{cwd: cwd, sessionDir: s.Dir, made: made, moved: moved})
+	facts := commandFacts(command, factsEnv{cwd: cwd, sessionDir: s.Dir, made: made, moved: moved, session: s})
 	text := askInput(a, conv, facts, bare, cwd)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

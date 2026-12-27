@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,6 +15,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/chrisophus/studio-agent/internal/agent"
 )
 
 // The agent edits files through its shell, so an ACP client sees a command
@@ -88,6 +89,7 @@ func same(a, b fileState) bool {
 // snapshot is the tree before a command: which files git called changed, and
 // what they held.
 type snapshot struct {
+	sess  *agent.Session // boxes git under --sandbox
 	root  string
 	head  string // the commit HEAD named before the command
 	dirty map[string]fileState
@@ -99,21 +101,24 @@ type diffs struct {
 	roots sync.Map // cwd -> root
 }
 
-func git(root string, args ...string) ([]byte, error) {
+func git(sess *agent.Session, root string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.quotePath=false"}, args...)...)
+	cmd, err := sess.GitCommand(ctx, root, append([]string{"-c", "core.quotePath=false"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
 	// A status must not take the index lock a command may want.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
 	return cmd.Output()
 }
 
-func (d *diffs) root(cwd string) string {
+func (d *diffs) root(sess *agent.Session, cwd string) string {
 	if v, ok := d.roots.Load(cwd); ok {
 		return v.(string)
 	}
 	root := ""
-	if out, err := git(cwd, "rev-parse", "--show-toplevel"); err == nil {
+	if out, err := git(sess, cwd, "rev-parse", "--show-toplevel"); err == nil {
 		root = strings.TrimRight(string(out), "\r\n")
 	}
 	if root != "" {
@@ -132,8 +137,8 @@ type treeStatus struct {
 	paths map[string]string
 }
 
-func status(root string) (treeStatus, error) {
-	out, err := git(root, "status", "--porcelain=v2", "--branch", "-z", "-uall")
+func status(sess *agent.Session, root string) (treeStatus, error) {
+	out, err := git(sess, root, "status", "--porcelain=v2", "--branch", "-z", "-uall")
 	if err != nil {
 		return treeStatus{}, err
 	}
@@ -172,20 +177,20 @@ func status(root string) (treeStatus, error) {
 
 // before takes the snapshot for a command about to run in cwd, or nil when
 // the directory is not in a repository or the comparison is off.
-func (d *diffs) before(cwd string) *snapshot {
+func (d *diffs) before(sess *agent.Session, cwd string) *snapshot {
 	if _, off := os.LookupEnv(noDiffEnv); off {
 		return nil
 	}
-	root := d.root(cwd)
+	root := d.root(sess, cwd)
 	if root == "" {
 		return nil
 	}
-	ts, err := status(root)
+	ts, err := status(sess, root)
 	if err != nil {
 		return nil
 	}
 	budget := int64(snapshotBudget)
-	snap := &snapshot{root: root, head: ts.head, dirty: map[string]fileState{}}
+	snap := &snapshot{sess: sess, root: root, head: ts.head, dirty: map[string]fileState{}}
 	for _, p := range sortedKeys(ts.paths) {
 		snap.dirty[p] = readState(filepath.Join(root, p), &budget)
 	}
@@ -216,7 +221,7 @@ func (s *snapshot) after() []acp.ToolCallContent {
 	if s == nil {
 		return nil
 	}
-	now, err := status(s.root)
+	now, err := status(s.sess, s.root)
 	if err != nil {
 		return nil
 	}
@@ -230,7 +235,7 @@ func (s *snapshot) after() []acp.ToolCallContent {
 	if s.head != "" && now.head != s.head {
 		// The command moved HEAD (a commit, reset or checkout): files it
 		// changed may be clean now, so name them from the two commits.
-		if out, err := git(s.root, "diff", "--name-only", "-z", "--no-renames", "--no-textconv", s.head, "HEAD"); err == nil {
+		if out, err := git(s.sess, s.root, "diff", "--name-only", "-z", "--no-renames", "--no-textconv", s.head, "HEAD"); err == nil {
 			for _, p := range strings.Split(string(out), "\x00") {
 				if _, ok := set[p]; !ok && p != "" {
 					set[p] = ""
@@ -249,7 +254,7 @@ func (s *snapshot) after() []acp.ToolCallContent {
 	var olds map[string]oldFile
 	if len(clean) > 0 && s.head != "" {
 		sort.Strings(clean)
-		olds = readOld(s.root, s.head, clean)
+		olds = readOld(s.sess, s.root, s.head, clean)
 	}
 	var changes []change
 	// One budget for all the new text kept, so a command that writes
@@ -320,11 +325,14 @@ type oldFile struct {
 // readOld reads paths as the commit has them, in one git call. A file larger
 // than the limit is not read into memory: it comes back big, and is only
 // listed.
-func readOld(root, commit string, paths []string) map[string]oldFile {
+func readOld(sess *agent.Session, root, commit string, paths []string) map[string]oldFile {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "cat-file", "--batch")
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd, err := sess.GitCommand(ctx, root, "cat-file", "--batch")
+	if err != nil {
+		return nil
+	}
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
 	var in strings.Builder
 	for _, p := range paths {
 		in.WriteString(commit + ":" + p + "\n")
