@@ -1,6 +1,6 @@
 module github.com/chrisophus/studio-agent
 
-go 1.26.8
+go 1.26.12
 
 require (
 	charm.land/bubbles/v2 v2.2.2
