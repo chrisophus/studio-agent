@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,43 +258,6 @@ func TestOpenSideThreadsUsesTheLedgerOnlyForUntrackedForks(t *testing.T) {
 	}
 }
 
-// pythonRewrite rewrites the transcript of dir the way Python's json.dump
-// does (no HTML escaping, non-ASCII as \uXXXX), after shortening message 2.
-// It is done in Go so the test runs without python3.
-func pythonRewrite(t *testing.T, dir string) {
-	t.Helper()
-	p := filepath.Join(dir, "transcript.json")
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m []map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	m[2]["content"].([]any)[0].(map[string]any)["content"] = "(short)"
-	var buf strings.Builder
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(m); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	for _, r := range strings.TrimSpace(buf.String()) {
-		if r < 0x80 {
-			out.WriteRune(r)
-		} else if r >= 0x10000 {
-			r -= 0x10000
-			out.WriteString(fmt.Sprintf("\\u%04x\\u%04x", 0xd800+(r>>10), 0xdc00+(r&0x3ff)))
-		} else {
-			out.WriteString(fmt.Sprintf("\\u%04x", r))
-		}
-	}
-	if err := os.WriteFile(p, []byte(out.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestForkPointSurvivesAPythonEditBeforeIt(t *testing.T) {
 	f := fakellm.New(t, fakellm.Step{Commands: []string{"echo hi"}}, fakellm.Step{Text: "fix <b> & café"}, fakellm.Step{Text: "side"})
 	s := newSession(t, f)
@@ -309,7 +271,9 @@ func TestForkPointSurvivesAPythonEditBeforeIt(t *testing.T) {
 	if _, err := fork.Prompt(context.Background(), "side", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	pythonRewrite(t, fork.Dir)
+	pythonDump(t, fork.Dir, func(m []map[string]any) {
+		m[2]["content"].([]any)[0].(map[string]any)["content"] = "(short)"
+	})
 	again, err := Load(fork.cfg, fork.Dir)
 	if err != nil {
 		t.Fatal(err)
@@ -334,5 +298,30 @@ func TestForkPointAcceptsAMarkOfRawBytes(t *testing.T) {
 	s.messages = append([]json.RawMessage{s.messages[0]}, s.messages...)
 	if at, known := s.forkPoint(); at != 3 || !known {
 		t.Errorf("fork point from a raw-bytes mark = %d, %v", at, known)
+	}
+}
+
+// A Python round-trip that changes nothing must not lose the fork point either.
+func TestForkPointSurvivesAPythonRoundTrip(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "fix <b> & café"}, fakellm.Step{Text: "side"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := ForkSaved(s.cfg, s, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fork.Prompt(context.Background(), "side", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := fork.forkPoint()
+	pythonDump(t, fork.Dir, nil)
+	again, err := Load(fork.cfg, fork.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, known := again.forkPoint(); at != want || !known {
+		t.Errorf("fork point after a Python round-trip = %d, %v, want %d", at, known, want)
 	}
 }
