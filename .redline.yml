@@ -4,3 +4,16 @@ context:
     command: gorefactor
     args: ["context", "--changed", "{{base}}", "--json"]
     scope: ["**/*.go"]
+  # docs/design.md states the refusals and invariants of opening, resuming,
+  # loading and holding a session. Include it whenever a diff touches that
+  # code, so a reviewer checks that every caller of the shared function
+  # enforces them (the held-session check lives in agent.LoadForWrite).
+  - name: design-doc-sessions
+    command: cat
+    args: ["docs/design.md"]
+    scope:
+      - "internal/agent/held*.go"
+      - "internal/agent/agent.go"
+      - "internal/acpserver/**/*.go"
+      - "cmd/studio-agent/*.go"
+      - "cmd/studio-agent-tui/resume.go"
