@@ -442,7 +442,7 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	}
 	// A git directory that is a mount point of its own cannot be renamed away
 	// to swap in one with another config.
-	if fi, err := os.Stat(filepath.Join(cwd, ".git")); err == nil && fi.IsDir() {
+	if realDir(filepath.Join(cwd, ".git")) {
 		rw = append(rw, filepath.Join(cwd, ".git"))
 	}
 	// The state directory is read-only except this session's own directory:
@@ -490,6 +490,9 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	for _, d := range rw {
 		args = append(args, "--bind", d, d)
 	}
+	for _, d := range dirsAbove(rw, slices.Concat(rw, roFiles, sb.RO, sb.Hide)) {
+		args = append(args, "--bind", d, d)
+	}
 	for _, d := range append(roFiles, sb.RO...) {
 		args = append(args, "--ro-bind", d, d)
 	}
@@ -535,6 +538,32 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// is an empty tmpfs where the unresolved path may not exist.
 	args = append(args, "--chdir", cwd)
 	return append([]string{"bwrap"}, append(args, "--")...)
+}
+
+// dirsAbove are the directories between a writable directory and a path inside
+// it that has a mount of its own, outermost first. A command could rename one
+// of them, and the next box would then mount at a path where something else
+// is: a hidden file would show at its new place, or a link would lead the
+// mount to another directory. A mount point cannot be renamed, so each is
+// bound over itself.
+func dirsAbove(writable, mounts []string) []string {
+	var out []string
+	for _, m := range mounts {
+		for d := filepath.Dir(m); d != "/" && d != "."; d = filepath.Dir(d) {
+			inside := slices.ContainsFunc(writable, func(w string) bool { return d != w && within(d, w) })
+			if inside && !slices.Contains(writable, d) && realDir(d) {
+				out = append(out, d)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// realDir reports whether p is a directory and not a link to one.
+func realDir(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.IsDir()
 }
 
 // fallbackBoxDir is the fallback helpers folder when a box should empty it:
@@ -644,14 +673,15 @@ func gitLinkedDirs(dir string) (common, gitDir string) {
 // code: the config (core.fsmonitor, core.hooksPath, filters) and the hooks of
 // the working directory's repository and of its common directory. They are
 // bound read-only. Only those that exist are listed; a hooks directory that
-// does not exist yet cannot be protected.
+// does not exist yet cannot be protected. A link is left out: a command may have
+// made it, and binding it would follow it.
 func gitConfigPaths(cwd, common, gitDir string) []string {
 	var out []string
 	dotGit := filepath.Join(cwd, ".git")
-	if fi, err := os.Stat(dotGit); err == nil {
+	if fi, err := os.Lstat(dotGit); err == nil {
 		if fi.IsDir() {
 			out = append(out, gitProtectedIn(dotGit)...)
-		} else {
+		} else if fi.Mode().IsRegular() {
 			// A linked worktree's .git file points at its git directory.
 			out = append(out, dotGit)
 		}
@@ -667,7 +697,7 @@ func gitConfigPaths(cwd, common, gitDir string) []string {
 func gitProtectedIn(gitDir string) []string {
 	var out []string
 	for _, name := range []string{"config", "config.worktree", "hooks"} {
-		if _, err := os.Stat(filepath.Join(gitDir, name)); err == nil {
+		if fi, err := os.Lstat(filepath.Join(gitDir, name)); err == nil && fi.Mode()&os.ModeSymlink == 0 {
 			out = append(out, filepath.Join(gitDir, name))
 		}
 	}

@@ -1788,7 +1788,9 @@ In the box:
   another hide is dropped (it is already empty), and a session
   whose working directory is inside a hidden directory is refused, as is a
   hide that is or holds the state directory or the temporary directory (the
-  session files and helper socket live there);
+  session files and helper socket live there). A directory above a
+  `--sandbox-hide`, `--sandbox-ro` or `--sandbox-rw` path that lies inside a
+  writable directory cannot be renamed or removed by a command;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that are not in a mounted system directory (under your home
   directory, `/srv`, `/var`, ...) are bound read-only, found from `PATH` with
@@ -1819,7 +1821,7 @@ directory you bind back, since the masks cover only `/etc` and `/opt` (a
 secret kept at mode 644 there, or in `/usr`, is not hidden); anything writable (the working directory, the
 session's directory, the `--sandbox-rw` directories) can be changed or deleted
 (a repository's other files under `.git`, and a `hooks` directory that does not
-exist yet, are not protected, and a `.gitattributes` or file in the work tree
+exist yet or is a link, are not protected, and a `.gitattributes` or file in the work tree
 is read by git outside the box); a `sub` helper request from a command may only
 name a directory inside the working directory or a `--sandbox-rw` directory; and what is read-only can still be read.
 Outside the home directory that is everything the user can read, such as key

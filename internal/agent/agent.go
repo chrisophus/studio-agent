@@ -1209,7 +1209,6 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	s.browserFor(ctx, calls, ev)
 	env := s.env()
 	first := agentDir()
-	prefix := s.sandboxPrefix()
 	var started []int
 	for i, call := range calls {
 		switch {
@@ -1262,6 +1261,9 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
 					fg := newFgCmd()
 					s.addFg(fg)
+					// Planned now, not once for the reply: an earlier call may
+					// have changed what the box's paths lead to.
+					prefix := s.sandboxPrefix()
 					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, prefix, s.timeout(call), env, log, progress, fg, s.adoptJob)
 					s.delFg(fg)
 					s.settleMakes(madeP, movedP, exit)

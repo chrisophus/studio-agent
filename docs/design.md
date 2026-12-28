@@ -94,7 +94,7 @@ the session's box, and fails rather than run outside it when the box cannot be b
 or a `--sandbox-rw` directory; the box has no controlling terminal; and each
 `--sandbox-hide` path (a file as an empty read-only file, a directory as an
 empty tmpfs) is bound after every other mount so none can uncover it, with a
-working directory inside one refused. Outside home the box reads the whole
+working directory inside one refused. The box is planned for each command as it starts, not once for a reply, and every directory between a writable directory and a mount inside it is a mount of its own (`dirsAbove`), so no command can rename it and have a later box hide, protect or open another path (`TestSandboxDirectoriesAboveProtectedPathsStay`, `TestSandboxWorktreePathCannotBeRedirected`). Outside home the box reads the whole
 file system otherwise, so key files must be named.
 
 What the sandbox needs:
