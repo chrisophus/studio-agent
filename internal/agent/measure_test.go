@@ -31,7 +31,7 @@ func TestEditEventCountsWhatWasRemoved(t *testing.T) {
 		fakellm.Step{Text: "ok", Usage: u(0, 100, 200)},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	// The conversation before the edit is kept, with what the edit removed.
@@ -109,7 +109,7 @@ func TestRereadAfterAnEdit(t *testing.T) {
 		fakellm.Step{Text: "ok"},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	r := rereads(t, s)
@@ -131,7 +131,7 @@ func TestRereadSurvivesANewProcess(t *testing.T) {
 		fakellm.Step{Text: "ok"},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	s2, err := Load(s.cfg, s.Dir)
@@ -153,7 +153,7 @@ func TestNoRereadWithoutAnEdit(t *testing.T) {
 		fakellm.Step{Text: "ok"},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	if r := rereads(t, s); len(r) != 0 {

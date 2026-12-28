@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -54,7 +53,7 @@ func (s *Session) checkAutoSub(ctx context.Context, n int, first json.RawMessage
 	}
 	start := 0
 	for i := len(s.messages) - 1; i >= 0; i-- {
-		if bytes.Equal(s.messages[i], first) {
+		if sameJSON(s.messages[i], first) {
 			start = i
 			break
 		}

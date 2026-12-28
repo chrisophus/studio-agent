@@ -96,7 +96,7 @@ EOF`
 		fakellm.Step{Text: "ok"},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	events := readEvents(t, s)
@@ -193,7 +193,7 @@ func TestEditUnsettledWhenTheNextCallFails(t *testing.T) {
 		fakellm.Step{Status: 502, Body: "bad gateway"},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err == nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err == nil {
 		t.Fatal("want the 502")
 	}
 	events := readEvents(t, s)
