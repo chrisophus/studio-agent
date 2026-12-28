@@ -619,7 +619,7 @@ function update(v, u) {
       addContent(v.cur, u.content);
       break;
     case 'agent_message_chunk':
-      if (u.content && u.content.type === 'text') streamText(v, 'agent', u.content.text);
+      if (u.content && u.content.type === 'text') streamText(v, 'agent', u.content.text, u.messageId);
       break;
     case 'agent_thought_chunk':
       if (u.content && u.content.type === 'text') streamText(v, 'thought', u.content.text);
@@ -645,8 +645,14 @@ function update(v, u) {
   }
 }
 
-// streamText adds text to the reply or the reasoning being written.
-function streamText(v, kind, text) {
+// streamText adds text to the reply or the reasoning being written. A reply
+// with an id is found by it, so a note added while it is written does not cut
+// it in two, and the next reply starts an entry of its own.
+function streamText(v, kind, text, id) {
+  if (id && v.replyId === id) {
+    v.cur = v.reply;
+    v.curKind = kind;
+  } else if (id) endStream(v);
   if (v.curKind !== kind) {
     if (kind === 'agent') v.cur = add(v, h('div', 'agent'));
     else {
@@ -656,6 +662,7 @@ function streamText(v, kind, text) {
     }
     v.cur.raw = '';
     v.curKind = kind;
+    if (id) { v.reply = v.cur; v.replyId = id; }
   }
   v.cur.raw += text;
   paint(v, v.cur, kind);

@@ -462,7 +462,8 @@ studio-agent stop <session>                   # end the agent kept running for t
 `session/new` (with `systemPrompt` in append mode), `session/prompt`,
 `session/cancel`, `session/load`, `session/resume`, `session/list`,
 `session/close` and `session/delete`. Text and reasoning stream as message and
-thought chunks, and each bash call is a `tool_call` of kind `execute`.
+thought chunks, and each bash call is a `tool_call` of kind `execute`. The message
+chunks of one model reply carry one `messageId`, and the next reply a new one.
 `session/new`, `session/load` and `session/resume` answer with two session config
 options, and `session/set_config_option` changes them between prompts: `model`
 (one value per configured tier, named `<tier>: <model id>`; `auto` is not
