@@ -133,10 +133,12 @@ func TestGitCommandWithoutSandbox(t *testing.T) {
 // TestGitCallsUseTheHelper fails when git is started in these packages
 // without Session.GitCommand. The calls that remain are named here with why.
 func TestGitCallsUseTheHelper(t *testing.T) {
-	skip := map[string]bool{
-		"sandbox.go": true, // rev-parse before a box exists, to build it
-		"undo.go":    true, // the undo store: runs with a git directory of its own and never reads the repository's configuration (TestUndoNeverReadsTheRepositoryConfiguration)
-		"gitbox.go":  true, // the helper
+	// Each reason must name a test that exercises the file's git calls under
+	// the property protected (checkSkipReasons fails when it does not exist).
+	skip := map[string]string{
+		"sandbox.go": "rev-parse before a box exists, to build it; a forged .git pointer is ignored (TestSandboxIgnoresForgedGitPointer)",
+		"undo.go":    "the undo store: runs with a git directory of its own and never reads the repository's configuration (TestUndoNeverReadsTheRepositoryConfiguration, TestUndoInASha256Repository)",
+		"gitbox.go":  "the helper (TestGitCommandBoxRefusal)",
 	}
 	checkNoDirectGit(t, ".", skip)
 	checkNoDirectGit(t, filepath.Join("..", "acpserver"), nil)

@@ -495,3 +495,38 @@ func TestSandboxUndoSplitIndex(t *testing.T) {
 	holds(t, proj, "a.txt", "x\n")
 	holds(t, proj, "new.txt", "")
 }
+
+// A repository whose object names are SHA-256 hashes: the turn is recorded and
+// undone, and info/exclude still leaves its files out.
+func TestUndoInASha256Repository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatal("no git")
+	}
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo theirs > a.txt; echo x > secret.log; echo n > new.txt"}},
+		fakellm.Step{Text: "done"})
+	s := newSession(t, f)
+	s.Meta.Mode = ModeInteractive
+	dir := s.Meta.Cwd
+	if out, err := exec.Command("git", "init", "-q", "--object-format=sha256", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git cannot make a sha256 repository: %v: %s", err, out)
+	}
+	if got := strings.TrimSpace(undoRun(t, dir, "rev-parse", "--show-object-format")); got != "sha256" {
+		t.Fatalf("object format %q", got)
+	}
+	putIn(t, dir, "a.txt", "one\n")
+	undoRun(t, dir, "add", "-A")
+	undoRun(t, dir, "commit", "-qm", "first")
+	putIn(t, dir, ".git/info/exclude", "*.log\n")
+	ask(t, s, "change")
+	res, err := s.Undo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Files, ",") != "a.txt,new.txt" {
+		t.Errorf("files %v", res.Files)
+	}
+	holds(t, dir, "a.txt", "one\n")
+	holds(t, dir, "new.txt", "")
+	holds(t, dir, "secret.log", "x\n")
+}

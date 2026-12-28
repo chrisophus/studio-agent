@@ -89,7 +89,7 @@ at the worktree; the repository's git `config` and `hooks` are read-only (a conf
 the undo store runs git with a git directory of its own in the session's `undo` directory, as `GIT_DIR`, with the repository's root as `GIT_WORK_TREE` and its objects as an alternate, so the repository's `config` is never read by those calls, and what it needs from the repository (root, index, objects, `HEAD`, `info/exclude`) it asks through `Session.GitCommand` or reads as a file (`TestUndoNeverReadsTheRepositoryConfiguration`). With `--sandbox` those files (`info/exclude`, `sharedindex.*`, `index`) are read in the box, since commands can write the git directory and leave a link there: the agent copies only what a command could read itself (a file the box cannot read counts as missing; for `index` the turn is not recorded) (`TestUndoDoesNotCopyWhatTheBoxCannotRead`);
 its other git calls for diffs, checks and confirm facts go through `Session.GitCommand`, which runs them in
 the session's box, and fails rather than run outside it when the box cannot be built;
-`TestGitCallsUseTheHelper` fails for a new direct `git` call in `agent` or `acpserver`); a
+`TestGitCallsUseTheHelper` fails for a new direct `git` call in `agent` or `acpserver`, and for a skipped file whose reason does not name an existing test that exercises it, such as `TestUndoInASha256Repository` for the undo store); a
 `sub` request may name only a directory inside the session's working directory
 or a `--sandbox-rw` directory; the box has no controlling terminal; and each
 `--sandbox-hide` path (a file as an empty read-only file, a directory as an
