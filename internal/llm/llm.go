@@ -53,8 +53,8 @@ type Model struct {
 	// default) or "1h", for sessions whose commands run longer than five
 	// minutes. Only Anthropic tiers take it.
 	CacheTTL string `json:"cache_ttl,omitempty"`
-	// Search is "openrouter" to let an "api": "openai" tier on OpenRouter
-	// search the web with its web_search server tool.
+	// Search is "openrouter" to let an "api": "openai" or "responses" tier on
+	// OpenRouter search the web with its web_search server tool.
 	Search string `json:"search,omitempty"`
 	// ContextLimit is this tier's own context limit in tokens; it wins over
 	// the config's context_limit. Zero means the config's.
@@ -444,7 +444,7 @@ func (m Model) FeePerSearch() float64 {
 }
 
 // CheckSearch refuses a search setting other than "openrouter", and that on
-// any tier but an "api": "openai" one.
+// any tier but an "api": "openai" or "responses" one.
 func (m Model) CheckSearch(tier string) error {
 	if m.Search == "" {
 		return nil
@@ -452,8 +452,8 @@ func (m Model) CheckSearch(tier string) error {
 	if m.Search != OpenRouterSearch {
 		return fmt.Errorf("tier %s: search %q is not %q", tier, m.Search, OpenRouterSearch)
 	}
-	if m.API != "openai" {
-		return fmt.Errorf(`tier %s: search %q applies only to "api": "openai" tiers (this one is %q)`, tier, m.Search, m.API)
+	if m.API != "openai" && m.API != "responses" {
+		return fmt.Errorf(`tier %s: search %q applies only to "api": "openai" and "responses" tiers (this one is %q)`, tier, m.Search, m.API)
 	}
 	return nil
 }

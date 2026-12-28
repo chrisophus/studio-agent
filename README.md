@@ -243,11 +243,9 @@ command.
   an edit that puts a bare item at the top level is refused. When the transcript is edited or the session moves to another model,
   the reasoning items after the change are dropped, with the ids of the items
   beside them.
-- `search` on a Responses tier is not there: it uses Anthropic's search tool
-  (`"api": "anthropic"`) or OpenRouter's (`"api": "openai"` with
-  `"search": "openrouter"`). `cache_ttl` is not there either (OpenAI's prompt
-  cache has no marks), nor are the
-  requests that reuse a warm Anthropic cache (suggestions and the warm
+- `search` works on a Responses tier only through OpenRouter, with
+  `"search": "openrouter"`. `cache_ttl` is not there (OpenAI's prompt cache has
+  no marks), nor are the requests that reuse a warm Anthropic cache (suggestions and the warm
   compaction summary). The transcript of a session cannot move between this
   format and another one.
 - The price table knows only `gpt-6-luna`; give any other model a `price`, or
@@ -290,8 +288,8 @@ model themselves.
 and prints a short list of up to `-n` results, each with a title, a URL and a
 sentence or two on what the page says about the query. A tier with
 `"api": "anthropic"` searches with Anthropic's web search server tool
-(`web_search_20260209`, at most 3 searches); a tier with `"api": "openai"` on
-OpenRouter searches with OpenRouter's web search server tool
+(`web_search_20260209`, at most 3 searches); a tier with `"api": "openai"` or
+`"responses"` on OpenRouter searches with OpenRouter's web search server tool
 (`openrouter:web_search`, the same at most 3) when it sets
 `"search": "openrouter"`. Only those tiers can run it: when the cheap tier
 cannot, `search` tries medium, then strong, and fails with "search needs a tier

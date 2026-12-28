@@ -86,13 +86,15 @@ func TestCacheTTL(t *testing.T) {
 }
 
 func TestSearchSetting(t *testing.T) {
-	c := load(t, `{"tiers": {"cheap": {"api": "openai", "base_url": "http://r", "model": "m", "search": "openrouter"}}}`)
-	if got := c.Tiers["cheap"].Search; got != llm.OpenRouterSearch {
-		t.Errorf("search = %q", got)
+	for _, api := range []string{"openai", "responses"} {
+		c := load(t, `{"tiers": {"cheap": {"api": "`+api+`", "base_url": "http://r", "model": "m", "search": "openrouter"}}}`)
+		if got := c.Tiers["cheap"].Search; got != llm.OpenRouterSearch {
+			t.Errorf("%s: search = %q", api, got)
+		}
 	}
 	for _, tc := range []struct{ body, want string }{
 		{`{"tiers": {"cheap": {"api": "openai", "base_url": "http://r", "model": "m", "search": "exa"}}}`, `tier cheap: search "exa" is not "openrouter"`},
-		{`{"tiers": {"cheap": {"api": "anthropic", "model": "m", "search": "openrouter"}}}`, `tier cheap: search "openrouter" applies only to "api": "openai" tiers`},
+		{`{"tiers": {"cheap": {"api": "anthropic", "model": "m", "search": "openrouter"}}}`, `tier cheap: search "openrouter" applies only to "api": "openai" and "responses" tiers`},
 	} {
 		p := filepath.Join(t.TempDir(), "config.json")
 		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {

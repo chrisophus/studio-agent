@@ -195,6 +195,28 @@ func (c *responsesClient) Send(ctx context.Context, system string, messages []js
 	if n := outputLimit(ctx, c.m.MaxTokens); n > 0 {
 		body["max_output_tokens"] = n
 	}
+	return c.respond(ctx, body, ev)
+}
+
+// Search asks the model to answer query through OpenRouter's web_search
+// server tool, as openaiClient's Search does.
+func (c *responsesClient) Search(ctx context.Context, system, query string, maxUses int) (*Reply, error) {
+	body := map[string]any{"model": c.m.Model, "input": []json.RawMessage{c.UserMessage(query, nil)}, "store": false,
+		"tools": []any{openRouterSearchTool(maxUses)}}
+	if system != "" {
+		body["instructions"] = system
+	}
+	n := outputLimit(ctx, c.m.MaxTokens)
+	if n <= 0 {
+		n = searchMaxTokens
+	}
+	body["max_output_tokens"] = n
+	return c.respond(ctx, body, Events{})
+}
+
+// respond posts a Responses request and reads the reply, streamed or whole,
+// as the tier's "stream" setting asks.
+func (c *responsesClient) respond(ctx context.Context, body map[string]any, ev Events) (*Reply, error) {
 	stream := c.m.Stream != "off"
 	if stream {
 		body["stream"] = true
@@ -228,13 +250,17 @@ func (c *responsesClient) Send(ctx context.Context, system string, messages []js
 	return reply, err
 }
 
-// responsesUsage is the Responses format's token counts.
+// responsesUsage is the Responses format's token counts. ServerTools is
+// OpenRouter's report of the server tools it ran for the request.
 type responsesUsage struct {
 	Input   int64 `json:"input_tokens"`
 	Output  int64 `json:"output_tokens"`
 	Details struct {
 		Cached int64 `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+	ServerTools *struct {
+		WebSearchRequests int `json:"web_search_requests"`
+	} `json:"server_tool_use_details"`
 }
 
 func (u responsesUsage) usage() Usage {
@@ -298,6 +324,9 @@ func (it responsesItem) call() ToolCall {
 // reply is r as the loop sees it.
 func (r *responsesBody) reply() *Reply {
 	reply := &Reply{Usage: r.Usage.usage()}
+	if r.Usage.ServerTools != nil {
+		reply.Searches = r.Usage.ServerTools.WebSearchRequests
+	}
 	var text, refusal strings.Builder
 	for _, raw := range r.Output {
 		var it responsesItem

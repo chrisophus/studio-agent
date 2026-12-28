@@ -161,7 +161,7 @@ func helperSearch(ctx context.Context, cfg *config.Config, dir string, req Helpe
 		}
 	}
 	if len(tiers) == 0 {
-		return HelperResult{}, fmt.Errorf("search needs a tier that can search: an \"api\": \"anthropic\" tier, or an \"api\": \"openai\" tier with \"search\": \"openrouter\" (none of the cheap, medium or strong tiers is one)")
+		return HelperResult{}, fmt.Errorf("search needs a tier that can search: an \"api\": \"anthropic\" tier, or an \"api\": \"openai\" or \"responses\" tier with \"search\": \"openrouter\" (none of the cheap, medium or strong tiers is one)")
 	}
 	n := req.N
 	if n <= 0 {

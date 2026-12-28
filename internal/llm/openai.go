@@ -87,17 +87,23 @@ func (c *openaiClient) Search(ctx context.Context, system, query string, maxUses
 		all = append(all, mustJSON(map[string]any{"role": "system", "content": system}))
 	}
 	all = append(all, c.UserMessage(query, nil))
-	tool := map[string]any{"type": "openrouter:web_search"}
-	if maxUses > 0 {
-		tool["parameters"] = map[string]any{"max_uses": maxUses}
-	}
-	body := map[string]any{"model": c.m.Model, "messages": all, "tools": []any{tool}}
+	body := map[string]any{"model": c.m.Model, "messages": all, "tools": []any{openRouterSearchTool(maxUses)}}
 	n := outputLimit(ctx, c.m.MaxTokens)
 	if n <= 0 {
 		n = searchMaxTokens
 	}
 	body["max_completion_tokens"] = n
 	return c.chat(ctx, body, Events{})
+}
+
+// openRouterSearchTool is OpenRouter's web_search server tool as a request
+// names it, in chat completions and in the Responses format alike.
+func openRouterSearchTool(maxUses int) map[string]any {
+	tool := map[string]any{"type": "openrouter:web_search"}
+	if maxUses > 0 {
+		tool["parameters"] = map[string]any{"max_uses": maxUses}
+	}
+	return tool
 }
 
 // searchMaxTokens caps a search reply's output when the tier sets no
