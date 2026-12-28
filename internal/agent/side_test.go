@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -259,22 +259,40 @@ func TestOpenSideThreadsUsesTheLedgerOnlyForUntrackedForks(t *testing.T) {
 	}
 }
 
-// pythonRewrite rewrites the transcript of dir with json.dump, which escapes
-// strings differently from Go, after shortening message 2.
+// pythonRewrite rewrites the transcript of dir the way Python's json.dump
+// does (no HTML escaping, non-ASCII as \uXXXX), after shortening message 2.
+// It is done in Go so the test runs without python3.
 func pythonRewrite(t *testing.T, dir string) {
 	t.Helper()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
+	p := filepath.Join(dir, "transcript.json")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
 	}
-	script := `import json, sys
-p = sys.argv[1] + "/transcript.json"
-m = json.load(open(p))
-m[2]["content"][0]["content"] = "(short)"
-json.dump(m, open(p, "w"))
-`
-	cmd := exec.Command("python3", "-c", script, dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("python: %v: %s", err, out)
+	var m []map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m[2]["content"].([]any)[0].(map[string]any)["content"] = "(short)"
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, r := range strings.TrimSpace(buf.String()) {
+		if r < 0x80 {
+			out.WriteRune(r)
+		} else if r >= 0x10000 {
+			r -= 0x10000
+			out.WriteString(fmt.Sprintf("\\u%04x\\u%04x", 0xd800+(r>>10), 0xdc00+(r&0x3ff)))
+		} else {
+			out.WriteString(fmt.Sprintf("\\u%04x", r))
+		}
+	}
+	if err := os.WriteFile(p, []byte(out.String()), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
