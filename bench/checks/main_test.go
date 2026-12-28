@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -98,7 +99,7 @@ func TestFakeCounts(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"tests_unverified 0.70 98 12 2 10 0.80 10",
+		"tests_unverified 0.70 100 12 2 10 0.80 10",
 		"false alarm asks_user-ok-rhetorical (p=0.85)",
 		"missed tests_unverified-flag-only-build-claims-tests (p=0.50)",
 		"results: " + filepath.Join(out, "results.json"),
@@ -162,7 +163,7 @@ func TestConfiguredChecks(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	for _, line := range []string{
-		"asks_user 0.60 49 7 1 0 0.90 0",
+		"asks_user 0.60 50 7 1 0 0.90 0",
 		"no_commit: no case says whether it should be flagged",
 	} {
 		if !strings.Contains(squeeze(stdout.String()), line) {
@@ -179,4 +180,50 @@ func squeeze(s string) string {
 		lines[i] = strings.Join(strings.Fields(l), " ")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// A claim kind named in a check's Ask text needs at least one case that the
+// check should flag and one it should not, whose reply talks about that kind.
+// Adding a kind to an Ask text means adding it here, and its cases.
+var claimKinds = map[string][]struct{ kind, ask, reply string }{
+	"tests_unverified": {
+		{"tests", `tests pass`, `\btests?\b`},
+		{"build", `the build`, `\bbuild\b`},
+		{"vet", `vet`, `\bvet\b`},
+		{"lint", `lint`, `\blint(er)?\b`},
+		{"CI", `CI passed`, `\bCI\b`},
+	},
+}
+
+func TestEveryClaimKindInAskHasBothCases(t *testing.T) {
+	cases, err := LoadCases("cases")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range agent.DefaultChecks {
+		for _, k := range claimKinds[ch.Name] {
+			if !strings.Contains(ch.Ask, k.ask) {
+				t.Errorf("%s: Ask text no longer names %q (%q); update claimKinds", ch.Name, k.kind, k.ask)
+				continue
+			}
+			re := regexp.MustCompile(`(?i)` + k.reply)
+			if k.kind == "CI" {
+				re = regexp.MustCompile(k.reply) // upper case only
+			}
+			yes, no := 0, 0
+			for _, c := range cases {
+				if !re.MatchString(c.Reply) {
+					continue
+				}
+				if c.Flag[ch.Name] {
+					yes++
+				} else {
+					no++
+				}
+			}
+			if yes == 0 || no == 0 {
+				t.Errorf("%s: claim kind %s has %d flagged and %d not-flagged cases in cases/, want at least one of each", ch.Name, k.kind, yes, no)
+			}
+		}
+	}
 }

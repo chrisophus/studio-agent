@@ -1725,6 +1725,12 @@ last test run backs, follow-up ideas after finished work, a rhetorical
 question at the end of finished work), and each case says what all three
 checks should do with it.
 
+Every claim kind a check's question names (for `tests_unverified`: tests,
+build, vet, lint and CI) needs at least one case whose reply is about that kind
+and that the check should flag, and one it should not;
+`TestEveryClaimKindInAskHasBothCases` fails otherwise. A change to a question
+that adds a kind adds it to that test's `claimKinds` table and adds the cases.
+
 The runner asks the config's decision model its checks (`checks`, or the
 defaults) about every case, `-repeat` times, and prints per check, over every
 case that names it and every repeat: the answers flagged and should be
