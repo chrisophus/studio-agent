@@ -2226,6 +2226,12 @@ runs the whole suite with `-race` on every pull request and catches the rest
 (`PRE_PUSH_FULL=1` makes `pre-push` run it too). Turn them on with
 `git config core.hooksPath .githooks`. Sandbox Studio runs the same two hooks as its checks (`.sandbox/sandbox.yaml`).
 
+Every hook has tests in `internal/githooks` that run the real script in a temporary
+repository with failing input and assert a non-zero exit that names the cause. A change to a
+script under `.githooks` must come with such a test; reviewers ask for one when it is missing.
+`TestHooksDoNotIgnoreSubstitutionStatus` flags `[ -n "$(cmd)" ]` and `[ -z "$(cmd)" ]` in the
+hooks: assign the output first (`if ! out="$(cmd)"; then ...`) so a failing `cmd` is handled.
+
 For each adopted edit, `stats` works out whether it paid off, and sums the
 edits per session (`tokens_removed`, `edit_cost`, `edit_saved`, `edit_net`,
 `rereads`; `-json` also lists each in `edits`):

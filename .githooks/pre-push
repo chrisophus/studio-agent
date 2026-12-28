@@ -34,7 +34,11 @@ add_range() {
     everything=1
     return
   fi
-  files+="$(git diff --name-only "$base" "$head")"$'\n'
+  if ! changed="$(git diff --name-only "$base" "$head")"; then
+    echo "pre-push: git could not list the files changed between $base and $head; push stopped" >&2
+    exit 1
+  fi
+  files+="$changed"$'\n'
   [ "$(git rev-parse "$head")" = "$(git rev-parse HEAD)" ] || other_head=1
 }
 
@@ -54,7 +58,9 @@ fi
 if [ "$other_head" = 1 ]; then
   echo "pre-push: pushing a commit other than HEAD; checking the working tree at HEAD" >&2
 fi
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+if ! dirty="$(git status --porcelain --untracked-files=no)"; then
+  echo "pre-push: git status failed; cannot tell whether the working tree is clean" >&2
+elif [ -n "$dirty" ]; then
   echo "pre-push: the working tree has uncommitted changes, and they are checked too" >&2
 fi
 
@@ -72,7 +78,12 @@ done <<<"$files"
 if [ "$everything" = 1 ]; then
   echo "pre-push: no merge base with origin/main; running every check" >&2
   go=1
-  mapfile -t scripts < <(git ls-files '*.sh' '.githooks/*')
+  if ! listed="$(git ls-files '*.sh' '.githooks/*')"; then
+    echo "pre-push: git could not list the files (git ls-files failed); push stopped" >&2
+    exit 1
+  fi
+  mapfile -t scripts <<<"$listed"
+  [ -n "${scripts[0]:-}" ] || scripts=()
 fi
 
 # The changed files are known; what follows must not see the studio's git view. Under Sandbox
@@ -151,7 +162,12 @@ test_tui_long_tmpdir() {
 
 gofmt_all() {
   local bad
-  bad="$(gofmt -l .)"
+  # gofmt prints nothing on stdout and exits non-zero on a syntax error, so check both.
+  if ! bad="$(gofmt -l .)"; then
+    echo "gofmt cannot parse every Go file (gofmt -l . failed)" >&2
+    gofmt -l . 2>&1 >/dev/null | sed 's/^/  /' >&2 || true
+    return 1
+  fi
   [ -z "$bad" ] || { echo "gofmt would change:" >&2; echo "$bad" >&2; return 1; }
 }
 
