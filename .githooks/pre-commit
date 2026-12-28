@@ -10,6 +10,15 @@ if [ -n "${SANDBOX_SLOT_DIR:-}" ]; then
   export GOCACHE="$SANDBOX_SLOT_DIR/gocache" GOMODCACHE="$SANDBOX_SLOT_DIR/gomod" GOFLAGS=-mod=mod
 fi
 
+# The -z list can hold NUL bytes, which a variable cannot, so it goes through a file; that way the
+# status of git diff is checked and a failing git stops the hook instead of meaning "no files".
+list="$(mktemp)"
+trap 'rm -f "$list"' EXIT
+if ! git diff --cached --name-only -z --diff-filter=ACMR >"$list"; then
+  echo "pre-commit: git could not list the staged files (git diff --cached failed); commit stopped" >&2
+  exit 1
+fi
+
 bad=0
 while IFS= read -r -d '' f; do
   case "$f" in
@@ -32,7 +41,7 @@ while IFS= read -r -d '' f; do
       fi
       ;;
   esac
-done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+done <"$list"
 
 [ "$bad" = 0 ] || echo "commit stopped; git commit --no-verify skips this hook" >&2
 exit "$bad"

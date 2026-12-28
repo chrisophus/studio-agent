@@ -73,3 +73,31 @@ func TestPreCommitGoFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestPreCommitGitDiffFails(t *testing.T) {
+	env := goPath(t)
+	hook, _ := filepath.Abs("../../.githooks/pre-commit")
+	dir := newRepo(t)
+	writeFile(t, dir, "b.txt", "x\n")
+	mustRun(t, dir, "git", "add", ".")
+	mustRun(t, dir, "git", "commit", "-q", "-m", "base", "--no-verify")
+	writeFile(t, dir, "a.go", "package a\n\nfunc f( {\n")
+	mustRun(t, dir, "git", "add", "a.go")
+	removeObject(t, dir, "HEAD^{tree}")
+	code, out := runInEnv(t, dir, env, "", "bash", hook)
+	if code == 0 || !strings.Contains(out, "git could not list the staged files") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
+
+func TestPreCommitFileNameWithSpace(t *testing.T) {
+	env := goPath(t)
+	hook, _ := filepath.Abs("../../.githooks/pre-commit")
+	dir := newRepo(t)
+	writeFile(t, dir, "a b.go", "package a\n\nfunc f( {\n")
+	mustRun(t, dir, "git", "add", ".")
+	code, out := runInEnv(t, dir, env, "", "bash", hook)
+	if code == 0 || !strings.Contains(out, "a b.go") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}

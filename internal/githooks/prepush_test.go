@@ -91,3 +91,50 @@ func TestSubstitutionTestPattern(t *testing.T) {
 		}
 	}
 }
+
+func goPath(t *testing.T) []string {
+	t.Helper()
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/local/go/bin")
+	return append(cleanEnv(), "PATH="+os.Getenv("PATH"))
+}
+
+func TestPrePushGitDiffFails(t *testing.T) {
+	env := goPath(t)
+	hook, _ := filepath.Abs("../../.githooks/pre-push")
+	dir := newRepo(t)
+	writeFile(t, dir, "go.mod", "module example.com/m\n\ngo 1.21\n")
+	mustRun(t, dir, "git", "add", ".")
+	mustRun(t, dir, "git", "commit", "-q", "-m", "base", "--no-verify")
+	mustRun(t, dir, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
+	writeFile(t, dir, "a.go", "package a\n\nfunc f( {\n")
+	mustRun(t, dir, "git", "add", ".")
+	mustRun(t, dir, "git", "commit", "-q", "-m", "bad", "--no-verify")
+	removeObject(t, dir, "origin/main^{tree}")
+	code, out := runInEnv(t, dir, env, "", "bash", hook)
+	if code == 0 || !strings.Contains(out, "git could not list the files changed") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
+
+func TestPrePushGitLsFilesFails(t *testing.T) {
+	env := goPath(t)
+	hook, _ := filepath.Abs("../../.githooks/pre-push")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nif [ \"$1\" = ls-files ]; then echo 'fatal: scripted failure' >&2; exit 1; fi\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := newRepo(t)
+	writeFile(t, dir, "a.go", "package a\n")
+	mustRun(t, dir, "git", "add", ".")
+	mustRun(t, dir, "git", "commit", "-q", "-m", "x", "--no-verify")
+	code, out := runInEnv(t, dir, env, "", "bash", hook)
+	if code == 0 || !strings.Contains(out, "git ls-files failed") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
