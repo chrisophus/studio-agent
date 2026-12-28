@@ -351,7 +351,8 @@ var warmSummary = true
 func anthropicAPI(api string) bool { return api == "" || api == "anthropic" }
 
 // printOf identifies the model and the messages a request sends, to tell
-// whether the prompt cache of the last call still holds them.
+// whether the prompt cache of the last call still holds them. It hashes the
+// raw bytes on purpose: the prompt cache matches bytes, not JSON values.
 func (s *Session) printOf(msgs []json.RawMessage) string {
 	h := sha256.New()
 	h.Write([]byte(s.client.Model().Model + "\x00"))

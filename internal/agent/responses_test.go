@@ -131,7 +131,7 @@ json.dump(m, open(p, "w"))
 EOF`
 	f := &responsesFake{commands: []string{"seq 1 500", edit}}
 	s := responsesSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.kinds(2); got != "user reasoning function_call function_call_output function_call function_call_output" {
@@ -185,7 +185,7 @@ json.dump(m, open(p, "w"))
 EOF`
 			f := &responsesFake{commands: []string{"echo one", edit}}
 			s := responsesSession(t, f)
-			if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+			if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 				t.Fatal(err)
 			}
 			out, _ := f.inputs[2][3]["output"].(string)

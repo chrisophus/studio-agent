@@ -474,7 +474,7 @@ func readSSE(r io.Reader, id json.RawMessage) (rpcMsg, bool, error) {
 		if len(data) == 0 || json.Unmarshal([]byte(strings.Join(data, "\n")), &m) != nil {
 			return m, false
 		}
-		return m, m.Method == "" && bytes.Equal(bytes.TrimSpace(m.ID), bytes.TrimSpace(id))
+		return m, m.Method == "" && sameJSON(m.ID, id)
 	}
 	for sc.Scan() {
 		line := sc.Text()

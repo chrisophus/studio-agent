@@ -241,6 +241,7 @@ type sentPrint struct {
 // tells whose doing it was: with same_system true and kept equal to last, the
 // request only added to the last one and the API missed; otherwise the
 // request changed from message kept on (or in its system prompt or model).
+// It hashes the raw bytes on purpose: the prompt cache matches bytes.
 func (s *Session) fingerprint() *RequestPrefix {
 	short := func(b ...[]byte) string {
 		h := sha256.New()

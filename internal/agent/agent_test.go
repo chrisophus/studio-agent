@@ -104,7 +104,7 @@ EOF`
 		fakellm.Step{Text: "ok"},
 	)
 	s := newSession(t, f)
-	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+	if _, err := s.Prompt(context.Background(), editFirstMessage, nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
 	msgs := f.Messages(2)
@@ -872,3 +872,9 @@ func TestDiffMessagesIgnoresEscapes(t *testing.T) {
 		t.Errorf("diff = %+v", d)
 	}
 }
+
+// editFirstMessage is the first user message of the tests that edit the
+// transcript. Go writes < and & as \u003c and \u0026 and keeps é; Python's
+// json.dump writes é as \u00e9 and < and & as they are. A change to how
+// edits are compared is only exercised when this message goes through both.
+const editFirstMessage = "fix <b> & café"
