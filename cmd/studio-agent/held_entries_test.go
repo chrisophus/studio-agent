@@ -19,12 +19,17 @@ import (
 	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
+// quietClient is an ACP client that ignores the server's updates.
+type quietClient struct{ acp.Client }
+
+func (quietClient) SessionUpdate(context.Context, acp.SessionNotification) error { return nil }
+
 // Every entry point that opens a session to write to it refuses one a live
 // agent holds, and names the holder's pid and the command that attaches to it.
 // A new entry point goes in this table; TestOnlyReadOnlyCallersUseLoad
 // in internal/agent fails until it is listed there too.
 func TestEveryWriteEntryPointRefusesAHeldSession(t *testing.T) {
-	f := fakellm.New(t, fakellm.Step{Text: "one"})
+	f := fakellm.New(t, fakellm.Step{Text: "one"}, fakellm.Step{Text: "two"}, fakellm.Step{Text: "three"})
 	home, err := os.MkdirTemp("", "sa") // short: a socket's path has a limit
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +89,7 @@ func TestEveryWriteEntryPointRefusesAHeldSession(t *testing.T) {
 			done := make(chan struct{})
 			t.Cleanup(func() { cancel(); inW.Close(); outW.Close(); <-done })
 			go func() { _ = acpserver.Serve(ctx, cfg, inR, outW); close(done) }()
-			conn := acp.NewClientSideConnection(struct{ acp.Client }{}, inW, outR)
+			conn := acp.NewClientSideConnection(quietClient{}, inW, outR)
 			if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
 				t.Fatal(err)
 			}
