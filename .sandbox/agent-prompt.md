@@ -15,4 +15,5 @@ before changing how the loop, the transcript or the model clients behave.
   author lists every byte comparison, hash and map key on that data, and the reviewer checks each is canonical
   (`canonicalJSON`) or raw on purpose.
 - JSON content that is compared, hashed or marked for identity must go through `canonicalJSON`
-  (internal/agent/samejson.go) first: Python escapes `<` and `é` differently from Go (`\u003c` vs `<`, `\u00e9` vs `é`).
+  (internal/agent/samejson.go) first: Python writes `\u00e9` for `é` and keeps `<`, where Go keeps `é` and
+  writes `\u003c` for `<`. Raw bytes are right on purpose for what is sent to the model (`printOf`, `fingerprint`).

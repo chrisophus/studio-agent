@@ -498,10 +498,12 @@ test it with that program's own serialization.
 The same rule covers hashes and marks: a hash or identity mark of a message
 (the fork mark, `markOf`) is taken of `canonicalJSON`, and the same lint test also
 fails on `sha256.Sum256`, or `Write` on a `sha256.New()` hash, of a value traced to a
-`json.RawMessage`. `rawMarkOf` (reads marks saved before the mark was canonical)
-and `printOf` (the bytes sent) are the only exceptions. The system prompt tells the
-model the same, with the example: Python writes `\u00e9` for `é` and leaves `<`,
-where Go keeps `é` and writes `\u003c`. `pythonDump` (pydump_test.go) rewrites a
+`json.RawMessage`. `rawMarkOf` (reads marks saved before the mark was canonical),
+`printOf` (the bytes sent) and `fingerprint` (events.go) are raw on purpose. The lint
+does not see `fingerprint`, because its bytes go through a closure. The instruction to
+the agent, with the example (Python writes `\u00e9` for `é` and leaves `<`, where Go
+keeps `é` and writes `\u003c`), is in `.sandbox/agent-prompt.md`, not the system prompt.
+`pythonDump` (pydump_test.go) rewrites a
 session's transcript the way `json.dump` does; a feature that stores something
 derived from the transcript is tested through it. Today only the fork mark does:
 the ledger and the compaction markers hold no transcript hash.
