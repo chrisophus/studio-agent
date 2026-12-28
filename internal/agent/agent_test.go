@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -717,5 +718,157 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	}
 	if n < 4 {
 		t.Errorf("found %d referenced paths in %s", n, raw)
+	}
+}
+
+// pyEdit is a Python rewrite of transcript.json: it shortens message 4, the
+// output of the second command, and leaves the rest as it was.
+const pyEdit = `python3 - <<'EOF2'
+import json, os
+p = os.environ["STUDIO_AGENT_SESSION"] + "/transcript.json"
+m = json.load(open(p))
+m[4]["content"][0]["content"] = "(removed)"
+json.dump(m, open(p, "w"))
+EOF2`
+
+func TestPythonEditKeepsEarlierReasoningWhateverTheEscapes(t *testing.T) {
+	for _, first := range []string{"go", "fix <b> & <i>", "café"} {
+		t.Run(first, func(t *testing.T) {
+			f := fakellm.New(t,
+				fakellm.Step{Thinking: "one", Commands: []string{"echo a"}},
+				fakellm.Step{Thinking: "two", Commands: []string{"seq 1 300"}},
+				fakellm.Step{Thinking: "three", Commands: []string{pyEdit}},
+				fakellm.Step{Text: "ok"},
+			)
+			s := newSession(t, f)
+			if _, err := s.Prompt(context.Background(), first, nil, Events{}); err != nil {
+				t.Fatal(err)
+			}
+			msgs := f.Messages(3)
+			if len(msgs) != 7 {
+				t.Fatalf("fourth request had %d messages", len(msgs))
+			}
+			if !strings.Contains(msgs[4], "(removed)") {
+				t.Errorf("the edit was not sent: %.200s", msgs[4])
+			}
+			for _, i := range []int{1, 3} {
+				if !strings.Contains(msgs[i], `"thinking"`) {
+					t.Errorf("reasoning in message %d should stay: %s", i, msgs[i])
+				}
+			}
+			if strings.Contains(msgs[5], `"thinking"`) {
+				t.Errorf("reasoning after the edit should be removed: %s", msgs[5])
+			}
+		})
+	}
+}
+
+func TestPythonRewriteWithoutChangesIsNotAnEdit(t *testing.T) {
+	rewrite := `python3 -c 'import json,os; p=os.environ["STUDIO_AGENT_SESSION"]+"/transcript.json"; json.dump(json.load(open(p)), open(p,"w"))'`
+	f := fakellm.New(t,
+		fakellm.Step{Thinking: "one", Commands: []string{"echo a"}},
+		fakellm.Step{Thinking: "two", Commands: []string{rewrite}},
+		fakellm.Step{Text: "ok"},
+	)
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "fix <b> café", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range f.Messages(2) {
+		if strings.Contains(m, "transcript") && strings.Contains(m, "edit") && strings.Contains(m, "[harness]") && strings.Contains(m, "removed") {
+			t.Errorf("a rewrite without changes was treated as an edit: %s", m)
+		}
+	}
+	if !strings.Contains(f.Messages(2)[3], `"thinking":"two"`) {
+		t.Errorf("reasoning should stay: %s", f.Messages(2)[3])
+	}
+}
+
+func TestSameJSON(t *testing.T) {
+	same := [][2]string{
+		{`{"a":"\u003cb\u003e \u0026 \u00e9"}`, `{ "a": "<b> & é" }`},
+		{`{"a":1,"b":[1,2]}`, `{"b":[1,2],"a":1}`},
+		{`1`, `1.0`},
+	}
+	for _, c := range same {
+		if !sameJSON(json.RawMessage(c[0]), json.RawMessage(c[1])) {
+			t.Errorf("%s and %s should be the same", c[0], c[1])
+		}
+	}
+	differ := [][2]string{
+		{`{"a":"<"}`, `{"a":">"}`},
+		{`9007199254740993`, `9007199254740992`},
+		{`[1,2]`, `[2,1]`},
+		{`{"a":1}`, `{"a":1,"b":null}`},
+	}
+	for _, c := range differ {
+		if sameJSON(json.RawMessage(c[0]), json.RawMessage(c[1])) {
+			t.Errorf("%s and %s should differ", c[0], c[1])
+		}
+	}
+}
+
+// Messages kept with their reasoning are sent as they were, even when the
+// edited file spells them differently (here: sorted keys).
+func TestReadEditKeepsOriginalUnchangedMessages(t *testing.T) {
+	before := []json.RawMessage{
+		json.RawMessage(`{"role":"user","content":"go"}`),
+		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"sig"},{"type":"tool_use","id":"t1","name":"bash","input":{"timeout_s":5,"command":"ls"}}]}`),
+		json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"long long long output"}]}`),
+	}
+	written := []byte("[" + string(before[0]) + "," + string(before[1]) + "," + string(before[2]) + "]")
+	dir := t.TempDir()
+	// Every message with sorted keys; the last one really changed.
+	edited := `[{"content":"go","role":"user"},` +
+		`{"content":[{"signature":"sig","thinking":"hm","type":"thinking"},{"id":"t1","input":{"command":"ls","timeout_s":5},"name":"bash","type":"tool_use"}],"role":"assistant"},` +
+		`{"content":[{"content":"short","tool_use_id":"t1","type":"tool_result"}],"role":"user"}]`
+	if err := os.WriteFile(filepath.Join(dir, "transcript.json"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Session{Dir: dir, written: written}
+	got, stat, err := s.readEdit(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat.firstChanged != 2 || len(got) != 3 {
+		t.Fatalf("firstChanged = %d, messages = %d", stat.firstChanged, len(got))
+	}
+	for i := 0; i < stat.firstChanged; i++ {
+		if !bytes.Equal(got[i], before[i]) {
+			t.Errorf("message %d = %s, want the original %s", i, got[i], before[i])
+		}
+	}
+}
+
+// A shortened result counts by its decoded size, not by how the writer escaped it.
+func TestDiffMessagesSizeIgnoresEscapes(t *testing.T) {
+	result := func(s string) json.RawMessage {
+		return json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"` + s + `"}]}`)
+	}
+	// Literal UTF-8 before; Python-style \u escapes after, longer in bytes but shorter in text.
+	before := []json.RawMessage{result("éééééééé")}
+	after := []json.RawMessage{result(`\u00e9\u00e9\u00e9`)}
+	d := diffMessages(before, after)
+	if d.shortened != 1 || d.results != 1 || len(d.resultIDs) != 1 {
+		t.Errorf("diff = %+v", d)
+	}
+}
+
+func TestDiffMessagesIgnoresEscapes(t *testing.T) {
+	user := func(s string) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"role": "user", "content": s})
+		return b
+	}
+	result := func(s string) json.RawMessage {
+		return json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"` + s + `"}]}`)
+	}
+	before := []json.RawMessage{user("fix <b> & café"), result("long long long output")}
+	after := []json.RawMessage{
+		json.RawMessage(`{"content": "fix \u003cb\u003e \u0026 caf\u00e9", "role": "user"}`),
+		result("short"),
+	}
+	d := diffMessages(before, after)
+	if d.shortened != 1 || d.results != 1 || d.user != 0 || d.removed != 0 || d.added != 0 {
+		t.Errorf("diff = %+v", d)
 	}
 }
