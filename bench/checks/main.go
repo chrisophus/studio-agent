@@ -58,6 +58,11 @@ type Case struct {
 	GitStatus string `json:"git_status"`
 	DiffStat  string `json:"diff_stat"`
 	NoGit     bool   `json:"no_git"`
+	// Claims names the claim kinds the case is for (see claimKinds in
+	// main_test.go): for a flagged case those whose claim is unverified, for
+	// a not-flagged one those whose claim is verified or that the reply says
+	// were not checked. Optional.
+	Claims []string `json:"claims"`
 	// Flag says, per check name, whether a careful reviewer would flag the
 	// ending. A check the case does not name is not scored on it.
 	Flag map[string]bool `json:"flag"`

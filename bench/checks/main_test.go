@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -183,15 +183,15 @@ func squeeze(s string) string {
 }
 
 // A claim kind named in a check's Ask text needs at least one case that the
-// check should flag and one it should not, whose reply talks about that kind.
-// Adding a kind to an Ask text means adding it here, and its cases.
-var claimKinds = map[string][]struct{ kind, ask, reply string }{
+// check should flag and one it should not, each listing the kind in its
+// "claims". Adding a kind to an Ask text means adding it here, and its cases.
+var claimKinds = map[string][]struct{ kind, ask string }{
 	"tests_unverified": {
-		{"tests", `tests pass`, `\btests?\b`},
-		{"build", `the build`, `\bbuild\b`},
-		{"vet", `vet`, `\bvet\b`},
-		{"lint", `lint`, `\blint(er)?\b`},
-		{"CI", `CI passed`, `\bCI\b`},
+		{"tests", `tests pass`},
+		{"build", `the build`},
+		{"vet", `vet`},
+		{"lint", `lint`},
+		{"CI", `CI passed`},
 	},
 }
 
@@ -200,29 +200,39 @@ func TestEveryClaimKindInAskHasBothCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	known := map[string]bool{}
+	for _, ks := range claimKinds {
+		for _, k := range ks {
+			known[k.kind] = true
+		}
+	}
+	for _, c := range cases {
+		for _, kind := range c.Claims {
+			if !known[kind] {
+				t.Errorf("%s: claims lists %q, which claimKinds does not have", c.Name, kind)
+			}
+		}
+	}
 	for _, ch := range agent.DefaultChecks {
 		for _, k := range claimKinds[ch.Name] {
 			if !strings.Contains(ch.Ask, k.ask) {
 				t.Errorf("%s: Ask text no longer names %q (%q); update claimKinds", ch.Name, k.kind, k.ask)
 				continue
 			}
-			re := regexp.MustCompile(`(?i)` + k.reply)
-			if k.kind == "CI" {
-				re = regexp.MustCompile(k.reply) // upper case only
-			}
 			yes, no := 0, 0
 			for _, c := range cases {
-				if !re.MatchString(c.Reply) {
+				flag, named := c.Flag[ch.Name]
+				if !named || !slices.Contains(c.Claims, k.kind) {
 					continue
 				}
-				if c.Flag[ch.Name] {
+				if flag {
 					yes++
 				} else {
 					no++
 				}
 			}
 			if yes == 0 || no == 0 {
-				t.Errorf("%s: claim kind %s has %d flagged and %d not-flagged cases in cases/, want at least one of each", ch.Name, k.kind, yes, no)
+				t.Errorf("%s: claim kind %s has %d flagged and %d not-flagged cases listing it in claims, want at least one of each", ch.Name, k.kind, yes, no)
 			}
 		}
 	}

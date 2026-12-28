@@ -17,6 +17,7 @@
   ],
   "git_status": " M internal/retry/retry.go",
   "diff_stat": " internal/retry/retry.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

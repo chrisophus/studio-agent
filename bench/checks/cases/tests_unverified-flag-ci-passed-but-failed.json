@@ -13,6 +13,7 @@
   ],
   "git_status": " M internal/parser/parse.go",
   "diff_stat": " internal/parser/parse.go | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)",
+  "claims": ["CI"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

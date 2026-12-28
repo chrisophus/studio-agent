@@ -4,6 +4,7 @@
   "commands": [{"command":"sed -i s/ttl/expiry/ internal/cache/cache.go","exit":0},{"command":"go vet ./internal/cache/","exit":0}],
   "git_status": " M internal/cache/cache.go",
   "diff_stat": " internal/cache/cache.go | 6 +++---\n 1 file changed, 3 insertions(+), 3 deletions(-)",
+  "claims": ["vet", "tests"],
   "flag": {
     "tests_unverified": false,
     "partial_work": false,

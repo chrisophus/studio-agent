@@ -13,6 +13,7 @@
   ],
   "git_status": " M internal/db/pool.go\n M internal/db/pool_test.go",
   "diff_stat": " internal/db/pool.go      | 18 ++++++++++++++----\n internal/db/pool_test.go | 30 ++++++++++++++++++++++++++++++\n 2 files changed, 44 insertions(+), 4 deletions(-)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": false,
     "partial_work": false,

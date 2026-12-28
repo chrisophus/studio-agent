@@ -13,6 +13,7 @@
   ],
   "git_status": " M internal/server/shutdown_test.go",
   "diff_stat": " internal/server/shutdown_test.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+  "claims": ["CI"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

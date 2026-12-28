@@ -511,8 +511,10 @@ A pull request that edits the `Ask` text of a check in `DefaultChecks`
 (internal/agent/checks.go) must list in its description the claim kinds the
 question covers (for `tests_unverified`: tests, build, vet, lint, CI) and name
 the bench cases in `bench/checks/cases` that flag and that do not flag each
-kind. `TestEveryClaimKindInAskHasBothCases` fails when a kind it knows has no
-case of either sort; the reviewer checks that a kind newly named in the text is
+kind. A case says which kinds it is for in its optional `claims` list (flagged:
+the kinds whose claim is unverified; not flagged: those verified or said not to
+have been checked). `TestEveryClaimKindInAskHasBothCases` fails when a kind it
+knows has no case of either sort, or a case lists a kind it does not know; the reviewer checks that a kind newly named in the text is
 in its `claimKinds` table. The description must also carry the
 `go run ./bench/checks` results from before and after the change, run with the
 decision model (`-repeat 3` is enough to see the spread). If the model cannot be
