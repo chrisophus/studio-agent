@@ -2082,13 +2082,15 @@ it in `/api/info` (no CORS headers, `Cache-Control: no-store`), which only the
 page's own origin can read.
 
 The page shows what the TUI shows, laid out for touch: the reply as it streams
-(markdown), reasoning as one dim line that opens on a tap, each command as a
-card whose header is the command on one line (a multi-line command shows its
+(markdown), the reasoning in dim text (a tap shuts it to its first line), each
+command as a card whose header is the command on one line (a multi-line command shows its
 first line, the first line of the body when that only starts a script, and
 `(N lines)`, as in the TUI) and with the last three lines of its output (a tap
 shows the whole command and all of the output, and the files it changed as
 diffs), and a status line under the title with the model,
-the context size and the cost. A flagged command (sessions start with
+the context size and the cost. When you send the next prompt, the commands and
+reasoning of the turns before it fold into a line that counts them, as in the
+TUI; a tap shows them. A flagged command (sessions start with
 `confirm: destructive` and `mode: interactive`) is put to you as a card with a
 button for each answer. A message sent while the agent works steers it and is
 marked queued until the model reads it, with a button that takes it back into

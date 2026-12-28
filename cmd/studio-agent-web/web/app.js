@@ -596,6 +596,17 @@ function add(v, el) {
 
 function endStream(v) { v.cur = null; v.curKind = ''; }
 
+// foldOlder folds the commands and reasoning shown so far: a new turn starts.
+function foldOlder(v) {
+  const els = [...v.el.children], kinds = els.map((e) => foldKind([...e.classList]));
+  for (const [from, to] of foldRuns(kinds)) {
+    const box = h('details', 'fold');
+    box.appendChild(h('summary', '', foldLine(kinds.slice(from, to))));
+    els[from].before(box);
+    box.append(...els.slice(from, to));
+  }
+}
+
 function note(v, text, isErr) {
   endStream(v);
   return add(v, h('div', 'note' + (isErr ? ' err' : ''), text));
@@ -615,7 +626,7 @@ function addContent(el, c) {
 function update(v, u) {
   switch (u.sessionUpdate) {
     case 'user_message_chunk':
-      if (v.curKind !== 'user') { v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
+      if (v.curKind !== 'user') { foldOlder(v); v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
       addContent(v.cur, u.content);
       break;
     case 'agent_message_chunk':
@@ -656,8 +667,12 @@ function streamText(v, kind, text, id) {
   if (v.curKind !== kind) {
     if (kind === 'agent') v.cur = add(v, h('div', 'agent'));
     else {
+      // Open while its turn is the latest; a tap shuts it to its first line.
       v.cur = add(v, h('details', 'thought'));
-      v.cur.appendChild(h('summary'));
+      v.cur.open = true;
+      const sum = v.cur.appendChild(h('summary'));
+      sum.appendChild(h('span', 'label', 'reasoning'));
+      sum.appendChild(h('span', 'first'));
       v.cur.appendChild(h('div', 'body'));
     }
     v.cur.raw = '';
@@ -678,7 +693,7 @@ function paint(v, el, kind) {
     if (kind === 'agent') el.innerHTML = markdown(el.raw);
     else {
       const t = el.raw.trim();
-      el.firstChild.textContent = t.split('\n')[0];
+      el.querySelector('.first').textContent = t.split('\n')[0];
       el.lastChild.textContent = t;
     }
     if (stick && live) scrollDown();
@@ -764,14 +779,15 @@ const perms = new Map();  // request id -> {box, options}: questions not yet ans
 // prompted shows a message a page sent: a prompt, or a steer of a running turn.
 function prompted(msg) {
   const p = msg.params || {}, v = view(p.sessionId);
+  const meta = p._meta || {};
   endStream(v);
+  if (!meta.steer) foldOlder(v); // a steer belongs to the turn it steers
   const el = add(v, h('div', 'user'));
   let text = '';
   for (const c of p.prompt || []) {
     addContent(el, c);
     if (c.type === 'text') text += c.text;
   }
-  const meta = p._meta || {};
   if (meta.steer) {
     el.classList.add('queued');
     const tag = h('span', 'tag', 'queued until the agent reads it');
