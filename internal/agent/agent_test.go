@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -803,6 +804,38 @@ func TestSameJSON(t *testing.T) {
 	for _, c := range differ {
 		if sameJSON(json.RawMessage(c[0]), json.RawMessage(c[1])) {
 			t.Errorf("%s and %s should differ", c[0], c[1])
+		}
+	}
+}
+
+// Messages kept with their reasoning are sent as they were, even when the
+// edited file spells them differently (here: sorted keys).
+func TestReadEditKeepsOriginalUnchangedMessages(t *testing.T) {
+	before := []json.RawMessage{
+		json.RawMessage(`{"role":"user","content":"go"}`),
+		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"sig"},{"type":"tool_use","id":"t1","name":"bash","input":{"timeout_s":5,"command":"ls"}}]}`),
+		json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"long long long output"}]}`),
+	}
+	written := []byte("[" + string(before[0]) + "," + string(before[1]) + "," + string(before[2]) + "]")
+	dir := t.TempDir()
+	// Every message with sorted keys; the last one really changed.
+	edited := `[{"content":"go","role":"user"},` +
+		`{"content":[{"signature":"sig","thinking":"hm","type":"thinking"},{"id":"t1","input":{"command":"ls","timeout_s":5},"name":"bash","type":"tool_use"}],"role":"assistant"},` +
+		`{"content":[{"content":"short","tool_use_id":"t1","type":"tool_result"}],"role":"user"}]`
+	if err := os.WriteFile(filepath.Join(dir, "transcript.json"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Session{Dir: dir, written: written}
+	got, stat, err := s.readEdit(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat.firstChanged != 2 || len(got) != 3 {
+		t.Fatalf("firstChanged = %d, messages = %d", stat.firstChanged, len(got))
+	}
+	for i := 0; i < stat.firstChanged; i++ {
+		if !bytes.Equal(got[i], before[i]) {
+			t.Errorf("message %d = %s, want the original %s", i, got[i], before[i])
 		}
 	}
 }

@@ -1016,6 +1016,9 @@ func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, 
 	if firstDiff == len(edited) && firstDiff == len(before) {
 		return nil, stat, nil // only whitespace changed
 	}
+	// Reasoning is tied to the history before it: what stays with it is sent
+	// exactly as it was, not as the edited file spells it (key order, escapes).
+	copy(edited, before[:firstDiff])
 	stat.messagesAfter, stat.firstChanged = len(edited), firstDiff
 	stat.diff = diffMessages(before, edited)
 	return edited, stat, nil
