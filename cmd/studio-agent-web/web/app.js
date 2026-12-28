@@ -590,20 +590,39 @@ function add(v, el) {
   if (e) e.remove();
   const stick = v.sid === shown && nearBottom();
   v.el.appendChild(el);
+  foldDone(v, el);
   if (stick && live) scrollDown();
   return el;
 }
 
 function endStream(v) { v.cur = null; v.curKind = ''; }
 
-// foldOlder folds the commands and reasoning shown so far: a new turn starts.
-function foldOlder(v) {
-  const els = [...v.el.children], kinds = els.map((e) => foldKind([...e.classList]));
+// foldDone folds the finished commands and reasoning. What stays: the entry
+// just added, a command that runs, the newest entry of a turn at work, and a
+// card the user has open.
+function foldDone(v, added) {
+  // A sub-agent's view can fill before the agent says whether it works.
+  const busy = isBusy(v) || (v.sid !== st.sid && !v.info);
+  const els = [...v.el.children];
+  const newest = busy && els.findLast((e) => !e.classList.contains('queued'));
+  const kinds = els.map((e) => {
+    if (e === added || e === v.cur || e === newest) return '';
+    if (e.classList.contains('call') && (e.open || (busy && e.classList.contains('running')))) return '';
+    return foldKind([...e.classList]);
+  });
   for (const [from, to] of foldRuns(kinds)) {
-    const box = h('details', 'fold');
-    box.appendChild(h('summary', '', foldLine(kinds.slice(from, to))));
-    els[from].before(box);
-    box.append(...els.slice(from, to));
+    const run = els.slice(from, to);
+    // The first line there is keeps its place, open or shut.
+    let box = run.find((e) => e.classList.contains('fold'));
+    const entries = run.flatMap((e) => e.classList.contains('fold') ? [...e.children].slice(1) : [e]);
+    if (!box) {
+      box = h('details', 'fold');
+      box.appendChild(h('summary'));
+      run[0].before(box);
+    }
+    box.append(...entries);
+    for (const e of run) if (e !== box && e.classList.contains('fold')) e.remove();
+    box.firstChild.textContent = foldLine(entries.map((e) => foldKind([...e.classList])));
   }
 }
 
@@ -626,7 +645,7 @@ function addContent(el, c) {
 function update(v, u) {
   switch (u.sessionUpdate) {
     case 'user_message_chunk':
-      if (v.curKind !== 'user') { foldOlder(v); v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
+      if (v.curKind !== 'user') { endStream(v); v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
       addContent(v.cur, u.content);
       break;
     case 'agent_message_chunk':
@@ -665,9 +684,10 @@ function streamText(v, kind, text, id) {
     v.curKind = kind;
   } else if (id) endStream(v);
   if (v.curKind !== kind) {
+    endStream(v);
     if (kind === 'agent') v.cur = add(v, h('div', 'agent'));
     else {
-      // Open while its turn is the latest; a tap shuts it to its first line.
+      // Open until it folds; a tap shuts it to its first line.
       v.cur = add(v, h('details', 'thought'));
       v.cur.open = true;
       const sum = v.cur.appendChild(h('summary'));
@@ -719,8 +739,8 @@ function toolCall(v, u) {
   el.appendChild(h('pre', 'out'));
   el.appendChild(h('div', 'diffs'));
   v.calls.set(u.toolCallId, el);
-  add(v, el);
   toolUpdate(v, u);
+  add(v, el);
 }
 
 function toolUpdate(v, u) {
@@ -742,6 +762,7 @@ function toolUpdate(v, u) {
     el.querySelector('.out').textContent = text;
     el.querySelector('.tail').textContent = text.trimEnd().split('\n').slice(-3).join('\n');
   }
+  if (u.status) foldDone(v); // one of several that ran at once may have ended
   if (stick && live) scrollDown();
 }
 
@@ -781,7 +802,6 @@ function prompted(msg) {
   const p = msg.params || {}, v = view(p.sessionId);
   const meta = p._meta || {};
   endStream(v);
-  if (!meta.steer) foldOlder(v); // a steer belongs to the turn it steers
   const el = add(v, h('div', 'user'));
   let text = '';
   for (const c of p.prompt || []) {
@@ -844,6 +864,9 @@ function turnEnded(v) {
   }
   v.phase = '';
   endStream(v);
+  const stick = v.sid === shown && nearBottom();
+  foldDone(v);
+  if (stick && live) scrollDown();
 }
 
 function settle(box, text) {

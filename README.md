@@ -2088,9 +2088,10 @@ first line, the first line of the body when that only starts a script, and
 `(N lines)`, as in the TUI) and with the last three lines of its output (a tap
 shows the whole command and all of the output, and the files it changed as
 diffs), and a status line under the title with the model,
-the context size and the cost. When you send the next prompt, the commands and
-reasoning of the turns before it fold into a line that counts them, as in the
-TUI; a tap shows them. A flagged command (sessions start with
+the context size and the cost. Finished commands and reasoning fold into a line
+that counts them as soon as the next command, thought or reply starts; the
+command that runs stays, and so does a card you have open. A tap on the line
+shows them. A flagged command (sessions start with
 `confirm: destructive` and `mode: interactive`) is put to you as a card with a
 button for each answer. A message sent while the agent works steers it and is
 marked queued until the model reads it, with a button that takes it back into

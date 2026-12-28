@@ -1,4 +1,4 @@
-// Run by TestOlderTurnsFold (go test) with node, when there is one.
+// Run by TestFinishedWorkFolds (go test) with node, when there is one.
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -10,13 +10,20 @@ test('commands, reasoning and answered questions fold; the rest stays', () => {
   assert.strictEqual(kind('call failed'), 'failed');
   assert.strictEqual(kind('thought'), 'thought');
   assert.strictEqual(kind('perm done'), 'note');
-  for (const c of ['perm', 'user', 'user queued', 'agent', 'note', 'note err', 'fold']) assert.strictEqual(kind(c), '', c);
+  assert.strictEqual(kind('fold'), 'fold');
+  for (const c of ['perm', 'user', 'user queued', 'agent', 'note', 'note err']) assert.strictEqual(kind(c), '', c);
 });
 
 test('a reply or a prompt ends a run', () => {
   assert.deepStrictEqual(foldRuns(['', 'thought', 'command', '', 'command', '', '']), [[1, 3], [4, 5]]);
   assert.deepStrictEqual(foldRuns(['command', 'command']), [[0, 2]]);
   assert.deepStrictEqual(foldRuns(['', '']), []);
+});
+
+test('a line takes in what is beside it, and is left alone otherwise', () => {
+  assert.deepStrictEqual(foldRuns(['fold', 'command', '']), [[0, 2]]);
+  assert.deepStrictEqual(foldRuns(['command', 'fold']), [[0, 2]]);
+  assert.deepStrictEqual(foldRuns(['fold', '', 'fold']), []);
 });
 
 test('the line counts what it stands for', () => {

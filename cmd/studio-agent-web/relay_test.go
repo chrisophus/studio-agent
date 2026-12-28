@@ -208,8 +208,8 @@ func TestCommandCollapsed(t *testing.T) {
 	nodeJS(t, "testdata/command.test.js")
 }
 
-// The commands and reasoning of older turns fold into a line that counts them.
-func TestOlderTurnsFold(t *testing.T) {
+// Finished commands and reasoning fold into a line that counts them.
+func TestFinishedWorkFolds(t *testing.T) {
 	nodeJS(t, "testdata/fold.test.js")
 }
 
