@@ -372,3 +372,53 @@ text "Done."`
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Search on a responses tier sends OpenRouter's web_search server tool and
+// reads the searches the usage reports, whether the reply is whole or
+// streamed.
+func TestResponsesSearch(t *testing.T) {
+	const response = `{"status":"completed","output":[
+		{"type":"openrouter:web_search","id":"ws_1","status":"completed","action":{"type":"search","query":"go"}},
+		{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Go 1.27.5, https://go.dev/dl/"}]}],
+		"usage":{"input_tokens":100,"output_tokens":20,"input_tokens_details":{"cached_tokens":40},
+		         "server_tool_use_details":{"web_search_requests":3}}}`
+	for _, stream := range []string{"off", ""} {
+		var got map[string]json.RawMessage
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &got)
+			if stream == "off" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, response)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"type":"response.completed","response":`+strings.ReplaceAll(response, "\n", "")+"}\n\n")
+		}))
+		defer srv.Close()
+		t.Setenv("K", "secret")
+		c, err := New(Model{API: "responses", BaseURL: srv.URL, KeyEnv: "K", Model: "m", Stream: stream, Search: OpenRouterSearch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := c.(Searcher).Search(context.Background(), "SYS", "latest Go?", 3)
+		if err != nil {
+			t.Fatalf("stream %q: %v", stream, err)
+		}
+		for field, want := range map[string]string{
+			"tools":        `[{"parameters":{"max_uses":3},"type":"openrouter:web_search"}]`,
+			"instructions": `"SYS"`, "store": `false`, "max_output_tokens": `8000`,
+			"input": `[{"content":"latest Go?","role":"user"}]`,
+		} {
+			if string(got[field]) != want {
+				t.Errorf("stream %q: %s = %s, want %s", stream, field, got[field], want)
+			}
+		}
+		if reply.Text != "Go 1.27.5, https://go.dev/dl/" || reply.Stop != StopEnd || reply.Searches != 3 {
+			t.Errorf("stream %q: reply = %+v", stream, reply)
+		}
+		if reply.Usage != (Usage{In: 60, Out: 20, CacheRead: 40}) {
+			t.Errorf("stream %q: usage = %+v", stream, reply.Usage)
+		}
+	}
+}
