@@ -472,10 +472,16 @@ assertions on the untruncated value and fix them in the same change.
 
 ## Principle: transcript messages are compared through sameJSON
 
-Messages in the transcript are compared, hashed and sized only through
-`sameJSON` and `canonicalJSON` (internal/agent/samejson.go), never by their raw
-or compacted bytes, and never with `bytes.Equal` or as a `string(...)` map key.
-The model edits `transcript.json` with its own tools, and Go and Python escape
+Whether two transcript messages are the same message, and how much an edit
+changed one, are decided only through `sameJSON` and `canonicalJSON`
+(internal/agent/samejson.go), never by raw or compacted bytes, and never with
+`bytes.Equal` or as a `string(...)` map key. What exactly is sent to the model
+is a different question, and raw bytes answer it: `printOf` (compact.go) and
+`fingerprint` (events.go) hash the exact bytes sent, because the prompt cache
+matches bytes, and `totalBytes` (compact.go) and `estimateTokens` (editdiff.go)
+add up the bytes sent to size a request. They are raw on purpose; in canonical
+form they would call a request unchanged when its bytes, and so the cache, had
+changed. The model edits `transcript.json` with its own tools, and Go and Python escape
 strings differently: Go writes `\u003c` for `<` and `&` as `\u0026` and keeps
 `é`, Python's `json.dump` writes `\u00e9` and leaves `<` and `&`. The same
 message then has different bytes, and a byte comparison reads an untouched

@@ -10,10 +10,12 @@ import (
 	"testing"
 )
 
-// TestNoByteComparisonOfRawMessages enforces the design rule that transcript
-// messages are compared, hashed and sized only through sameJSON/canonicalJSON
-// (samejson.go). Go and Python escape strings differently, so the same
-// message has different bytes. It fails on bytes.Equal, or a string(...)
+// TestNoByteComparisonOfRawMessages enforces the design rule that "is this the
+// same message, or how much did an edit change it" is answered only through
+// sameJSON/canonicalJSON (samejson.go), because another program may have
+// written one side and Go and Python escape strings differently. Raw bytes are
+// right for "what exactly is sent to the model" (printOf, fingerprint,
+// totalBytes, estimateTokens), and those do not compare messages. It fails on bytes.Equal, or a string(...)
 // conversion used as a map key, applied to a json.RawMessage.
 func TestNoByteComparisonOfRawMessages(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
