@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -77,7 +76,7 @@ func bashArgs(command, first string) []string {
 // capped as the final output is and without the status line, at most once per
 // ProgressEvery and only when the output has grown. It is not called after
 // runBash has returned.
-func runBash(ctx context.Context, command, cwd, first string, prefix []string, timeoutS int, env []string, logPath string, progress func(string), fg *fgCmd, adopt adoptFunc) (text string, exit int, run bashRun) {
+func runBash(ctx context.Context, command, cwd, first string, b *box, timeoutS int, env []string, logPath string, progress func(string), fg *fgCmd, adopt adoptFunc) (text string, exit int, run bashRun) {
 	if timeoutS < 1 {
 		timeoutS = 1
 	}
@@ -98,11 +97,12 @@ func runBash(ctx context.Context, command, cwd, first string, prefix []string, t
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
 	defer cancel()
-	argv := append(slices.Clone(prefix), "bash")
+	argv := append(b.prefix(), "bash")
 	argv = append(argv, bashArgs(command, first)...)
 	// Not CommandContext: its cancel would also end a command the user moves
 	// to the background. The watcher below does the killing, unless that happened.
 	cmd := exec.Command(argv[0], argv[1:]...)
+	b.attach(cmd)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdout = log

@@ -1790,7 +1790,10 @@ In the box:
   hide that is or holds the state directory or the temporary directory (the
   session files and helper socket live there). A directory above a
   `--sandbox-hide`, `--sandbox-ro` or `--sandbox-rw` path that lies inside a
-  writable directory cannot be renamed or removed by a command;
+  writable directory cannot be renamed or removed by a command. Every bound
+  path is opened before the command starts without following any symlink and
+  passed to `bwrap` as an open fd, so a command running at the same time cannot
+  swap a path for a link and redirect another command's mount;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that are not in a mounted system directory (under your home
   directory, `/srv`, `/var`, ...) are bound read-only, found from `PATH` with

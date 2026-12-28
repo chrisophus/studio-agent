@@ -42,11 +42,18 @@ func (s *Session) boxCommand(ctx context.Context, argv []string) (*exec.Cmd, err
 	if err := checkSandboxCwd(s.Meta.Cwd); err != nil {
 		return nil, err
 	}
-	prefix := s.sandboxPrefix()
-	if len(prefix) == 0 {
+	bx, err := s.sandboxBox()
+	if err != nil {
+		return nil, err
+	}
+	if bx == nil {
 		return nil, fmt.Errorf("--sandbox: the box for git could not be built")
 	}
-	return s.gitCmd(ctx, append(prefix, argv...)), nil
+	cmd := s.gitCmd(ctx, append(bx.prefix(), argv...))
+	// The opened fds stay alive through cmd.ExtraFiles until the command is
+	// collected, then their finalizers close them.
+	bx.attach(cmd)
+	return cmd, nil
 }
 
 // gitEnv is the environment of the agent's own git: the agent's, without the
