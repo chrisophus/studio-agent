@@ -11,3 +11,9 @@ before changing how the loop, the transcript or the model clients behave.
 - Pull requests here are reviewed by Redline; its findings come back as review comments to answer or fix.
 - Review rule: when a pull request leaves a code path on a skip or exemption list (a test's skip map, a lint
   exclusion), the reviewer must ask for a test that exercises that path under the property the list protects.
+- Review rule: when a change preserves or reads foreign-encoded bytes (a transcript another program edited), the
+  author lists every byte comparison, hash and map key on that data, and the reviewer checks each is canonical
+  (`canonicalJSON`) or raw on purpose.
+- JSON content that is compared, hashed or marked for identity must go through `canonicalJSON`
+  (internal/agent/samejson.go) first: Python writes `\u00e9` for `é` and keeps `<`, where Go keeps `é` and
+  writes `\u003c` for `<`. Raw bytes are right on purpose for what is sent to the model (`printOf`, `fingerprint`).
