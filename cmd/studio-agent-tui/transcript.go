@@ -35,7 +35,7 @@ type entry struct {
 	// diffs are the files the call changed.
 	diffs []fileDiff
 	// ofCall marks a note about a call (a permission answer), folded with
-	// the calls of an older turn.
+	// the calls.
 	ofCall bool
 	// User entries only: a message that steered the turn at work, which
 	// stays part of that turn.

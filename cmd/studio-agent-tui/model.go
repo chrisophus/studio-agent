@@ -1741,24 +1741,23 @@ func (m *model) render() string {
 	// session at work can have a command running.
 	working := m.busy || m.shell
 	if m.viewing != nil {
-		working = m.viewing.state == "running"
+		working = m.viewing.state == "running" || m.viewing.pending > 0
 	}
 	entries := m.cur().entries
-	// Before the last prompt, the work of older turns (commands, reasoning)
-	// is folded into a line, so prompts and replies stand out; the latest
-	// turn shows in full. ctrl+o shows everything.
-	last := -1
+	// Finished work (commands, reasoning) is folded into a line, so prompts,
+	// replies and the command that runs stand out. ctrl+o shows everything.
+	folded := make([]bool, len(entries))
 	if !m.expanded {
-		last = lastPrompt(entries)
+		folded = foldedEntries(entries, working)
 	}
 	// dir is where the last call shown ran, "" for the session's directory:
 	// a call that starts with cd shows the directory only when it changes.
 	dir := ""
 	for i := 0; i < len(entries); i++ {
 		e := entries[i]
-		if i < last && folds(e) {
+		if folded[i] {
 			j := i
-			for j < last && folds(entries[j]) {
+			for j < len(entries) && folded[j] {
 				j++
 			}
 			parts = append(parts, wrap.Render(dim.Render(foldLine(entries[i:j]))))
@@ -1801,8 +1800,31 @@ func lastPrompt(entries []entry) int {
 	return -1
 }
 
-// folds says whether an entry of an older turn is folded: its commands, its
-// reasoning, and notes about its commands.
+// foldedEntries says which entries are folded: the commands and reasoning that
+// are done. While a turn works, what stays is the commands that run and the
+// newest entry. A command the user ran with "!" stays until the next prompt:
+// its output is what they asked to see.
+func foldedEntries(entries []entry, working bool) []bool {
+	folded := make([]bool, len(entries))
+	last := lastPrompt(entries)
+	newest := -1
+	if working {
+		// A steer waits below the work it steers.
+		newest = len(entries) - 1
+		for newest >= 0 && entries[newest].kind == kindUser && entries[newest].steer {
+			newest--
+		}
+	}
+	for i, e := range entries {
+		running := working && e.kind == kindTool && (e.status == acp.ToolCallStatusInProgress || e.status == acp.ToolCallStatusPending)
+		own := i > 0 && i-1 == last && e.kind == kindTool && strings.HasPrefix(entries[last].text, "!")
+		folded[i] = folds(e) && (i < last || !running && !own && i != newest)
+	}
+	return folded
+}
+
+// folds says whether an entry is of the kind that folds: a command, reasoning,
+// or a note about a command.
 func folds(e entry) bool {
 	return e.kind == kindTool || e.kind == kindThought || (e.kind == kindNote && e.ofCall)
 }
@@ -1860,7 +1882,7 @@ var helpKeys = [][2]string{
 	{"alt+enter, ctrl+j", "new line in any terminal"},
 	{"esc", "stop the turn (in a sub-agent's view: stop that sub-agent)"},
 	{"ctrl+b", "move running commands to the background (idle: page up)"},
-	{"ctrl+o", "show everything: older turns' commands and thoughts, all command output"},
+	{"ctrl+o", "show everything: finished commands and thoughts, all command output"},
 	{"tab or →", "take the suggested message shown in the empty input"},
 	{"pgup/pgdn", "scroll a page"},
 	{"up/down, mouse wheel", "scroll (arrows move the cursor in a multi-line message)"},
