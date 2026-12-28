@@ -40,9 +40,10 @@ func rawMessageByteUses(t *testing.T, name string, src []byte) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Names declared as json.RawMessage, []json.RawMessage elements, or
-	// returned from them are found by their declared type; the check is
-	// syntactic, so it follows variables, parameters, fields and results.
+	// Names declared as json.RawMessage (or slices of it), and range and :=
+	// variables taken from them, are tracked by bare name per function. The check
+	// is syntactic, not type-resolved: it can miss values that pass through
+	// calls, and a same-named []byte in the same function can be a false positive.
 	raw := map[string]bool{}
 	isRaw := func(e ast.Expr) bool {
 		for {
@@ -63,30 +64,10 @@ func rawMessageByteUses(t *testing.T, name string, src []byte) []string {
 			return false
 		}
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.Field:
-			if isRaw(x.Type) {
-				for _, id := range x.Names {
-					raw[id.Name] = true
-				}
-			}
-		case *ast.ValueSpec:
-			if x.Type != nil && isRaw(x.Type) {
-				for _, id := range x.Names {
-					raw[id.Name] = true
-				}
-			}
-		case *ast.RangeStmt:
-			// for _, m := range msgs, where msgs holds raw messages
-			if id, ok := x.X.(*ast.Ident); ok && raw[id.Name] {
-				if v, ok := x.Value.(*ast.Ident); ok {
-					raw[v.Name] = true
-				}
-			}
-		}
-		return true
-	})
+	isConv := func(e ast.Expr) bool {
+		s, ok := e.(*ast.CallExpr).Fun.(*ast.SelectorExpr)
+		return ok && s.Sel.Name == "RawMessage"
+	}
 	var mentions func(e ast.Expr) bool
 	mentions = func(e ast.Expr) bool {
 		found := false
@@ -103,6 +84,42 @@ func rawMessageByteUses(t *testing.T, name string, src []byte) []string {
 		})
 		return found
 	}
+	collect := func(root ast.Node) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.Field:
+				if isRaw(x.Type) {
+					for _, id := range x.Names {
+						raw[id.Name] = true
+					}
+				}
+			case *ast.ValueSpec:
+				if x.Type != nil && isRaw(x.Type) {
+					for _, id := range x.Names {
+						raw[id.Name] = true
+					}
+				}
+			case *ast.RangeStmt:
+				// for _, m := range s.msgs, where msgs holds raw messages
+				if v, ok := x.Value.(*ast.Ident); ok && mentions(x.X) {
+					raw[v.Name] = true
+				}
+			case *ast.AssignStmt:
+				// m := s.msgs[i]; calls other than a RawMessage conversion
+				// (len, helpers) are not followed
+				if len(x.Lhs) != len(x.Rhs) {
+					break
+				}
+				for i, r := range x.Rhs {
+					id, ok := x.Lhs[i].(*ast.Ident)
+					if _, call := r.(*ast.CallExpr); ok && mentions(r) && (!call || isConv(r)) {
+						raw[id.Name] = true
+					}
+				}
+			}
+			return true
+		})
+	}
 	isStringConv := func(e ast.Expr) bool {
 		c, ok := e.(*ast.CallExpr)
 		if !ok || len(c.Args) != 1 {
@@ -113,26 +130,47 @@ func rawMessageByteUses(t *testing.T, name string, src []byte) []string {
 	}
 	var out []string
 	at := func(n ast.Node) string { return fset.Position(n.Pos()).String() }
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CallExpr:
-			if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Equal" {
-				if id, ok := s.X.(*ast.Ident); ok && id.Name == "bytes" {
-					for _, a := range x.Args {
-						if mentions(a) {
-							out = append(out, at(x)+" bytes.Equal on json.RawMessage")
-							break
+	check := func(root ast.Node) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Equal" {
+					if id, ok := s.X.(*ast.Ident); ok && id.Name == "bytes" {
+						for _, a := range x.Args {
+							if mentions(a) {
+								out = append(out, at(x)+" bytes.Equal on json.RawMessage")
+								break
+							}
 						}
 					}
 				}
+			case *ast.IndexExpr:
+				if isStringConv(x.Index) {
+					out = append(out, at(x)+" string(json.RawMessage) as a map key")
+				}
 			}
-		case *ast.IndexExpr:
-			if isStringConv(x.Index) {
-				out = append(out, at(x)+" string(json.RawMessage) as a map key")
-			}
+			return true
+		})
+	}
+	// Top-level types and vars are visible everywhere; names declared in a
+	// function are tracked only inside it.
+	var funcs []*ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			funcs = append(funcs, fd)
+		} else {
+			collect(d)
 		}
-		return true
-	})
+	}
+	globals := raw
+	for _, fd := range funcs {
+		raw = map[string]bool{}
+		for k := range globals {
+			raw[k] = true
+		}
+		collect(fd)
+		check(fd)
+	}
 	return out
 }
 
@@ -141,9 +179,11 @@ func TestRawMessageByteRuleSeesTheBugs(t *testing.T) {
 import ("bytes"; "encoding/json")
 func f(before, edited []json.RawMessage) bool { return bytes.Equal(before[0], edited[0]) }
 func g(msgs []json.RawMessage) { seen := map[string]int{}; for _, m := range msgs { seen[string(m)]++ } }
+type S struct{ messages []json.RawMessage }
+func h(s *S, o []byte) bool { for _, m := range s.messages { _ = map[string]int{}[string(m)] }; m := s.messages[0]; return bytes.Equal(m, o) }
 `
-	if got := rawMessageByteUses(t, "bad.go", []byte(bad)); len(got) != 2 {
-		t.Errorf("want 2 findings, got %v", got)
+	if got := rawMessageByteUses(t, "bad.go", []byte(bad)); len(got) != 4 {
+		t.Errorf("want 4 findings, got %v", got)
 	}
 	ok := `package agent
 import ("bytes"; "encoding/json")

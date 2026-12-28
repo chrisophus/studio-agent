@@ -487,7 +487,9 @@ strings differently: Go writes `\u003c` for `<` and `&` as `\u0026` and keeps
 message then has different bytes, and a byte comparison reads an untouched
 message as an edit and drops the reasoning kept before it. `readEdit` and
 `diffMessages` use the canonical form. `TestNoByteComparisonOfRawMessages`
-fails on a byte comparison of `json.RawMessage` values outside samejson.go, and
+fails on `bytes.Equal` or a `string(...)` map key applied to values it can trace to a
+`json.RawMessage` (declared names, and range and `:=` variables taken from them; it
+is syntactic, so values passed through calls are not followed), outside samejson.go, and
 the transcript-edit tests send a first message with `<`, `&` and `é`
 (`editFirstMessage`) so they go through a Python writer's escaping. More
 widely: when code compares or hashes data that another program can rewrite,
