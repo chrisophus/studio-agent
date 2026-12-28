@@ -54,7 +54,9 @@ fi
 if [ "$other_head" = 1 ]; then
   echo "pre-push: pushing a commit other than HEAD; checking the working tree at HEAD" >&2
 fi
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+if ! dirty="$(git status --porcelain --untracked-files=no)"; then
+  echo "pre-push: git status failed; cannot tell whether the working tree is clean" >&2
+elif [ -n "$dirty" ]; then
   echo "pre-push: the working tree has uncommitted changes, and they are checked too" >&2
 fi
 
@@ -151,7 +153,12 @@ test_tui_long_tmpdir() {
 
 gofmt_all() {
   local bad
-  bad="$(gofmt -l .)"
+  # gofmt prints nothing on stdout and exits non-zero on a syntax error, so check both.
+  if ! bad="$(gofmt -l .)"; then
+    echo "gofmt cannot parse every Go file (gofmt -l . failed)" >&2
+    gofmt -l . 2>&1 >/dev/null | sed 's/^/  /' >&2 || true
+    return 1
+  fi
   [ -z "$bad" ] || { echo "gofmt would change:" >&2; echo "$bad" >&2; return 1; }
 }
 

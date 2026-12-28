@@ -17,13 +17,7 @@ func runHook(t *testing.T, content string) (int, string) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	// Variables that point git at another repository would make these commands act on it.
-	var env []string
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); !strings.HasPrefix(k, "GIT_") {
-			env = append(env, kv)
-		}
-	}
+	env := cleanEnv()
 	run := func(name string, args ...string) {
 		t.Helper()
 		cmd := exec.Command(name, args...)
