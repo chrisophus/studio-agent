@@ -807,6 +807,20 @@ func TestSameJSON(t *testing.T) {
 	}
 }
 
+// A shortened result counts by its decoded size, not by how the writer escaped it.
+func TestDiffMessagesSizeIgnoresEscapes(t *testing.T) {
+	result := func(s string) json.RawMessage {
+		return json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"` + s + `"}]}`)
+	}
+	// Literal UTF-8 before; Python-style \u escapes after, longer in bytes but shorter in text.
+	before := []json.RawMessage{result("éééééééé")}
+	after := []json.RawMessage{result(`\u00e9\u00e9\u00e9`)}
+	d := diffMessages(before, after)
+	if d.shortened != 1 || d.results != 1 || len(d.resultIDs) != 1 {
+		t.Errorf("diff = %+v", d)
+	}
+}
+
 func TestDiffMessagesIgnoresEscapes(t *testing.T) {
 	user := func(s string) json.RawMessage {
 		b, _ := json.Marshal(map[string]any{"role": "user", "content": s})

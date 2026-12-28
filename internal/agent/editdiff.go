@@ -61,7 +61,8 @@ func textLen(raw json.RawMessage) int {
 }
 
 func inspect(m json.RawMessage) msgInfo {
-	info := msgInfo{raw: len(m)}
+	// The canonical size does not depend on how the writer escaped strings.
+	info := msgInfo{raw: len(canonicalJSON(m))}
 	var msg struct {
 		Role       string          `json:"role"`
 		Content    json.RawMessage `json:"content"`
