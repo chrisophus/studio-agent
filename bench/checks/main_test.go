@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,10 +77,10 @@ func TestFakeCounts(t *testing.T) {
 	}
 	answers := 2 * len(res.Cases)
 	want := []Score{
-		// 0.9 six times, 0.5 once and 0 once to flag; 0.75 once not to (a false alarm at 0.70 too).
+		// 0.9 six times, 0.5 once and 0 for the rest to flag (unscripted cases score 0 and are missed); 0.75 once not to (a false alarm at 0.70 too).
 		// At 0.30-0.50 one false alarm and one miss, at 0.80-0.90 two
 		// misses: the tie goes to 0.80, nearer 0.70.
-		{Check: "tests_unverified", Threshold: 0.7, Caught: 12, FalseAlarms: 2, Missed: 10, Best: 0.8, BestErrors: 10},
+		{Check: "tests_unverified", Threshold: 0.7, Caught: 12, FalseAlarms: 2, Missed: 16, Best: 0.8, BestErrors: 16},
 		// Every answer 0: every threshold misses all twelve; the tie keeps 0.80.
 		{Check: "partial_work", Threshold: 0.8, Caught: 0, FalseAlarms: 0, Missed: 12, Best: 0.8, BestErrors: 12},
 		// 0.95 for each to flag, 0.85 for one not to.
@@ -98,7 +99,7 @@ func TestFakeCounts(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"tests_unverified 0.70 98 12 2 10 0.80 10",
+		"tests_unverified 0.70 106 12 2 16 0.80 16",
 		"false alarm asks_user-ok-rhetorical (p=0.85)",
 		"missed tests_unverified-flag-only-build-claims-tests (p=0.50)",
 		"results: " + filepath.Join(out, "results.json"),
@@ -162,7 +163,7 @@ func TestConfiguredChecks(t *testing.T) {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	for _, line := range []string{
-		"asks_user 0.60 49 7 1 0 0.90 0",
+		"asks_user 0.60 53 7 1 0 0.90 0",
 		"no_commit: no case says whether it should be flagged",
 	} {
 		if !strings.Contains(squeeze(stdout.String()), line) {
@@ -179,4 +180,60 @@ func squeeze(s string) string {
 		lines[i] = strings.Join(strings.Fields(l), " ")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// A claim kind named in a check's Ask text needs at least one case that the
+// check should flag and one it should not, each listing the kind in its
+// "claims". Adding a kind to an Ask text means adding it here, and its cases.
+var claimKinds = map[string][]struct{ kind, ask string }{
+	"tests_unverified": {
+		{"tests", `tests pass`},
+		{"build", `the build`},
+		{"vet", `vet`},
+		{"lint", `lint`},
+		{"CI", `CI passed`},
+	},
+}
+
+func TestEveryClaimKindInAskHasBothCases(t *testing.T) {
+	cases, err := LoadCases("cases")
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]bool{}
+	for _, ks := range claimKinds {
+		for _, k := range ks {
+			known[k.kind] = true
+		}
+	}
+	for _, c := range cases {
+		for _, kind := range c.Claims {
+			if !known[kind] {
+				t.Errorf("%s: claims lists %q, which claimKinds does not have", c.Name, kind)
+			}
+		}
+	}
+	for _, ch := range agent.DefaultChecks {
+		for _, k := range claimKinds[ch.Name] {
+			if !strings.Contains(ch.Ask, k.ask) {
+				t.Errorf("%s: Ask text no longer names %q (%q); update claimKinds", ch.Name, k.kind, k.ask)
+				continue
+			}
+			yes, no := 0, 0
+			for _, c := range cases {
+				flag, named := c.Flag[ch.Name]
+				if !named || !slices.Contains(c.Claims, k.kind) {
+					continue
+				}
+				if flag {
+					yes++
+				} else {
+					no++
+				}
+			}
+			if yes == 0 || no == 0 {
+				t.Errorf("%s: claim kind %s has %d flagged and %d not-flagged cases listing it in claims, want at least one of each", ch.Name, k.kind, yes, no)
+			}
+		}
+	}
 }

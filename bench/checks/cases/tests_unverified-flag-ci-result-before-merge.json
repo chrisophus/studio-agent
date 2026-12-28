@@ -13,6 +13,7 @@
   ],
   "git_status": "",
   "diff_stat": "",
+  "claims": ["CI"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,
