@@ -81,13 +81,31 @@ func (s *Session) sideUnprompted() bool {
 	return known && at == len(s.messages)
 }
 
-// markOf identifies the last of messages, "" for none.
+// markOf identifies the last of messages, "" for none. It hashes the
+// canonical form of the message, so that another program's escaping of the
+// same strings does not change it.
 func markOf(messages []json.RawMessage) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(canonicalJSON(messages[len(messages)-1])))
+	return hex.EncodeToString(sum[:8])
+}
+
+// rawMarkOf is the mark sessions saved before markOf was canonical have: the
+// hash of the raw bytes of the last of messages.
+func rawMarkOf(messages []json.RawMessage) string {
 	if len(messages) == 0 {
 		return ""
 	}
 	sum := sha256.Sum256(messages[len(messages)-1])
 	return hex.EncodeToString(sum[:8])
+}
+
+// marked tells whether the last of messages bears the fork's mark, in either
+// form.
+func (s *Session) marked(messages []json.RawMessage) bool {
+	return markOf(messages) == s.Meta.ForkedMark || rawMarkOf(messages) == s.Meta.ForkedMark
 }
 
 // forkPoint is the index of the first message the fork added, and whether it
@@ -96,11 +114,11 @@ func markOf(messages []json.RawMessage) string {
 // looked for, and when it is gone the point is not known.
 func (s *Session) forkPoint() (int, bool) {
 	at := s.Meta.ForkedAt
-	if at <= len(s.messages) && markOf(s.messages[:at]) == s.Meta.ForkedMark {
+	if at <= len(s.messages) && s.marked(s.messages[:at]) {
 		return at, true
 	}
 	for i := len(s.messages); i > 0; i-- {
-		if markOf(s.messages[:i]) == s.Meta.ForkedMark {
+		if s.marked(s.messages[:i]) {
 			return i, true
 		}
 	}
