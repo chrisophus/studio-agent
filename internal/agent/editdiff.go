@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -131,22 +130,22 @@ func sharesResult(a, b msgInfo) bool {
 func diffMessages(before, after []json.RawMessage) editDiff {
 	var d editDiff
 	lo := 0
-	for lo < len(before) && lo < len(after) && bytes.Equal(compact(before[lo]), compact(after[lo])) {
+	for lo < len(before) && lo < len(after) && sameJSON(before[lo], after[lo]) {
 		lo++
 	}
 	hiB, hiA := len(before), len(after)
-	for hiB > lo && hiA > lo && bytes.Equal(compact(before[hiB-1]), compact(after[hiA-1])) {
+	for hiB > lo && hiA > lo && sameJSON(before[hiB-1], after[hiA-1]) {
 		hiB--
 		hiA--
 	}
 	// Messages that only moved are not changes.
 	left := map[string]int{}
 	for _, m := range after[lo:hiA] {
-		left[string(compact(m))]++
+		left[canonicalJSON(m)]++
 	}
 	var bs, as []msgInfo
 	for _, m := range before[lo:hiB] {
-		if k := string(compact(m)); left[k] > 0 {
+		if k := canonicalJSON(m); left[k] > 0 {
 			left[k]--
 			continue
 		}
@@ -154,10 +153,10 @@ func diffMessages(before, after []json.RawMessage) editDiff {
 	}
 	seen := map[string]int{}
 	for _, m := range before[lo:hiB] {
-		seen[string(compact(m))]++
+		seen[canonicalJSON(m)]++
 	}
 	for _, m := range after[lo:hiA] {
-		if k := string(compact(m)); seen[k] > 0 {
+		if k := canonicalJSON(m); seen[k] > 0 {
 			seen[k]--
 			continue
 		}

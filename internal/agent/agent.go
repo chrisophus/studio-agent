@@ -983,7 +983,6 @@ func parseTranscript(raw []byte) ([]json.RawMessage, error) {
 		if err := json.Unmarshal(m, &probe); err != nil || probe.Role == "" {
 			return nil, fmt.Errorf("message %d is not an object with a role", i)
 		}
-		// Compact each message so an untouched one compares equal.
 		var c bytes.Buffer
 		if err := json.Compact(&c, m); err != nil {
 			return nil, err
@@ -1011,7 +1010,7 @@ func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, 
 		return nil, stat, fmt.Errorf("your edit of transcript.json was not used: %v. The framework's copy was restored", perr)
 	}
 	firstDiff := 0
-	for firstDiff < len(edited) && firstDiff < len(before) && bytes.Equal(compact(before[firstDiff]), edited[firstDiff]) {
+	for firstDiff < len(edited) && firstDiff < len(before) && sameJSON(before[firstDiff], edited[firstDiff]) {
 		firstDiff++
 	}
 	if firstDiff == len(edited) && firstDiff == len(before) {
@@ -1020,14 +1019,6 @@ func (s *Session) readEdit(before []json.RawMessage) (edited []json.RawMessage, 
 	stat.messagesAfter, stat.firstChanged = len(edited), firstDiff
 	stat.diff = diffMessages(before, edited)
 	return edited, stat, nil
-}
-
-func compact(m json.RawMessage) []byte {
-	var c bytes.Buffer
-	if json.Compact(&c, m) != nil {
-		return m
-	}
-	return c.Bytes()
 }
 
 // helperCost sums what the other models cost this session.
