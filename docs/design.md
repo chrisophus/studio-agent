@@ -470,6 +470,31 @@ full temporary path, and pre-push and CI run `./cmd/studio-agent-tui/` with a
 When a change truncates, wraps or elides displayed text, search the tests for
 assertions on the untruncated value and fix them in the same change.
 
+## Principle: transcript messages are compared through sameJSON
+
+Whether two transcript messages are the same message, and how much an edit
+changed one, are decided only through `sameJSON` and `canonicalJSON`
+(internal/agent/samejson.go), never by raw or compacted bytes, and never with
+`bytes.Equal` or as a `string(...)` map key. What exactly is sent to the model
+is a different question, and raw bytes answer it: `printOf` (compact.go) and
+`fingerprint` (events.go) hash the exact bytes sent, because the prompt cache
+matches bytes, and `totalBytes` (compact.go) and `estimateTokens` (editdiff.go)
+add up the bytes sent to size a request. They are raw on purpose; in canonical
+form they would call a request unchanged when its bytes, and so the cache, had
+changed. The model edits `transcript.json` with its own tools, and Go and Python escape
+strings differently: Go writes `\u003c` for `<` and `&` as `\u0026` and keeps
+`é`, Python's `json.dump` writes `\u00e9` and leaves `<` and `&`. The same
+message then has different bytes, and a byte comparison reads an untouched
+message as an edit and drops the reasoning kept before it. `readEdit` and
+`diffMessages` use the canonical form. `TestNoByteComparisonOfRawMessages`
+fails on `bytes.Equal` or a `string(...)` map key applied to values it can trace to a
+`json.RawMessage` (declared names, and range and `:=` variables taken from them; it
+is syntactic, so values passed through calls are not followed), outside samejson.go, and
+the transcript-edit tests send a first message with `<`, `&` and `é`
+(`editFirstMessage`) so they go through a Python writer's escaping. More
+widely: when code compares or hashes data that another program can rewrite,
+test it with that program's own serialization.
+
 ## Review rule: switches over parser types
 
 When a diff adds or edits a `switch` over a parser operator or node type (such
