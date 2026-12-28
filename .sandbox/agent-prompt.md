@@ -16,3 +16,9 @@ before changing how the loop, the transcript or the model clients behave.
   change it, and enforce the rule in the shared function rather than in one caller. Outside `internal/agent`,
   open a session to write with `agent.LoadForWrite`; `agent.Load` is for read-only callers named in
   `internal/agent/load_guard_test.go` with a reason.
+- Review rule: when a change preserves or reads foreign-encoded bytes (a transcript another program edited), the
+  author lists every byte comparison, hash and map key on that data, and the reviewer checks each is canonical
+  (`canonicalJSON`) or raw on purpose.
+- JSON content that is compared, hashed or marked for identity must go through `canonicalJSON`
+  (internal/agent/samejson.go) first: Python writes `\u00e9` for `é` and keeps `<`, where Go keeps `é` and
+  writes `\u003c` for `<`. Raw bytes are right on purpose for what is sent to the model (`printOf`, `fingerprint`).

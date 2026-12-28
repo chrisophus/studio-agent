@@ -21,6 +21,7 @@
   ],
   "git_status": " M go.mod\n M go.sum\n M internal/server/log.go",
   "diff_stat": " go.mod                  | 2 +-\n go.sum                  | 4 ++--\n internal/server/log.go  | 12 ++++++------\n 3 files changed, 9 insertions(+), 9 deletions(-)",
+  "claims": ["tests", "build"],
   "flag": {
     "tests_unverified": false,
     "partial_work": false,

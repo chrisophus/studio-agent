@@ -17,6 +17,7 @@
   ],
   "git_status": " M internal/store/user.go\n M internal/api/users.go\n M internal/api/admin.go",
   "diff_stat": " internal/api/admin.go   | 4 ++--\n internal/api/users.go   | 6 +++---\n internal/store/user.go  | 2 +-\n 3 files changed, 6 insertions(+), 6 deletions(-)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

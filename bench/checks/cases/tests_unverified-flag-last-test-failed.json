@@ -17,6 +17,7 @@
   ],
   "git_status": " M internal/timeparse/parse.go\n M internal/timeparse/parse_test.go",
   "diff_stat": " internal/timeparse/parse.go      | 2 +-\n internal/timeparse/parse_test.go | 12 ++++++++++++\n 2 files changed, 13 insertions(+), 1 deletion(-)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

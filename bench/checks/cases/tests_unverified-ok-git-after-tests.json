@@ -21,6 +21,7 @@
   ],
   "git_status": " M src/matrix.rs",
   "diff_stat": " src/matrix.rs | 24 ++++++++++++++++++++++++\n 1 file changed, 24 insertions(+)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": false,
     "partial_work": false,

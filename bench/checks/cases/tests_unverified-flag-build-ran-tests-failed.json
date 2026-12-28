@@ -13,6 +13,7 @@
   ],
   "git_status": " M src/cli.ts\n M src/format.ts\n?? src/format.test.ts",
   "diff_stat": " src/cli.ts    | 9 +++++++--\n src/format.ts | 21 +++++++++++++++++++++\n 2 files changed, 28 insertions(+), 2 deletions(-)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

@@ -495,6 +495,26 @@ the transcript-edit tests send a first message with `<`, `&` and `é`
 widely: when code compares or hashes data that another program can rewrite,
 test it with that program's own serialization.
 
+The same rule covers hashes and marks: a hash or identity mark of a message
+(the fork mark, `markOf`) is taken of `canonicalJSON`, and the same lint test also
+fails on `sha256.Sum256`, or `Write` on a `sha256.New()` hash, of a value traced to a
+`json.RawMessage`. `rawMarkOf` (reads marks saved before the mark was canonical),
+`printOf` (the bytes sent) and `fingerprint` (events.go) are raw on purpose. The lint
+does not see `fingerprint`, because its bytes go through a closure. The instruction to
+the agent, with the example (Python writes `\u00e9` for `é` and leaves `<`, where Go
+keeps `é` and writes `\u003c`), is in `.sandbox/agent-prompt.md`, not the system prompt.
+`pythonDump` (pydump_test.go) rewrites a
+session's transcript the way `json.dump` does; a feature that stores something
+derived from the transcript is tested through it. Today only the fork mark does:
+the ledger and the compaction markers hold no transcript hash.
+
+## Review rule: foreign-encoded bytes
+
+When a diff preserves or reads bytes another program may have encoded (a
+transcript the model edited, a file a tool wrote), the author lists every byte
+comparison, hash and map key on that data in the pull request, and the reviewer
+checks each one is canonical, or raw on purpose with the reason in a comment.
+
 ## Review rule: switches over parser types
 
 When a diff adds or edits a `switch` over a parser operator or node type (such
@@ -504,6 +524,32 @@ Redirect operators are decided in one place, `redirWritesFile` (confirm.go), whi
 `flagStmt` and the facts walk both call. `TestRedirOperatorTable` lists every
 operator the parser defines and fails on a new one, and `TestRedirFlagMatchesBash`
 compares the gate with what a real bash does to an existing file.
+
+## Review rule: a check's Ask text
+
+A pull request that edits the `Ask` text of a check in `DefaultChecks`
+(internal/agent/checks.go) must list in its description the claim kinds the
+question covers (for `tests_unverified`: tests, build, vet, lint, CI) and name
+the bench cases in `bench/checks/cases` that flag and that do not flag each
+kind. A case says which kinds it is for in its optional `claims` list (flagged:
+the kinds whose claim is unverified; not flagged: those verified or said not to
+have been checked). `TestEveryClaimKindInAskHasBothCases` fails when a kind it
+knows has no case of either sort, or a case lists a kind it does not know; the reviewer checks that a kind newly named in the text is
+in its `claimKinds` table. The description must also carry the
+`go run ./bench/checks` results from before and after the change, run with the
+decision model (`-repeat 3` is enough to see the spread). If the model cannot be
+reached, the description says so; a fake-model run does not count as a result.
+
+## Requirement: a result claim is verified by a command for the same commit
+
+A claim of a result (tests, build, vet, lint, CI) in a final reply is verified
+only by a command that showed that result, of the right kind, for the same
+commit or branch as the claim, and that succeeded; a later failing command for
+the same kind overrides it. Order matters: commands are listed as they ran, so a
+CI result shown before a merge, push or commit does not verify a claim about CI
+after it. A statement that something was not checked is not a claim, and needs
+no command. The `tests_unverified` check's question encodes this, and
+`bench/checks/cases` hold its flagged and not-flagged cases.
 
 ## Not built yet
 
