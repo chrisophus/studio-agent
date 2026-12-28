@@ -158,10 +158,22 @@ func TestSandboxedJobOutlivesItsCommand(t *testing.T) {
 		t.Fatalf("a command: %s", out)
 	}
 	tick := filepath.Join(proj, "tick")
-	time.Sleep(500 * time.Millisecond)
-	a, _ := os.ReadFile(tick)
-	time.Sleep(400 * time.Millisecond)
-	b, _ := os.ReadFile(tick)
+	// Poll rather than assume a fixed delay: the job writes tick every 100ms,
+	// but a loaded machine can take longer to start the box and the first tick.
+	var a, b []byte
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if a, _ = os.ReadFile(tick); len(a) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for time.Now().Before(deadline) {
+		if b, _ = os.ReadFile(tick); len(b) > 0 && string(b) != string(a) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if len(a) == 0 || string(a) == string(b) {
 		t.Fatalf("the job is not running after a command ended: %q, %q", a, b)
 	}
