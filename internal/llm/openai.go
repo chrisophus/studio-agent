@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -140,6 +141,9 @@ func (c *openaiClient) chat(ctx context.Context, body map[string]any, ev Events)
 			return err
 		}
 		reply = r.reply()
+		if (!stream || whole) && ev.Thought != nil && r.Thought != "" {
+			ev.Thought(r.Thought)
+		}
 		if (!stream || whole) && ev.Text != nil && reply.Text != "" {
 			ev.Text(reply.Text)
 		}
@@ -161,6 +165,16 @@ type chatToolCall struct {
 	} `json:"function"`
 }
 
+// chatReasoning is the reasoning text beside a reply's content. DeepSeek's own
+// API calls it reasoning_content, OpenRouter reasoning; a server that sends
+// both sends the same text twice.
+type chatReasoning struct {
+	ReasoningContent string `json:"reasoning_content"`
+	Reasoning        string `json:"reasoning"`
+}
+
+func (r chatReasoning) text() string { return cmp.Or(r.ReasoningContent, r.Reasoning) }
+
 // chatUsage is chat completions' token counts. ServerTools is OpenRouter's
 // report of the server tools it ran for the request.
 type chatUsage struct {
@@ -177,6 +191,7 @@ type chatUsage struct {
 // chatReply is the assistant's reply, whether it came whole or streamed.
 type chatReply struct {
 	Text         string
+	Thought      string // a whole reply's reasoning; a streamed one's is reported as it arrives
 	Refusal      string
 	ToolCalls    []chatToolCall
 	FinishReason string
@@ -227,6 +242,7 @@ func readOpenAIReply(body io.Reader) (*chatReply, error) {
 	var r struct {
 		Choices []struct {
 			Message struct {
+				chatReasoning
 				Content   json.RawMessage `json:"content"`
 				Refusal   string          `json:"refusal"`
 				ToolCalls []chatToolCall  `json:"tool_calls"`
@@ -242,7 +258,7 @@ func readOpenAIReply(body io.Reader) (*chatReply, error) {
 		return nil, fmt.Errorf("the model's reply had no choices: %.500s", raw)
 	}
 	ch := r.Choices[0]
-	out := &chatReply{Refusal: ch.Message.Refusal, ToolCalls: ch.Message.ToolCalls, FinishReason: ch.FinishReason, Usage: r.Usage}
+	out := &chatReply{Thought: ch.Message.text(), Refusal: ch.Message.Refusal, ToolCalls: ch.Message.ToolCalls, FinishReason: ch.FinishReason, Usage: r.Usage}
 	_ = json.Unmarshal(ch.Message.Content, &out.Text)
 	return out, nil
 }
@@ -268,8 +284,8 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 			var chunk struct {
 				Choices []struct {
 					Delta struct {
+						chatReasoning
 						Content   string `json:"content"`
-						Reasoning string `json:"reasoning_content"`
 						Refusal   string `json:"refusal"`
 						ToolCalls []struct {
 							Index    int    `json:"index"`
@@ -299,8 +315,8 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 			}
 			for _, ch := range chunk.Choices {
 				d := ch.Delta
-				if d.Reasoning != "" && ev.Thought != nil {
-					ev.Thought(d.Reasoning)
+				if t := d.text(); t != "" && ev.Thought != nil {
+					ev.Thought(t)
 				}
 				if d.Content != "" {
 					text.WriteString(d.Content)

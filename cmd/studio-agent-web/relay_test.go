@@ -208,6 +208,11 @@ func TestCommandCollapsed(t *testing.T) {
 	nodeJS(t, "testdata/command.test.js")
 }
 
+// Finished commands and reasoning fold into a line that counts them.
+func TestFinishedWorkFolds(t *testing.T) {
+	nodeJS(t, "testdata/fold.test.js")
+}
+
 // A message posted twice with one key reaches the agent once: the page posts
 // again when it cannot tell whether the first post arrived.
 func TestMessagePostedTwiceIsSentOnce(t *testing.T) {

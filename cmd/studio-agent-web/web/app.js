@@ -590,11 +590,41 @@ function add(v, el) {
   if (e) e.remove();
   const stick = v.sid === shown && nearBottom();
   v.el.appendChild(el);
+  foldDone(v, el);
   if (stick && live) scrollDown();
   return el;
 }
 
 function endStream(v) { v.cur = null; v.curKind = ''; }
+
+// foldDone folds the finished commands and reasoning. What stays: the entry
+// just added, a command that runs, the newest entry of a turn at work, and a
+// card the user has open.
+function foldDone(v, added) {
+  // A sub-agent's view can fill before the agent says whether it works.
+  const busy = isBusy(v) || (v.sid !== st.sid && !v.info);
+  const els = [...v.el.children];
+  const newest = busy && els.findLast((e) => !e.classList.contains('queued'));
+  const kinds = els.map((e) => {
+    if (e === added || e === v.cur || e === newest) return '';
+    if (e.classList.contains('call') && (e.open || (busy && e.classList.contains('running')))) return '';
+    return foldKind([...e.classList]);
+  });
+  for (const [from, to] of foldRuns(kinds)) {
+    const run = els.slice(from, to);
+    // The first line there is keeps its place, open or shut.
+    let box = run.find((e) => e.classList.contains('fold'));
+    const entries = run.flatMap((e) => e.classList.contains('fold') ? [...e.children].slice(1) : [e]);
+    if (!box) {
+      box = h('details', 'fold');
+      box.appendChild(h('summary'));
+      run[0].before(box);
+    }
+    box.append(...entries);
+    for (const e of run) if (e !== box && e.classList.contains('fold')) e.remove();
+    box.firstChild.textContent = foldLine(entries.map((e) => foldKind([...e.classList])));
+  }
+}
 
 function note(v, text, isErr) {
   endStream(v);
@@ -615,7 +645,7 @@ function addContent(el, c) {
 function update(v, u) {
   switch (u.sessionUpdate) {
     case 'user_message_chunk':
-      if (v.curKind !== 'user') { v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
+      if (v.curKind !== 'user') { endStream(v); v.cur = add(v, h('div', 'user')); v.curKind = 'user'; }
       addContent(v.cur, u.content);
       break;
     case 'agent_message_chunk':
@@ -654,10 +684,15 @@ function streamText(v, kind, text, id) {
     v.curKind = kind;
   } else if (id) endStream(v);
   if (v.curKind !== kind) {
+    endStream(v);
     if (kind === 'agent') v.cur = add(v, h('div', 'agent'));
     else {
+      // Open until it folds; a tap shuts it to its first line.
       v.cur = add(v, h('details', 'thought'));
-      v.cur.appendChild(h('summary'));
+      v.cur.open = true;
+      const sum = v.cur.appendChild(h('summary'));
+      sum.appendChild(h('span', 'label', 'reasoning'));
+      sum.appendChild(h('span', 'first'));
       v.cur.appendChild(h('div', 'body'));
     }
     v.cur.raw = '';
@@ -678,7 +713,7 @@ function paint(v, el, kind) {
     if (kind === 'agent') el.innerHTML = markdown(el.raw);
     else {
       const t = el.raw.trim();
-      el.firstChild.textContent = t.split('\n')[0];
+      el.querySelector('.first').textContent = t.split('\n')[0];
       el.lastChild.textContent = t;
     }
     if (stick && live) scrollDown();
@@ -704,8 +739,8 @@ function toolCall(v, u) {
   el.appendChild(h('pre', 'out'));
   el.appendChild(h('div', 'diffs'));
   v.calls.set(u.toolCallId, el);
-  add(v, el);
   toolUpdate(v, u);
+  add(v, el);
 }
 
 function toolUpdate(v, u) {
@@ -727,6 +762,7 @@ function toolUpdate(v, u) {
     el.querySelector('.out').textContent = text;
     el.querySelector('.tail').textContent = text.trimEnd().split('\n').slice(-3).join('\n');
   }
+  if (u.status) foldDone(v); // one of several that ran at once may have ended
   if (stick && live) scrollDown();
 }
 
@@ -764,6 +800,7 @@ const perms = new Map();  // request id -> {box, options}: questions not yet ans
 // prompted shows a message a page sent: a prompt, or a steer of a running turn.
 function prompted(msg) {
   const p = msg.params || {}, v = view(p.sessionId);
+  const meta = p._meta || {};
   endStream(v);
   const el = add(v, h('div', 'user'));
   let text = '';
@@ -771,7 +808,6 @@ function prompted(msg) {
     addContent(el, c);
     if (c.type === 'text') text += c.text;
   }
-  const meta = p._meta || {};
   if (meta.steer) {
     el.classList.add('queued');
     const tag = h('span', 'tag', 'queued until the agent reads it');
@@ -828,6 +864,9 @@ function turnEnded(v) {
   }
   v.phase = '';
   endStream(v);
+  const stick = v.sid === shown && nearBottom();
+  foldDone(v);
+  if (stick && live) scrollDown();
 }
 
 function settle(box, text) {

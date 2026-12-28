@@ -13,6 +13,7 @@ import (
 func TestCallsDropTheirLeadingCd(t *testing.T) {
 	m := newModel(nil, options{})
 	m.width = 120
+	m.busy = true // commands that run are not folded
 	m.tr.add(entry{kind: kindUser, text: "go"})
 	for i, title := range []string{
 		"cd /tmp/wt/cmd && go test ./x",
@@ -22,7 +23,7 @@ func TestCallsDropTheirLeadingCd(t *testing.T) {
 		"cd /tmp/wt/cmd && make",
 	} {
 		id := acp.ToolCallId(string(rune('a' + i)))
-		m.tr.apply(acp.StartToolCall(id, title, acp.WithStartStatus(acp.ToolCallStatusCompleted)))
+		m.tr.apply(acp.StartToolCall(id, title, acp.WithStartStatus(acp.ToolCallStatusInProgress)))
 	}
 	out := ansi.ReplaceAllString(m.render(), "")
 	if n := strings.Count(out, "cd /tmp"); n != 0 {

@@ -726,3 +726,41 @@ func TestPriceKnownAndOutputCap(t *testing.T) {
 		t.Errorf("no cap = %d", got)
 	}
 }
+
+// Reasoning beside the content is reported under either name servers give it,
+// once when both come, streamed or whole, and stays out of the kept message.
+func TestOpenAIReasoningNames(t *testing.T) {
+	for _, fields := range []string{`"reasoning_content":"why"`, `"reasoning":"why"`, `"reasoning":"why","reasoning_content":"why"`} {
+		for _, stream := range []string{"", "off"} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if stream == "off" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"Hi.",`+fields+`},"finish_reason":"stop"}]}`)
+					return
+				}
+				sse(w, `{"choices":[{"index":0,"delta":{"content":"",`+fields+`}}]}`,
+					`{"choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":"stop"}]}`, `[DONE]`)
+			}))
+			t.Setenv("K", "secret")
+			c, err := New(Model{API: "openai", BaseURL: srv.URL, KeyEnv: "K", Model: "m", Stream: stream})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			reply, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, true, Events{
+				Text:    func(d string) { got = append(got, "text "+d) },
+				Thought: func(d string) { got = append(got, "thought "+d) },
+			})
+			srv.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Join(got, "|") != "thought why|text Hi." {
+				t.Errorf("%s, stream %q: reported %q", fields, stream, got)
+			}
+			if strings.Contains(string(reply.Message), "why") {
+				t.Errorf("%s, stream %q: the kept message holds the reasoning: %s", fields, stream, reply.Message)
+			}
+		}
+	}
+}
