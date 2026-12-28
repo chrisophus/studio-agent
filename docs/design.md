@@ -371,6 +371,36 @@ done something, cancelling the parked session's turn from the side thread, and
 `/join` in a side thread opened with `-resume` (the client only knows the forks
 it made itself; `_studio-agent/join` works for any fork).
 
+## Work that holds the busy flag
+
+An acpserver operation that marks a session busy and then waits on a model or
+a command (a typed command, a compaction, a join, a model change that trims)
+must start with `beginWork` (`internal/acpserver/server.go`). It registers a
+cancel for the session in the same critical section that sets the flag, so
+`session/cancel`, a close and a delete stop the work promptly. Hand-rolled
+`s.busy[id] = true` leaves work that only a restart can end (found in
+compaction, issue 351; join and the trim on a model change had the same flaw).
+Pass `loadWaits` true when a load of the session should wait for the work
+rather than adopt it as a turn.
+
+The exceptions, each in `busyExceptions` in `internal/acpserver/busy_work_test.go`,
+which fails for any other function that sets the flag and for a listed one that
+no longer does: `Prompt` and `SubStart` (a turn, which registers its cancel with
+`promptContext` in the same critical section), `idle` (waits for the running
+prompt, then holds the session briefly), `LoadSession` (reads the session; no
+model call), `deliver` (appends a message; no model call) and `undo` (restores
+files with a context that is not cancelled, so a cancel never leaves it half
+done).
+
+Coding rule for the agent and for people: when adding a long-running handler,
+use `beginWork`, and write tests with a slow fake model (`fakellm.Step.Delay`)
+that cancel the work with `session/cancel`, close the session during it, and
+send the next prompt after it, checking the transcript is unchanged after a
+cancel (see `busy_test.go`, `busy_work_test.go`).
+
+Review rule: a diff that adds or changes work holding the busy flag must
+include a test that cancels it and closes the session during it.
+
 ## Keeping the agent running
 
 Quitting the terminal client used to end the agent, and with it a turn in
