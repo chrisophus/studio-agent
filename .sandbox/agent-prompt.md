@@ -14,3 +14,5 @@ before changing how the loop, the transcript or the model clients behave.
 - Review rule: when a change preserves or reads foreign-encoded bytes (a transcript another program edited), the
   author lists every byte comparison, hash and map key on that data, and the reviewer checks each is canonical
   (`canonicalJSON`) or raw on purpose.
+- JSON content that is compared, hashed or marked for identity must go through `canonicalJSON`
+  (internal/agent/samejson.go) first: Python escapes `<` and `é` differently from Go (`\u003c` vs `<`, `\u00e9` vs `é`).

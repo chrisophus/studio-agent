@@ -238,7 +238,7 @@ func k(msgs []json.RawMessage) { _ = sha256.Sum256(msgs[0]); hh := sha256.New();
 func rawMarkOf(msgs []json.RawMessage) { _ = sha256.Sum256(msgs[0]) }
 `
 	if got := rawMessageByteUses(t, "bad.go", []byte(bad)); len(got) != 6 {
-		t.Errorf("want 4 findings, got %v", got)
+		t.Errorf("want 6 findings, got %v", got)
 	}
 	ok := `package agent
 import ("bytes"; "encoding/json")
