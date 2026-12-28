@@ -540,14 +540,13 @@ func (s *Session) flagStmt(st *syntax.Stmt, cwd string) string {
 		script = "stdin"
 	}
 	for _, r := range st.Redirs {
-		switch r.Op {
-		case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll, syntax.DplOut:
-			if r.Op == syntax.DplOut && (r.Word == nil || isFDTarget(wordText(r.Word))) {
-				break
-			}
-			if r.Word != nil && overwritesOutside(wordText(r.Word), cwd) {
+		if writes, truncates := redirWritesFile(r); writes {
+			if truncates && overwritesOutside(wordText(r.Word), cwd) {
 				return "it overwrites " + wordText(r.Word) + ", a file outside the working directory"
 			}
+			continue
+		}
+		switch r.Op {
 		case syntax.Hdoc, syntax.DashHdoc:
 			if script != "" && r.Hdoc != nil {
 				if reason := s.flagBuiltin(wordText(r.Hdoc), cwd); reason != "" {
@@ -569,6 +568,30 @@ func (s *Session) flagStmt(st *syntax.Stmt, cwd string) string {
 		}
 	}
 	return ""
+}
+
+// redirWritesFile says whether a redirect sends output to a file it names
+// (writes) and whether that replaces what the file held (truncates). Both
+// flagStmt and the facts walk use it, so the list of operators lives in one
+// place. A new syntax.RedirOperator that writes a file must be added here;
+// TestRedirOperatorTable fails until it is.
+func redirWritesFile(r *syntax.Redirect) (writes, truncates bool) {
+	if r.Word == nil {
+		return false, false
+	}
+	switch r.Op {
+	case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll:
+		return true, true
+	case syntax.AppOut, syntax.AppAll:
+		return true, false
+	case syntax.DplOut:
+		// ">&" names a file unless the word is a descriptor.
+		if isFDTarget(wordText(r.Word)) {
+			return false, false
+		}
+		return true, true
+	}
+	return false, false
 }
 
 // isFDTarget says the word after ">&" names a file descriptor, not a file: a

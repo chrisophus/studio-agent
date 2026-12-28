@@ -470,6 +470,16 @@ full temporary path, and pre-push and CI run `./cmd/studio-agent-tui/` with a
 When a change truncates, wraps or elides displayed text, search the tests for
 assertions on the untruncated value and fix them in the same change.
 
+## Review rule: switches over parser types
+
+When a diff adds or edits a `switch` over a parser operator or node type (such
+as `syntax.RedirOperator`), the reviewer checks that every member is handled or
+excluded with a reason, and that any duplicate switch elsewhere is updated too.
+Redirect operators are decided in one place, `redirWritesFile` (confirm.go), which
+`flagStmt` and the facts walk both call. `TestRedirOperatorTable` lists every
+operator the parser defines and fails on a new one, and `TestRedirFlagMatchesBash`
+compares the gate with what a real bash does to an existing file.
+
 ## Not built yet
 
 - The `sse` transport for MCP servers, and OAuth sign-in for servers that offer
