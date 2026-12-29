@@ -62,6 +62,10 @@ type server struct {
 	// draining is set when the last client said bye while something ran: the
 	// agent ends as soon as nothing runs, unless a client joins first.
 	draining atomic.Bool
+	// main is the session a client last made or opened and has not closed,
+	// "" when there is none; with mu. A hub that is made opens it for its
+	// clients (newHub). An agent started for a session has it from the start.
+	main acp.SessionId
 	// keptAsked is set when a client asked the agent to keep running; a client
 	// that attaches after that is told, if a key is missing, that the agent
 	// has its old environment (llm.SetKeptNote).
@@ -236,7 +240,16 @@ func systemText(sp *acp.SystemPrompt) (string, error) {
 	return strings.Join(parts, "\n\n"), nil
 }
 
+// NewSession makes a session, which is then the agent's main one (see main).
 func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	r, err := s.newSession(ctx, p)
+	if err == nil {
+		s.setMain(r.SessionId)
+	}
+	return r, err
+}
+
+func (s *server) newSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	if !filepath.IsAbs(p.Cwd) {
 		return acp.NewSessionResponse{}, invalid("cwd must be an absolute path")
 	}
@@ -448,7 +461,16 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 
 // LoadSession reopens a session kept on disk and, as the protocol asks,
 // replays the conversation to the client before answering.
+// LoadSession opens a session, which is then the agent's main one (see main).
 func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	r, err := s.loadSession(ctx, p)
+	if err == nil {
+		s.setMain(p.SessionId)
+	}
+	return r, err
+}
+
+func (s *server) loadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
 	sess, err := s.get(p.SessionId)
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
@@ -742,6 +764,9 @@ func (s *server) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 	sess := s.sessions[p.SessionId]
 	delete(s.sessions, p.SessionId)
 	listed := s.subOf[p.SessionId]
+	if s.main == p.SessionId {
+		s.main = ""
+	}
 	s.mu.Unlock()
 	if sess == nil && listed != nil && listed.fork {
 		// Listed again after a restart and never opened: load it to record the close.

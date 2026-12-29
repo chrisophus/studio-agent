@@ -24,7 +24,7 @@ var busyExceptions = map[string]string{
 	"Prompt":      "a turn registers its cancel with promptContext under the same lock",
 	"SubStart":    "a sub-agent turn registers its cancel in the same critical section",
 	"idle":        "waits for the running prompt to end, then holds the session briefly",
-	"LoadSession": "holds the session only to read it; no model call, no command",
+	"loadSession": "holds the session only to read it; no model call, no command",
 	"deliver":     "appends a message to the conversation; no model call",
 	"undo":        "restores files with a context that is not cancelled, so a cancel never leaves it half done",
 }

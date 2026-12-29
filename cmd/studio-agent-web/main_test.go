@@ -77,6 +77,8 @@ type host struct {
 	viewers chan int
 	// fail makes the next agent end before it says anything.
 	fail bool
+	// shared, if set, is what each hub reads for its clients (share.Hub.Share).
+	shared func(session string) json.RawMessage
 
 	mu       sync.Mutex
 	agents   map[string]*hostAgent // by socket
@@ -107,6 +109,9 @@ func (a *hostAgent) newHub(session string) {
 		default:
 		}
 	}), f
+	if a.h.shared != nil {
+		a.hub.Share(5*time.Millisecond, a.h.shared)
+	}
 	a.h.started <- f
 }
 

@@ -47,6 +47,9 @@ export const commands = [
 /** @param {any} id */
 const keyOf = (id) => JSON.stringify(id);
 
+// Said when the log lacks what an agent's hub sends at its start.
+const oldAgent = 'This agent was started by an older studio-agent, which this page cannot open.\nEnd it with `studio-agent stop <session>` and open the session again.';
+
 // Read is what a client knows from the log it has read.
 class Read {
   live = false; // the log has been read up to where it was when opened
@@ -65,10 +68,6 @@ class Read {
   skills = [];
   /** The requests in the log the agent has not answered yet. @type {Map<string, any>} */
   reqs = new Map();
-  // The follow-ups to an answer in the log that no client has sent yet:
-  // whichever client sees one sends it, under a key all of them use.
-  /** @type {Map<string, { method: string, params: any }>} */
-  due = new Map();
   /** @type {Map<string, Conversation>} */
   views = new Map();
   shown = '';
@@ -136,12 +135,6 @@ export class Client extends Read {
   /** @param {string} method @param {any} params */
   notify(method, params) { this.send({ jsonrpc: '2.0', method, params }); }
 
-  /** @param {string} key @param {string} method @param {any} params */
-  follow(key, method, params) {
-    this.due.set(key, { method, params });
-    if (this.live) this.request(method, params, key);
-  }
-
   /** @param {any} id */
   mine(id) { return typeof id === 'string' && id.startsWith(this.me + '-'); }
 
@@ -181,73 +174,38 @@ export class Client extends Read {
   caughtUp() {
     if (this.live) return;
     this.live = true;
-    for (const [key, f] of this.due) this.request(f.method, f.params, key);
     this.hooks.changed();
     this.hooks.jump();
     this.ensure();
   }
 
-  // ensure does the next step toward what the client is after, if the log
-  // shows nobody has done it: greet the agent, then open or start the session.
+  // ensure does the next step toward what the client is after. The agent's
+  // hub greets the agent and opens the session the agent holds, and the log
+  // shows both; what is left to a client is to start a new session.
   ensure() {
     if (!this.live || this.opening) return;
     /** @param {string} m */
     const waiting = (m) => [...this.reqs.values()].some((r) => r.method === m);
     if (!this.inited) {
-      if (!waiting('initialize')) {
-        this.request('initialize', {
-          protocolVersion: 1,
-          clientInfo: this.info,
-          clientCapabilities: { _meta: { subSessions: true } },
-        }, 'initialize'); // two clients that open at once greet it once
-      }
+      if (!waiting('initialize')) this.hooks.ended(oldAgent);
       return;
     }
     if (this.isOpen || waiting('session/load') || waiting('session/new')) return;
-    if (this.want.session) this.openSession(this.want.session);
+    if (this.want.session) this.hooks.ended(oldAgent);
     else if (this.want.newCwd) this.newSession(this.want.newCwd);
     else { this.hooks.changed(); this.hooks.pick(); }
   }
 
-  // keepRunning asks the agent to go on when its clients have left: the turn
-  // continues, and opening the session again attaches to it.
-  async keepRunning() {
-    try { await this.hooks.call('_studio-agent/detach', {}); } catch { /* an agent without it ends with its clients */ }
-  }
-
-  /** @param {string} sid */
-  async openSession(sid) {
-    this.opening = true;
-    try {
-      await this.keepRunning();
-      // The session keeps the directory it started in; ask which.
-      let cwd = this.defaultCwd;
-      try {
-        const l = await this.hooks.call('session/list', {});
-        for (const s of l.sessions || []) {
-          if (s.sessionId === sid) { cwd = s.cwd || cwd; this.view(sid).title = s.title || ''; }
-        }
-      } catch { /* the load says what is wrong */ }
-      this.request('session/load', { sessionId: sid, cwd, mcpServers: [] }, 'load:' + sid);
-    } finally {
-      this.opening = false;
-    }
-  }
-
   /** @param {string} cwd */
-  async newSession(cwd) {
+  newSession(cwd) {
     this.opening = true;
     this.want.newCwd = '';
-    try {
-      await this.keepRunning();
-      this.request('session/new', {
-        cwd, mcpServers: [],
-        // Someone is typing: the agent may ask before a destructive command.
-        _meta: { confirm: 'destructive', mode: 'interactive' },
-      });
-    } finally {
-      this.opening = false;
-    }
+    this.request('session/new', {
+      cwd, mcpServers: [],
+      // Someone is typing: the agent may ask before a destructive command.
+      _meta: { confirm: 'destructive', mode: 'interactive' },
+    });
+    this.opening = false;
   }
 
   /** Starts a session in cwd. Each has an agent of its own, so with one open a new hub is. @param {string} cwd */
@@ -293,17 +251,13 @@ export class Client extends Read {
         this.cwd = p.cwd || '';
         const old = this.views.get(p.sessionId);
         this.views.delete(p.sessionId);
-        this.main.title = old ? old.title : '';
+        this.main.title = (p._meta && p._meta.title) || (old ? old.title : '');
         this.show(p.sessionId);
         break;
       }
       case 'session/prompt':
-        this.due.delete('task:' + p.sessionId);
         this.view(p.sessionId).prompted(p.prompt || [], p._meta || {});
         if (this.mine(msg.id)) this.hooks.jump();
-        break;
-      case 'session/close':
-        this.due.delete('close:' + p.sessionId);
         break;
       case '_studio-agent/compact':
         this.view(p.sessionId).phase = 'compacting context';
@@ -453,7 +407,8 @@ export class Client extends Read {
     if (!this.canFork) { this.main.note('this agent cannot fork a session'); return; }
     this.request('session/fork', {
       sessionId: this.sid, cwd: this.cwd, mcpServers: [],
-      _meta: { sideThread: true, asSub: !!this.caps.subs, task: message },
+      // then: the hub sends the fork its first prompt, the task, when it is made.
+      _meta: { sideThread: true, asSub: !!this.caps.subs, task: message, then: message ? 'prompt' : undefined },
     });
   }
 
@@ -473,9 +428,6 @@ export class Client extends Read {
     main.note(text);
     v.note('forked here; /join brings a note back to main, /quit drops this fork');
     if (!this.subs.some((s) => s.sessionId === r.sessionId)) this.subs.push(v.info);
-    // The fork's first prompt and, after a join, its close are sent by
-    // whichever client reads the answer, so a reload in between loses neither.
-    if (task) this.follow('task:' + r.sessionId, 'session/prompt', { sessionId: r.sessionId, prompt: [{ type: 'text', text: task }] });
     if (this.mine(req.id)) this.show(r.sessionId);
   }
 
@@ -489,7 +441,8 @@ export class Client extends Read {
     }
     if (v.busy) { v.note('this fork is working: /join when its turn ends'); return; }
     /** @type {any} */
-    const params = { sessionId: v.sid, parentSessionId: this.sid };
+    // then: the hub closes the fork once it is joined.
+    const params = { sessionId: v.sid, parentSessionId: this.sid, _meta: { then: 'close' } };
     if (keep) params.note = keep;
     this.request('_studio-agent/join', params);
   }
@@ -501,26 +454,19 @@ export class Client extends Read {
     if (err) { v.note('could not join: ' + errText(err), true); return; }
     if (r.skipped) this.main.note(v.name + ' added nothing; it has ended');
     else this.main.note(v.name + ' joined (' + money(r.costUSD || 0) + '):\n' + (r.summary || ''));
-    this.follow('close:' + p.sessionId, 'session/close', { sessionId: p.sessionId });
     if (this.shown === p.sessionId) this.show(this.sid);
   }
 
-  /** Asks the agent for its sub-agents and jobs; the shell calls it every two seconds or so. */
-  async poll() {
-    if (!this.live || !this.isOpen || !this.connected) return;
-    const sid = this.sid, epoch = this.epoch;
-    const stale = () => epoch !== this.epoch || sid !== this.sid;
-    try {
-      if (this.caps.subs) {
-        const r = await this.hooks.call('_studio-agent/subs', { sessionId: sid });
-        if (stale()) return;
-        this.gotSubs(r.subs || []);
-      }
-      const j = await this.hooks.call('_studio-agent/jobs', { sessionId: sid, details: true });
-      if (stale()) return;
-      this.jobs = j.details || [];
-      this.hooks.changed();
-    } catch { /* the next one may do better */ }
+  /**
+   * What the hub reads of the session for its clients: its sub-agents and
+   * forks, and its jobs. It comes once the log is read and whenever it changes.
+   * @param {{ subs?: any[], jobs?: any[] }} s
+   */
+  state(s) {
+    if (!this.isOpen) return;
+    this.gotSubs(s.subs || []);
+    this.jobs = s.jobs || [];
+    this.hooks.changed();
   }
 
   /** @param {any[]} subs */
@@ -604,7 +550,6 @@ export class Client extends Read {
     try {
       const r = await this.hooks.call('_studio-agent/background', { sessionId: this.sid });
       v.note(r.count ? r.count + ' running command' + (r.count === 1 ? ' is now a job' : 's are now jobs') : 'no command is running in the foreground');
-      this.poll();
     } catch (err) {
       v.note(errText(err), true);
     }

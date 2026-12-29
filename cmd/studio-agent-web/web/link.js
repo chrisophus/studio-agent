@@ -60,7 +60,7 @@ export class Link {
     const c = this.client;
     c.want.session = session || '';
     // The session may turn out to be a fork or sub-agent of the one its
-    // agent's hub has open: that one is opened, and this one shown (poll).
+    // agent's hub has open: that one is opened, and this one shown (Client.gotSubs).
     c.want.show = session || '';
     this.wantOpen = true;
     this.lastSeq = -1;
@@ -133,6 +133,10 @@ export class Link {
     };
     on('message', entry((m) => c.received(m)));
     on('sent', entry((m) => c.sent(m)));
+    on('state', (e) => {
+      this.heard = Date.now();
+      try { c.state(JSON.parse(e.data)); } catch (err) { console.error(err); }
+    });
     on('ping', () => { this.heard = Date.now(); });
     on('gap', () => this.again());
     on('closed', (e) => {

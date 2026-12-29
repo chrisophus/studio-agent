@@ -80,8 +80,10 @@ type hubLine struct {
 		Body    string `json:"body"`
 		Session string `json:"session"`
 	} `json:"notice"`
-	Gone   bool `json:"gone"`
-	Closed bool `json:"closed"`
+	// State is what the hub reads for its clients that is no message.
+	State  json.RawMessage `json:"state"`
+	Gone   bool            `json:"gone"`
+	Closed bool            `json:"closed"`
 }
 
 // read is the hub's next line.
@@ -392,7 +394,7 @@ func (s *server) reach(p *pageStream, again string, after int64, session string)
 	}()
 
 	var first hubLine
-	if err = c.write(map[string]any{"hub": again, "after": after}); err == nil {
+	if err = c.write(map[string]any{"hub": again, "after": after, "kept": true}); err == nil {
 		first, err = c.read()
 	}
 	switch {
@@ -467,6 +469,16 @@ func (p *pageStream) copy(ctx context.Context, c *shareConn, ping time.Duration)
 			case l.Gone:
 				p.gap()
 				return
+			case len(l.State) > 0:
+				// No id: it is not an entry of the log to read on from.
+				out.Reset()
+				out.WriteString("event: state\ndata: ")
+				out.Write(l.State)
+				out.WriteString("\n\n")
+				if _, err := p.w.Write(out.Bytes()); err != nil {
+					return
+				}
+				p.fl.Flush()
 			case l.Seq != nil:
 				out.Reset()
 				fmt.Fprintf(&out, "id: %d\n", *l.Seq)

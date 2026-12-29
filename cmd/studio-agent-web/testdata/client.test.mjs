@@ -26,13 +26,17 @@ function rig({ open = true, answers = {} } = {}) {
     done: (id, status = 'completed') => r.say({ sessionUpdate: 'tool_call_update', toolCallId: id, status }),
     last: (method) => sent.findLast((m) => m.method === method),
     answer: (method, result, error) => c.received({ id: r.last(method).id, result, error }),
+    // hub is a message the agent's hub sent itself, and hubAnswer its answer.
+    hub: (name, method, params) => c.sent({ id: 'hub:' + name, method, params }),
+    hubAnswer: (name, result, error) => c.received({ id: 'hub:' + name, result, error }),
     // rows are the lines of a conversation: a fold as [its line].
     rows: (sid = 'main') => foldRows(c.view(sid).entries).map((x) => (x.fold ? [x.line] : x.entry.text ?? x.entry.kind)),
   };
   c.connected = true;
   if (open) {
+    r.hub('initialize', 'initialize', {});
     c.caughtUp();
-    r.answer('initialize', { agentCapabilities: { _meta: { subs: true, unsteer: true }, sessionCapabilities: { fork: {} } } });
+    r.hubAnswer('initialize', { agentCapabilities: { _meta: { subs: true, unsteer: true }, sessionCapabilities: { fork: {} } } });
     c.want.newCwd = '/p/proj';
     c.sent({ id: 'other', method: 'session/new', params: { cwd: '/p/proj' } });
     c.received({ id: 'other', result: { sessionId: 'main', configOptions: [{ id: 'model', currentValue: 'a', options: [{ value: 'a', name: 'strong: claude-opus' }] }] } });
@@ -41,35 +45,44 @@ function rig({ open = true, answers = {} } = {}) {
 }
 const tick = () => new Promise((f) => setImmediate(f));
 
-test('the way to an open session: greet, detach, load with its own directory', async () => {
-  const r = rig({ open: false, answers: { 'session/list': { sessions: [{ sessionId: 's1', cwd: '/its/own', title: 'T' }] } } });
+test('the hub opens the session: the client sends nothing, and reads it in the log', () => {
+  const r = rig({ open: false });
   r.c.want.session = 's1';
+  r.hub('initialize', 'initialize', {});
+  r.hub('load:s1', 'session/load', { sessionId: 's1', cwd: '/its/own', mcpServers: [], _meta: { title: 'T' } });
   r.c.caughtUp();
-  assert.equal(r.last('initialize').key, 'initialize');
-  r.answer('initialize', {});
-  await tick();
-  assert.deepEqual(r.last('session/load').params, { sessionId: 's1', cwd: '/its/own', mcpServers: [] });
-  assert.equal(r.last('session/load').key, 'load:s1');
-  r.answer('session/load', {});
+  r.hubAnswer('initialize', { agentCapabilities: {} });
+  r.hubAnswer('load:s1', {});
+  assert.deepEqual(r.sent, []);
   assert.equal(r.c.title, 'T');
+  assert.equal(r.c.cwd, '/its/own');
   assert.deepEqual(r.did, [['opened', 's1']]);
 });
 
-test('a load that fails starts over with the list', async () => {
+test('a load that fails starts over with the list', () => {
   const r = rig({ open: false });
   r.c.want.session = 'gone';
+  r.hub('initialize', 'initialize', {});
+  r.hub('load:gone', 'session/load', { sessionId: 'gone' });
   r.c.caughtUp();
-  r.answer('initialize', {});
-  await tick();
-  r.answer('session/load', undefined, { message: 'no such session' });
+  r.hubAnswer('initialize', {});
+  r.hubAnswer('load:gone', undefined, { message: 'no such session' });
   assert.deepEqual(r.did, [['forget'], ['connect', ''], ['alert', 'Could not open the session:\nno such session']]);
 });
 
 test('with nothing to open the user picks', () => {
   const r = rig({ open: false });
+  r.hub('initialize', 'initialize', {});
   r.c.caughtUp();
-  r.answer('initialize', {});
+  r.hubAnswer('initialize', {});
   assert.deepEqual(r.did, [['pick']]);
+});
+
+test('a log without the hub\'s greeting is an older agent\'s: the client says so', () => {
+  const r = rig({ open: false });
+  r.c.caughtUp();
+  assert.deepEqual(r.sent, []);
+  assert.match(r.did[0][1], /older studio-agent/);
 });
 
 test('commands, reasoning and answered questions fold; what works stays', () => {
@@ -175,20 +188,24 @@ test('a fork starts with the conversation, but not with what waits in main', () 
   assert.equal(r.c.shown, 'f');
   assert.deepEqual(r.rows('f').slice(0, 2), ['user', 'reply']);
   assert.equal(r.c.view('f').waits, false);
-  const first = r.last('session/prompt');
-  assert.deepEqual([first.params.sessionId, first.params.prompt[0].text, first.key], ['f', 'look here', 'task:f']);
+  // The hub is asked to send the fork its first prompt; the client reads it.
+  assert.deepEqual(r.last('session/fork').params._meta, { sideThread: true, asSub: true, task: 'look here', then: 'prompt' });
+  assert.equal(r.sent.filter((m) => m.method === 'session/prompt' && m.params.sessionId === 'f').length, 0);
+  r.hub('task:f', 'session/prompt', { sessionId: 'f', prompt: [{ type: 'text', text: 'look here' }] });
+  assert.deepEqual(r.rows('f').slice(-2), ['forked here; /join brings a note back to main, /quit drops this fork', 'user']);
   assert.deepEqual(r.c.chips.map((c) => c.label), ['main', 'agent 2']);
 });
 
-test('a join closes the fork, by whichever client reads the answer', () => {
+test('a join asks the hub to close the fork', () => {
   const r = rig();
   r.c.submit('/fork');
   r.answer('session/fork', { sessionId: 'f', _meta: { agentNumber: 1 } });
   r.c.submit('/join the gist');
-  assert.deepEqual(r.last('_studio-agent/join').params, { sessionId: 'f', parentSessionId: 'main', note: 'the gist' });
+  assert.deepEqual(r.last('_studio-agent/join').params, { sessionId: 'f', parentSessionId: 'main', _meta: { then: 'close' }, note: 'the gist' });
   r.answer('_studio-agent/join', { summary: 'S', costUSD: 0.5 });
-  assert.equal(r.last('session/close').key, 'close:f');
-  r.answer('session/close', {});
+  assert.equal(r.last('session/close'), undefined);
+  r.hub('close:f', 'session/close', { sessionId: 'f' });
+  r.hubAnswer('close:f', {});
   assert.equal(r.c.shown, 'main');
   assert.equal(r.c.main.entries.at(-1).text, 'agent 1 joined ($0.50):\nS');
   assert.deepEqual(r.c.chips, []);
@@ -197,9 +214,10 @@ test('a join closes the fork, by whichever client reads the answer', () => {
 test("sub-agents are told of in main, but not those there at the start", () => {
   const r = rig();
   const a = { sessionId: 'a', number: 1, state: 'running', task: 'A' };
-  r.c.gotSubs([a]);
+  r.c.state({ subs: [a], jobs: [] });
   assert.deepEqual(r.rows(), []);
-  r.c.gotSubs([{ ...a, state: 'done', turns: 3, costUSD: 0.001 }, { sessionId: 'b', number: 2, state: 'running', task: 'B' }]);
+  r.c.state({ subs: [{ ...a, state: 'done', turns: 3, costUSD: 0.001 }, { sessionId: 'b', number: 2, state: 'running', task: 'B' }], jobs: [{ id: 1, state: 'running' }] });
+  assert.equal(r.c.jobs[0].state, 'running');
   assert.deepEqual(r.rows(), ['agent 1 done · 3 turns · $0.0010', 'agent 2 started: B']);
 });
 

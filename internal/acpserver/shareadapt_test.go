@@ -166,7 +166,7 @@ func sharedFirstDone(t *testing.T, cfg *config.Config) (*plainClient, <-chan str
 	done := make(chan struct{})
 	t.Cleanup(func() { cancel(); toAgentW.Close(); toClientR.Close(); <-done })
 	go func() {
-		err := ServeShared(ctx, cfg, toAgentR, toClientW)
+		err := ServeShared(ctx, cfg, toAgentR, toClientW, Shared{})
 		toAgentR.CloseWithError(fmt.Errorf("the agent is gone: %v", err))
 		toClientW.Close()
 		close(done)

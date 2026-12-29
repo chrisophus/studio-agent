@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -298,4 +299,40 @@ func TestPagesOpeningOneSessionTogetherShareAnAgent(t *testing.T) {
 	if h.starts != 1 {
 		t.Errorf("studio-agent share was run %d times, want once", h.starts)
 	}
+}
+
+// What the hub reads for its clients (sub-agents, jobs) reaches the page as
+// a state event: when the page has read the log, and again when it changes.
+// It has no id, so the page does not read on from it.
+func TestStateReachesThePage(t *testing.T) {
+	var mu sync.Mutex
+	state := `{"subs":[],"jobs":[]}`
+	_, srv, h := rigWith(t, func(line string) []string {
+		if strings.Contains(line, `"session/new"`) {
+			return []string{`{"jsonrpc":"2.0","id":"a-1","result":{"sessionId":"s1"}}`}
+		}
+		return nil
+	})
+	h.shared = func(string) json.RawMessage {
+		mu.Lock()
+		defer mu.Unlock()
+		return json.RawMessage(state)
+	}
+	ev, _, conn := open(t, srv, "")
+	<-h.started
+	if code := post(t, srv, conn, `{"jsonrpc":"2.0","id":"a-1","method":"session/new","params":{"cwd":"/w"}}`); code != http.StatusNoContent {
+		t.Fatalf("post: status %d", code)
+	}
+	if n, _ := ev.next(t); n != "sent" {
+		t.Fatalf("got %q, want the page's own message", n)
+	}
+	wantNext(t, ev, "", `{"jsonrpc":"2.0","id":"a-1","result":{"sessionId":"s1"}}`)
+	wantNext(t, ev, "state", `{"subs":[],"jobs":[]}`)
+	mu.Lock()
+	state = `{"subs":[],"jobs":[{"id":1}]}`
+	mu.Unlock()
+	wantNext(t, ev, "state", `{"subs":[],"jobs":[{"id":1}]}`)
+	// A page that opens later is told once it has read the log.
+	ev2, _, _ := open(t, srv, "?conn="+conn+"&after=1")
+	wantNext(t, ev2, "state", `{"subs":[],"jobs":[{"id":1}]}`)
 }

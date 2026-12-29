@@ -18,6 +18,8 @@ import (
 //	{"hub": "<id>", "after": 41}    read on, in that hub's log, after entry 41
 //	{"hub": "<id>", "watch": true}  no log: only notices (see below)
 //
+// With "kept": true the client takes the agent to be one that keeps running.
+//
 // and then each line is a message for the agent, or a request of its own:
 //
 //	{"send": <JSON-RPC message>, "key": "k"}
@@ -38,7 +40,8 @@ import (
 // The clients share the agent's one connection and read every answer, so
 // the ids of their requests must differ: a client makes its ids with a
 // prefix of its own (a random one will do). A request whose id is that of
-// one still waiting for its answer is refused. The agent's own requests (a
+// one still waiting for its answer is refused. The hub's own requests have
+// ids that start "hub:". The agent's own requests (a
 // permission question) reach every client: the first answer is passed on
 // and logged, and a later one is dropped.
 //
@@ -52,6 +55,9 @@ import (
 //	{"answer": "<id>", "msg": <JSON-RPC answer>}, or {"answer": "<id>", "error": "..."}
 //	{"refused": <id>, "error": "..."}   the client's request with this id was
 //	    not passed on: another request with that id waits for its answer
+//	{"state": {...}}   what the hub reads for its clients that is no message
+//	    (see Hub.Share): whole, once the client has read the log, and again
+//	    whenever it has changed
 //	{"notice": {"kind", "title", "body", "session"}}   to a watcher, of what
 //	    happened while no client was reading the log
 //	{"gone": true}    last: that hub is no more; start over
@@ -64,6 +70,9 @@ type Hello struct {
 	Hub   string `json:"hub"`
 	After int64  `json:"after"`
 	Watch bool   `json:"watch"`
+	// Kept says the client takes the agent to be one that keeps running
+	// when its clients leave, as one that asked for it would.
+	Kept bool `json:"kept"`
 }
 
 // clientLine is a line a sharing client sends after its first.
@@ -196,6 +205,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 		}
 	}()
 
+	told := 0 // the change of the shared state the client has
 	for {
 		entries, st, changed := h.Next(next)
 		for _, e := range entries {
@@ -211,6 +221,12 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 			next = st.Next
 			if next <= st.Upto {
 				continue // the log holds more than was read at once
+			}
+			if st.SharedSeq != told {
+				told = st.SharedSeq
+				if w.write(map[string]any{"state": st.Shared}) != nil {
+					return
+				}
 			}
 		}
 		switch {

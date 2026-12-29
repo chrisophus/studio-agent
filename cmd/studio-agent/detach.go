@@ -99,11 +99,14 @@ func cmdAttach(ctx context.Context, args []string) error {
 // this client leaves, and the next `share` of its session connects to it.
 // The acp flags apply only then.
 func cmdShare(ctx context.Context, args []string) error {
+	// The clients of `share` take the agent to be kept, and need not ask.
+	how := acpserver.Shared{Kept: true}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, err := sessionID(args[0])
 		if err != nil {
 			return err
 		}
+		how.Session = id
 		args = args[1:]
 		if h, ok := agent.ReadHolder(filepath.Join(agent.Home(), "sessions", id)); ok {
 			sock := agent.SharedSocket(h.PID)
@@ -122,7 +125,7 @@ func cmdShare(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return acpserver.ServeShared(ctx, cfg, os.Stdin, os.Stdout)
+	return acpserver.ServeShared(ctx, cfg, os.Stdin, os.Stdout, how)
 }
 
 // cmdShareACP is for a client that speaks plain ACP on stdin and stdout and
@@ -164,7 +167,8 @@ func cmdShareACP(ctx context.Context, args []string) error {
 	fromAgentR, fromAgentW := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		err := acpserver.ServeShared(ctx, cfg, toAgentR, fromAgentW)
+		// The terminal app opens its session itself.
+		err := acpserver.ServeShared(ctx, cfg, toAgentR, fromAgentW, acpserver.Shared{})
 		_ = fromAgentW.CloseWithError(err)
 		_ = toAgentR.Close()
 		served <- err
