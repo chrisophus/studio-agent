@@ -2,6 +2,7 @@ package acpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,6 +13,9 @@ import (
 	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/share"
+	"github.com/chrisophus/studio-agent/internal/version"
+
+	acp "github.com/coder/acp-go-sdk"
 )
 
 // Sharing. A kept agent has one client at a time: a second one that attaches
@@ -32,11 +36,24 @@ import (
 // log counts as someone looking; a watcher does not, and neither keeps the
 // agent from exiting when it has been idle.
 
+// Shared says how a shared agent starts.
+type Shared struct {
+	// Session is the session the agent is started for: its hub opens it,
+	// and its clients read that in the log. "" leaves it to the first
+	// client to open or make one.
+	Session string
+	// Kept says the clients take the agent to be one that keeps running, as
+	// if they had asked for it with DetachMethod.
+	Kept bool
+}
+
 // ServeShared runs an agent that is kept and shared from the start: in and
 // out are its first sharing client, speaking the protocol above. The agent
 // goes on when that client leaves, like one asked to with DetachMethod.
-func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.WriteCloser) error {
+func ServeShared(ctx context.Context, cfg *config.Config, in io.Reader, out io.WriteCloser, how Shared) error {
 	s := newServer(ctx, cfg)
+	s.main = acp.SessionId(how.Session)
+	s.keptAsked.Store(how.Kept)
 	// Before OnDetach, which takes stderr away from the client that
 	// started the agent: it should see why there is no socket.
 	var err error
@@ -147,8 +164,73 @@ func (s *server) newHub() *share.Hub {
 		default:
 		}
 	})
+	l.hub.Begin(s.hubBegins()...)
+	l.hub.Share(sharedEvery, s.sharedState)
 	s.takeOver(l)
 	return l.hub
+}
+
+// sharedEvery is how often a hub reads what it tells its clients of the
+// session that is no message (sharedState).
+var sharedEvery = 2 * time.Second
+
+// hubBegins are a new hub's own first messages: it greets the agent, and
+// opens the agent's main session if it has one. The clients read both in the
+// log, where each would otherwise have to work out whether another had sent
+// them. The keys are the ones clients from before the hub did this use.
+func (s *server) hubBegins() []share.Own {
+	begins := []share.Own{share.OwnRequest("initialize", "initialize", map[string]any{
+		"protocolVersion": acp.ProtocolVersionNumber,
+		"clientInfo":      map[string]string{"name": "studio-agent-hub", "version": version.Get().String()},
+		// The hub's clients show sub-agents as sessions.
+		"clientCapabilities": map[string]any{"_meta": map[string]bool{"subSessions": true}},
+	})}
+	s.mu.Lock()
+	id := s.main
+	s.mu.Unlock()
+	if id == "" {
+		return begins
+	}
+	// The session keeps the directory it started in. One that cannot be
+	// read is loaded all the same: the agent's answer says what is wrong.
+	// _meta.title is for the clients, which show it: the agent's replay of
+	// the conversation does not say it.
+	var cwd, name string
+	if dir, err := sessionDir(id); err == nil {
+		if sum, err := agent.Peek(dir); err == nil {
+			cwd, name = sum.Meta.Cwd, title(sum.Title)
+		}
+	}
+	return append(begins, share.OwnRequest("load:"+string(id), "session/load", map[string]any{
+		"sessionId": id, "cwd": cwd, "mcpServers": []any{}, "_meta": map[string]string{"title": name}}))
+}
+
+// sharedState is what a hub's clients show of a session beside its
+// conversation: its sub-agents and forks, and its jobs. The session is the
+// agent's main one when it has one: a client that made a new session and
+// closed the old (the terminal app's /clear) moved the clients on with it,
+// and the hub still names the one it was opened for. Of a session that is
+// not open there are none, and the clients are told so.
+func (s *server) sharedState(session string) json.RawMessage {
+	id := acp.SessionId(session)
+	s.mu.Lock()
+	if s.main != "" {
+		id = s.main
+	}
+	sess := s.sessions[id]
+	s.mu.Unlock()
+	if sess == nil {
+		return json.RawMessage(`{"jobs":[],"subs":[]}`)
+	}
+	jobs := sess.JobDetails(false)
+	if jobs == nil {
+		jobs = []agent.JobDetail{}
+	}
+	b, err := json.Marshal(map[string]any{"subs": s.listSubs(id), "jobs": jobs})
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // joinHub finds the hub for a sharing client, and joins it as a viewer
@@ -158,7 +240,12 @@ func (s *server) joinHub(hello share.Hello) (*share.Hub, bool) {
 	s.hmu.Lock()
 	defer s.hmu.Unlock()
 	if !hello.Watch {
-		s.noteKept() // a client that joins meets the environment the agent was started with
+		// A client that joins meets the environment the agent was started
+		// with; one that takes the agent to be kept is told so.
+		if hello.Kept {
+			s.keptAsked.Store(true)
+		}
+		s.noteKept()
 	}
 	h := s.hub()
 	if hello.Hub != "" {
@@ -229,4 +316,14 @@ func (s *server) serveShared(in io.Reader, out io.Writer) {
 	path := s.sharedPath
 	s.cmu.Unlock()
 	share.Serve(s.ctx, in, out, path, s.joinHub, s.byeHub)
+}
+
+// setMain notes the session a client made or opened. A sub-agent's or a
+// fork's, opened to look at it, is not the one a hub opens.
+func (s *server) setMain(id acp.SessionId) {
+	s.mu.Lock()
+	if s.subOf[id] == nil {
+		s.main = id
+	}
+	s.mu.Unlock()
 }

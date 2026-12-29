@@ -375,7 +375,6 @@ function openJob(id) {
         stop.disabled = true;
         try { await client.stopJob(id); } catch (err) { banner(errText(err)); }
         draw();
-        client.poll();
       };
       box.appendChild(stop);
     }
@@ -478,7 +477,6 @@ let first = decodeURIComponent(location.hash.slice(1));
 if (!first) { try { first = localStorage.getItem('studio-agent-session') || ''; } catch { /* private mode */ } }
 link.connect(first);
 link.watch();
-setInterval(() => { if (!document.hidden) client.poll(); }, 2000);
 
 // A notification that is tapped opens the page at its session.
 addEventListener('hashchange', () => {

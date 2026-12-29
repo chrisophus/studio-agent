@@ -1467,10 +1467,11 @@ before then keeps it). With other clients joined it goes on. A bye on a hub the
 agent no longer has as its client (a plain `attach` took it) does nothing. Its last line to that client says which (`left`, below). A client
 that just leaves, as a page does, leaves the agent running.
 
+A first line may also carry `"kept": true`: the client takes the agent to be
+one that keeps running, as if it had sent `_studio-agent/detach`.
+
 A message sent again under a `key` the hub has seen is not passed on twice,
-so a client that cannot tell whether a message arrived may send it again,
-and two clients that would both make the same request (`initialize`) can
-give it one key. A `call` and its answer stay out of the log: it is for what
+so a client that cannot tell whether a message arrived may send it again. A `call` and its answer stay out of the log: it is for what
 one client asks to draw something of its own.
 
 The clients share the agent's one connection and read every answer, so the
@@ -1480,16 +1481,43 @@ waiting for its answer is not passed on, and its sender gets `refused`. The
 agent's own requests, such as a permission question, reach every client.
 The first answer is passed on and logged; a later one is dropped.
 
+**What the hub does itself.** Some steps belong to no one client: every
+client would have to do them, and with nobody connected none would. The hub
+does them, and the clients read the result in the log like anything else.
+The hub's own requests have ids that start `hub:`.
+
+- When a hub is made it sends `initialize` (asking for sub-agents as
+  sessions), and, if the agent holds a session (`share <session>` started it,
+  or a client opened or made one before), `session/load` for it, with the
+  directory the session started in and its title in `_meta.title`. Both are
+  in the log before the first client reads it. A client sends neither; it
+  sends `session/new` when it wants a new session. A client's own
+  `initialize` under the key `initialize`, or load under `load:<session>`,
+  as clients from before this sent them, is dropped.
+- A request can name what follows its answer, in `_meta.then`. On
+  `session/fork`, `"then": "prompt"` has the hub send the fork its first
+  prompt, the text of `_meta.task`, when the fork is made. On
+  `_studio-agent/join`, `"then": "close"` has it send `session/close` for the
+  fork once it is joined. Nothing follows a request that failed. Without
+  `then` the hub sends nothing, and the client does it (the TUI does).
+- While a client is joined and the session is open, the hub reads the
+  session's sub-agents and jobs every two seconds and tells the clients in a
+  `state` line: once a client has read the log, and whenever they change.
+  A client need not poll `_studio-agent/subs` or `_studio-agent/jobs`.
+
 The agent's lines:
 
 ```
-{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>"}}
+{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>", "does": 1}}
                                            first; upto is the log's last entry now,
-                                           socket where more clients connect
+                                           socket where more clients connect, does 1
+                                           for a hub that does the steps above itself
 {"seq": 42, "msg": <JSON-RPC message>}     an entry: from the agent,
 {"seq": 43, "sent": true, "msg": ...}      or one a client sent
 {"answer": "<id>", "msg": <JSON-RPC answer>}   or {"answer": "<id>", "error": "..."}
 {"refused": <id>, "error": "..."}          the request with this id was not passed on
+{"state": {"subs": [...], "jobs": [...]}}  the session's sub-agents (as _studio-agent/subs lists
+                                           them) and jobs (the details of _studio-agent/jobs)
 {"notice": {"kind": "ask" | "turn", "title": ..., "body": ..., "session": ...}}
 {"left": {"stopped": false, "viewers": 1, "running": false}} after a bye: the agent ended,
                                            goes on for that many other clients, or
@@ -2215,7 +2243,7 @@ agent's hub, which logs it; a message whose key the hub has seen is not sent
 again, so the page keeps what it could not deliver and posts it again when
 the connection is back (410 here means this server has not reached that hub
 since it started: a stream does that). `POST /api/call?...` takes `{"method", "params"}`, makes the request
-itself and gives the answer, outside the log (the lists the page polls).
+itself and gives the answer, outside the log (the list of sessions, a job's output).
 `POST /api/push/subscribe`, `unsubscribe` and `test` take a browser's push
 subscription. Everything under `/api/` but `/api/info` answers 403 without
 the token; the page reads `/api/info` at every connection, so a restarted

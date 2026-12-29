@@ -7,6 +7,11 @@
 //
 // While no client is joined the hub goes on reading the agent, so a
 // permission question waits for a client instead of being refused.
+//
+// What every client would otherwise do, and so none could be trusted to, the
+// hub does: the messages an agent needs first (Begin), the one that follows
+// another's answer (a request's _meta.then), and reading what changes
+// without a message (Share).
 package share
 
 import (
@@ -23,6 +28,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Hub is one agent connection and the clients that share it.
@@ -74,6 +80,12 @@ type Hub struct {
 	// opening are the ids of the session/new and session/load requests not
 	// yet answered: the hub's session is being made or opened.
 	opening map[string]string
+	// then are the follow-ups the clients asked for, by the id of the
+	// request whose answer each waits for.
+	then map[string]follow
+	// shared is what Share last read, and sharedSeq counts its changes.
+	shared    json.RawMessage
+	sharedSeq int
 	// watchers are told the notices, each on its own channel.
 	watchers map[chan Notice]bool
 	// onViewers is called, without the lock, when the count of viewers
@@ -134,7 +146,7 @@ func New(dir string, in io.WriteCloser, out io.Reader, onViewers func(int)) *Hub
 	h := &Hub{id: hex.EncodeToString(b), in: in, changed: make(chan struct{}), prompts: map[string]bool{},
 		progress: map[string]int64{}, calls: map[string]chan []byte{}, keys: map[string]bool{},
 		opening: map[string]string{}, watchers: map[chan Notice]bool{}, onViewers: onViewers,
-		asks: map[string]string{}, turns: map[string]string{}, reqs: map[string]bool{}}
+		asks: map[string]string{}, turns: map[string]string{}, reqs: map[string]bool{}, then: map[string]follow{}}
 	if dir != "" {
 		// The file is closed when the hub is no longer used (os.File does
 		// it), since a client may still be reading the log of a hub that
@@ -239,7 +251,9 @@ type message struct {
 			Text string `json:"text"`
 		} `json:"prompt"`
 		Meta struct {
-			Steer bool `json:"steer"`
+			Steer bool   `json:"steer"`
+			Then  string `json:"then"`
+			Task  string `json:"task"`
 		} `json:"_meta"`
 	} `json:"params"`
 	Result json.RawMessage `json:"result"`
@@ -250,6 +264,7 @@ func (h *Hub) fromAgent(line []byte) {
 	var m message
 	_ = json.Unmarshal(line, &m)
 	var tell *Notice
+	var next *Own
 	h.mu.Lock()
 	if m.Method == "" {
 		if c, ok := h.calls[string(m.ID)]; ok {
@@ -315,6 +330,12 @@ func (h *Hub) fromAgent(line []byte) {
 			delete(h.prompts, string(m.ID))
 			tell = h.turnEnded(len(m.Error) > 0)
 		}
+		if f, ok := h.then[string(m.ID)]; ok {
+			delete(h.then, string(m.ID))
+			if len(m.Error) == 0 {
+				next = f.message(m.Result)
+			}
+		}
 		if method, ok := h.opening[string(m.ID)]; ok {
 			delete(h.opening, string(m.ID))
 			if method == "session/load" && len(m.Error) > 0 {
@@ -344,6 +365,124 @@ func (h *Hub) fromAgent(line []byte) {
 		default: // a watcher that does not read misses it
 		}
 	}
+	if next != nil {
+		// Not from here: this is where the agent is read, and it may not
+		// take a message before its own is taken.
+		go func() { _ = h.Send(next.Line, next.Key) }()
+	}
+}
+
+// Own is a message the hub sends the agent itself. It is logged like a
+// client's, so every client reads it and its answer.
+type Own struct {
+	Line []byte
+	// Key keeps a client that sends the same message (one from before the
+	// hub did) from having it sent twice.
+	Key string
+}
+
+// OwnRequest makes a request of the hub's own. Its id starts "hub:", which
+// no client's does.
+func OwnRequest(name, method string, params any) Own {
+	line, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "hub:" + name, "method": method, "params": params})
+	return Own{Line: line, Key: name}
+}
+
+// Begin sends the agent the hub's first messages: what it must be told
+// before any client can use it (the greeting, and the opening of the session
+// it holds). They are in the log when Begin returns, so a client that joins
+// after it reads them before it has caught up, and need not ask whether to
+// send them itself. They reach the agent in this order, before any client's.
+func (h *Hub) Begin(msgs ...Own) {
+	h.inMu.Lock()
+	h.mu.Lock()
+	for _, o := range msgs {
+		var m message
+		_ = json.Unmarshal(o.Line, &m)
+		if o.Key != "" {
+			h.keys[o.Key] = true
+			h.keyList = append(h.keyList, o.Key)
+		}
+		if len(m.ID) > 0 {
+			h.reqs[string(m.ID)] = true
+		}
+		h.sent(m, o.Line)
+	}
+	h.mu.Unlock()
+	go func() {
+		defer h.inMu.Unlock()
+		for _, o := range msgs {
+			if _, err := h.in.Write(append(o.Line, '\n')); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// follow is what a client asked the hub to send when its request is
+// answered without an error, in the request's _meta.then:
+//
+//	"prompt", on session/fork: the fork's first prompt, _meta.task
+//	"close", on _studio-agent/join: session/close of the fork
+//
+// The clients that read the answer would each send it otherwise, and with
+// none of them there nobody would.
+type follow struct {
+	then    string
+	session string // the request's
+	task    string
+}
+
+// message is the follow-up to a request that was answered with result, or
+// nil when there is none to send.
+func (f follow) message(result json.RawMessage) *Own {
+	switch f.then {
+	case "prompt":
+		var r struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(result, &r) != nil || r.SessionID == "" || f.task == "" {
+			return nil
+		}
+		o := OwnRequest("task:"+r.SessionID, "session/prompt", map[string]any{
+			"sessionId": r.SessionID, "prompt": []map[string]string{{"type": "text", "text": f.task}}})
+		return &o
+	case "close":
+		o := OwnRequest("close:"+f.session, "session/close", map[string]any{"sessionId": f.session})
+		return &o
+	}
+	return nil
+}
+
+// Share has the hub tell its clients a value that is theirs to show and is
+// no message of the agent's (its sub-agents and jobs): read gives it for the
+// hub's session, and is asked every so often while a client is joined and
+// the session is open. The clients are told when it has changed, and each
+// one once when it has read the log. A nil value tells them nothing.
+func (h *Hub) Share(every time.Duration, read func(session string) json.RawMessage) {
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for range t.C {
+			h.mu.Lock()
+			ended, idle, session := h.ended || h.closed, h.viewers == 0 || len(h.opening) > 0, h.session
+			h.mu.Unlock()
+			if ended {
+				return
+			}
+			if idle || session == "" {
+				continue
+			}
+			v := read(session)
+			h.mu.Lock()
+			if v != nil && !bytes.Equal(v, h.shared) {
+				h.shared = v
+				h.sharedSeq++
+				h.wake()
+			}
+			h.mu.Unlock()
+		}
+	}()
 }
 
 // turnEnded is the notice of a turn's end. The lock is held.
@@ -457,6 +596,9 @@ func (h *Hub) sent(m message, line []byte) {
 	}
 	if m.Method == "session/prompt" && !m.Params.Meta.Steer && len(m.ID) > 0 {
 		h.turns[string(m.ID)] = m.Params.SessionID
+	}
+	if t := m.Params.Meta.Then; len(m.ID) > 0 && (t == "prompt" && m.Method == "session/fork" || t == "close" && m.Method == "_studio-agent/join") {
+		h.then[string(m.ID)] = follow{then: t, session: m.Params.SessionID, task: m.Params.Meta.Task}
 	}
 	if m.Method == "session/prompt" && m.Params.SessionID == h.session && !m.Params.Meta.Steer && len(m.ID) > 0 {
 		h.prompts[string(m.ID)] = true
@@ -582,6 +724,10 @@ type State struct {
 	Next int64
 	// Ended says the agent's output has ended: nothing more will come.
 	Ended bool
+	// Shared is the value Share last read, nil before the first, and
+	// SharedSeq counts its changes.
+	Shared    json.RawMessage
+	SharedSeq int
 }
 
 // Next returns entries from sequence number next on (about batch bytes of
@@ -614,7 +760,7 @@ func (h *Hub) Next(next int64) ([]Entry, State, <-chan struct{}) {
 		out = append(out, Entry{Seq: next, Sent: e.sent, Line: line})
 		size += e.n
 	}
-	return out, State{Upto: n - 1, Next: next, Ended: h.ended}, h.changed
+	return out, State{Upto: n - 1, Next: next, Ended: h.ended, Shared: h.shared, SharedSeq: h.sharedSeq}, h.changed
 }
 
 // Viewers is how many clients are joined.

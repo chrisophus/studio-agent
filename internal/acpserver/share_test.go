@@ -112,7 +112,7 @@ func (c *sharer) next() sharedGot {
 			_ = json.Unmarshal(m["msg"], &g.msg)
 			c.last = g.seq
 		default:
-			for _, k := range []string{"answer", "notice", "gone", "closed"} {
+			for _, k := range []string{"answer", "notice", "state", "gone", "closed"} {
 				if m[k] != nil {
 					g.kind = k
 				}
@@ -159,13 +159,15 @@ func serveSharedPipes(t *testing.T, cfg *config.Config) (first *sharer, served <
 	go func() {
 		// With no socket ServeShared returns before it reads: the pipes
 		// are closed so that the test fails, and does not wait for ever.
-		err := ServeShared(ctx, cfg, toAgentR, toClientW)
+		err := ServeShared(ctx, cfg, toAgentR, toClientW, Shared{})
 		toAgentR.CloseWithError(fmt.Errorf("the agent is gone: %v", err))
 		toClientW.Close()
 		close(done)
 	}()
 	first = newSharer(t, toClientR, toAgentW, `{"hub":"","after":-1}`)
-	if g := first.next(); g.kind != "hello" || first.hub == "" || first.upto != -1 {
+	// The log starts with the hub's own greeting of the agent (and, when the
+	// agent was quick, its answer).
+	if g := first.next(); g.kind != "hello" || first.hub == "" || first.upto < 0 {
 		t.Fatalf("the first line was %v", g.raw)
 	}
 	return first, done
@@ -359,8 +361,21 @@ func TestPlainAttachTakesTheAgentFromTheHub(t *testing.T) {
 	a.until("the hub's end", func(g sharedGot) bool { return g.kind == "closed" })
 
 	b := dialShared(t, `{"hub":"","after":-1}`)
-	if g := b.next(); g.kind != "hello" || b.hub == a.hub || b.upto != -1 {
+	// The new hub's log starts with what the hub sends itself: the greeting,
+	// and the load of the session the agent holds. No client has to.
+	if g := b.next(); g.kind != "hello" || b.hub == a.hub || b.upto < 1 {
 		t.Fatalf("after the takeover a sharing client got %v (the old hub was %s)", g.raw, a.hub)
+	}
+	if g := b.next(); !g.sent || g.msg.Method != "initialize" {
+		t.Fatalf("the new hub's log starts with %v", g.raw)
+	}
+	load := b.next()
+	var p struct{ SessionID, Cwd string }
+	if _ = json.Unmarshal(load.msg.Params, &p); !load.sent || load.msg.Method != "session/load" || p.SessionID != sid || p.Cwd == "" {
+		t.Fatalf("the new hub's second message was %v", load.raw)
+	}
+	if g := b.answer("hub:load:" + sid); len(g.msg.Error) > 0 {
+		t.Fatalf("the hub's load failed: %s", g.msg.Error)
 	}
 	// And one that comes back to the old hub is told it is gone.
 	c := dialShared(t, fmt.Sprintf(`{"hub":%q,"after":0}`, a.hub))
@@ -388,5 +403,96 @@ func TestSharedAgentWithNoSessionExitsSoon(t *testing.T) {
 	case <-served:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the agent with no session never exited")
+	}
+}
+
+// The hub does what no one client owns: it has greeted the agent before a
+// client reads the log, sends a fork its first prompt and closes it after a
+// join when the request asks for that, and tells its clients of the
+// session's sub-agents and jobs.
+func TestHubDoesWhatNoClientOwns(t *testing.T) {
+	old := sharedEvery
+	sharedEvery = 10 * time.Millisecond
+	t.Cleanup(func() { sharedEvery = old })
+	cfg := sharedConfig(t, fakellm.Step{Text: "Looked."}, fakellm.Step{Text: "It is fine."})
+	a, _ := serveSharedPipes(t, cfg)
+	// The greeting is the hub's: it asked for sub-agents as sessions.
+	if g := a.next(); !g.sent || string(g.msg.ID) != `"hub:initialize"` {
+		t.Fatalf("the log starts with %v", g.raw)
+	}
+	a.answer("hub:initialize")
+	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":"a-1","method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, t.TempDir()))
+	var made struct{ SessionID string }
+	_ = json.Unmarshal(a.answer("a-1").msg.Result, &made)
+	sid := made.SessionID
+
+	b := dialShared(t, `{"hub":"","after":-1}`)
+	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":"a-2","method":"session/fork","params":{"sessionId":%q,"cwd":"/","mcpServers":[],"_meta":{"sideThread":true,"asSub":true,"task":"look","then":"prompt"}}}`, sid))
+	_ = json.Unmarshal(a.answer("a-2").msg.Result, &made)
+	fork := made.SessionID
+	if fork == "" || fork == sid {
+		t.Fatalf("the fork is %q", fork)
+	}
+	// Both clients read the prompt the hub sent, once, and its answer.
+	for _, c := range []*sharer{a, b} {
+		g := c.until("the fork's first prompt", func(g sharedGot) bool { return g.sent && g.msg.Method == "session/prompt" })
+		if string(g.msg.ID) != `"hub:task:`+fork+`"` || !strings.Contains(string(g.msg.Params), `"look"`) {
+			t.Fatalf("the fork's first prompt was %v", g.raw)
+		}
+		if g := c.answer("hub:task:" + fork); len(g.msg.Error) > 0 {
+			t.Fatalf("the prompt failed: %s", g.msg.Error)
+		}
+	}
+	// The clients are told of the fork without asking.
+	st := b.until("the state", func(g sharedGot) bool { return g.kind == "state" && strings.Contains(string(g.raw["state"]), fork) })
+	var state struct {
+		Subs []struct {
+			SessionID string `json:"sessionId"`
+			Fork      bool   `json:"fork"`
+		} `json:"subs"`
+		Jobs []json.RawMessage `json:"jobs"`
+	}
+	if err := json.Unmarshal(st.raw["state"], &state); err != nil || len(state.Subs) != 1 || !state.Subs[0].Fork || state.Jobs == nil {
+		t.Fatalf("the state was %s (%v)", st.raw["state"], err)
+	}
+
+	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":"a-3","method":"_studio-agent/join","params":{"sessionId":%q,"parentSessionId":%q,"_meta":{"then":"close"}}}`, fork, sid))
+	if g := a.answer("a-3"); len(g.msg.Error) > 0 {
+		t.Fatalf("the join failed: %s", g.msg.Error)
+	}
+	if g := a.answer("hub:close:" + fork); len(g.msg.Error) > 0 {
+		t.Fatalf("the close failed: %s", g.msg.Error)
+	}
+	b.until("the state without the fork", func(g sharedGot) bool { return g.kind == "state" && !strings.Contains(string(g.raw["state"]), fork) })
+}
+
+// A client that starts a new session and closes the old one takes the hub's
+// clients with it: what they are told of sub-agents and jobs is the new
+// session's, though the hub still names the one it was opened for.
+func TestSharedStateFollowsTheSessionClientsMovedTo(t *testing.T) {
+	s := newServer(t.Context(), sharedConfig(t))
+	first, err := s.NewSession(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.NewSession(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloseSession(t.Context(), acp.CloseSessionRequest{SessionId: first.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if s.main != second.SessionId {
+		t.Fatalf("the agent's main session is %q, want the new one %q", s.main, second.SessionId)
+	}
+	if got := string(s.sharedState(string(first.SessionId))); got != `{"jobs":[],"subs":[]}` {
+		t.Fatalf("asked for the closed session, the state was %s", got)
+	}
+	// With none open, the clients are told there is nothing.
+	if _, err := s.CloseSession(t.Context(), acp.CloseSessionRequest{SessionId: second.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(s.sharedState(string(second.SessionId))); s.main != "" || got != `{"jobs":[],"subs":[]}` {
+		t.Fatalf("with no session open main is %q and the state %s", s.main, got)
 	}
 }
