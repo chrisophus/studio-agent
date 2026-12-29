@@ -372,3 +372,53 @@ func TestBrowserCommandSaysItWasStartedAgain(t *testing.T) {
 		t.Errorf("second: %+v", res)
 	}
 }
+
+// A command in the box replaces the profile with a link to a directory the
+// agent can reach and the box cannot: starting the browser must not delete
+// the files there, and the profile becomes a real directory again.
+func TestBrowserProfileLinkIsReplacedNotFollowed(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	fakeChromium(t, "4242", "exec sleep 300")
+	outside := evalOr(t.TempDir())
+	keep := []string{"SingletonLock", "SingletonCookie", "DevToolsActivePort"}
+	for _, n := range keep {
+		mustWrite(t, filepath.Join(outside, n), "host\n")
+	}
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.Close)
+	runIn(t, s, "rm -rf "+s.Dir+"/browser; ln -s "+outside+" "+s.Dir+"/browser")
+	if fi, err := os.Lstat(filepath.Join(s.Dir, "browser")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the box did not leave a link as the profile: %v, %v", fi, err)
+	}
+	// The fake browser is outside the box's view; start it without one.
+	DisableSandbox()
+	if _, started, err := s.ensureBrowser(context.Background()); err != nil || !started {
+		t.Fatalf("ensureBrowser = %v, %v", started, err)
+	}
+	for _, n := range keep {
+		if _, err := os.Lstat(filepath.Join(outside, n)); err != nil {
+			t.Errorf("%s outside the session was removed: %v", n, err)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(s.Dir, "browser")); err != nil || !fi.IsDir() {
+		t.Errorf("the profile is not a real directory: %v, %v", fi, err)
+	}
+}
+
+// A link swapped in after the check is not followed by the removal itself.
+func TestRemoveStaleProfileFilesDoesNotFollowALink(t *testing.T) {
+	session, outside := t.TempDir(), t.TempDir()
+	keep := []string{"SingletonLock", "SingletonCookie", "DevToolsActivePort"}
+	for _, n := range keep {
+		mustWrite(t, filepath.Join(outside, n), "host\n")
+	}
+	if err := os.Symlink(outside, filepath.Join(session, "browser")); err != nil {
+		t.Fatal(err)
+	}
+	removeStaleProfileFiles(session)
+	for _, n := range keep {
+		if _, err := os.Lstat(filepath.Join(outside, n)); err != nil {
+			t.Errorf("%s outside the session was removed: %v", n, err)
+		}
+	}
+}

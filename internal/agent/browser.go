@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,10 +244,9 @@ func (s *Session) launchBrowser(ctx context.Context, env []string) (string, bool
 	// The profile stays across a relaunch, with the sign-ins in it. Only what a
 	// dead browser leaves that would stop a new one (Singleton*) or give its
 	// old address (DevToolsActivePort) goes.
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := prepareProfile(s.Dir); err != nil {
 		return "", false, err
 	}
-	removeStaleProfileFiles(dir)
 	bx := s.sandboxBox()
 	argv := append(bx.prefix(), bin,
 		"--headless=new",
@@ -292,14 +292,48 @@ func (s *Session) launchBrowser(ctx context.Context, env []string) (string, bool
 	return b.url, true, nil
 }
 
-// removeStaleProfileFiles removes from a browser profile what a browser that
-// died leaves: its port, and the lock files (Singleton*) that make a new
-// Chromium on the profile hand over to the old one or refuse to start.
-func removeStaleProfileFiles(dir string) {
-	_ = os.Remove(filepath.Join(dir, "DevToolsActivePort"))
-	old, _ := filepath.Glob(filepath.Join(dir, "Singleton*"))
-	for _, p := range old {
-		_ = os.Remove(p)
+// prepareProfile makes sure the session's browser profile is a real directory
+// and clears the stale files from it. Commands in the sandbox can write the
+// session directory, so "browser" may have been swapped for a link; it is
+// replaced, not followed.
+func prepareProfile(sessionDir string) error {
+	root, err := os.OpenRoot(sessionDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if fi, err := root.Lstat("browser"); err == nil && !fi.IsDir() {
+		if err := root.RemoveAll("browser"); err != nil {
+			return err
+		}
+	}
+	if err := root.Mkdir("browser", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	removeStaleProfileFiles(sessionDir)
+	return nil
+}
+
+// removeStaleProfileFiles removes from the browser profile in sessionDir what
+// a browser that died leaves: its port, and the lock files (Singleton*) that
+// make a new Chromium on the profile hand over to the old one or refuse to
+// start. It works through os.Root handles, so a link swapped in for the
+// profile, or for a file in it, is not followed out of the session directory.
+func removeStaleProfileFiles(sessionDir string) {
+	root, err := os.OpenRoot(sessionDir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	prof, err := root.OpenRoot("browser")
+	if err != nil {
+		return
+	}
+	defer prof.Close()
+	_ = prof.Remove("DevToolsActivePort")
+	old, _ := fs.Glob(prof.FS(), "Singleton*")
+	for _, name := range old {
+		_ = prof.Remove(name)
 	}
 }
 
