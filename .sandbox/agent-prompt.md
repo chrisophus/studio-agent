@@ -22,3 +22,13 @@ before changing how the loop, the transcript or the model clients behave.
 - JSON content that is compared, hashed or marked for identity must go through `canonicalJSON`
   (internal/agent/samejson.go) first: Python writes `\u00e9` for `é` and keeps `<`, where Go keeps `é` and
   writes `\u003c` for `<`. Raw bytes are right on purpose for what is sent to the model (`printOf`, `fingerprint`).
+- Review rule: do not merge a pull request while its review is still running or has open findings, unless a
+  waiver is recorded on the pull request.
+- Web client (`cmd/studio-agent-web/web`): a control that acts on a session shows only when the shown session
+  (`shown`) is the one it acts on; header controls act on main (`st.sid`). Exercise every header control in
+  both the main and a side-thread view (`/fork`, then the fork's chip). Measure a tap area by counting
+  its hit height at 390x844: at the control's horizontal middle, step down one pixel at a time from 10 px above
+  its box to 10 px below it and count the points where `document.elementFromPoint` returns the control (or a
+  child); the count is at least 32 (a clipped box fails it). Also compare the
+  header's height with its value before the change. The pull request states what was measured.
+  `cmd/studio-agent-web/testdata/header.test.js` is the model for such a test.
