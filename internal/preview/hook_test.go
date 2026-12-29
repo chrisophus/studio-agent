@@ -62,7 +62,7 @@ func startSlot(t *testing.T, n int) *slot {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &slot{t: t, dir: t.TempDir(), web: freePort(t), model: freePort(t), log: &bytes.Buffer{}}
+	s := &slot{t: t, dir: shortDir(t), web: freePort(t), model: freePort(t), log: &bytes.Buffer{}}
 	// Go's caches are the test's own (a warm build), not part of what the preview may read.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TERM=dumb",
@@ -412,4 +412,16 @@ func (s *slot) open2() *page {
 	pg := s.open()
 	pg.init()
 	return pg
+}
+
+// shortDir is a slot directory with a short path: the agents bind unix sockets under it, and a
+// socket path over about 100 bytes fails, as it would under a long TMPDIR.
+func shortDir(t *testing.T) string {
+	dir, err := os.MkdirTemp("/tmp", "pv")
+	if err != nil {
+		dir = t.TempDir()
+	} else {
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
+	return dir
 }
