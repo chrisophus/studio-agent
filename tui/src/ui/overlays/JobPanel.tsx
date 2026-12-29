@@ -1,6 +1,7 @@
 // One background job: what it is, how it runs, and the end of its output,
 // looked at again every second while open.
 import { useEffect, useState } from "react"
+import type { RGBA } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { errText, secs, type Client } from "../../core.ts"
 import { clean } from "../../text.ts"
@@ -62,8 +63,8 @@ export function JobPanel({ client, id, back, close }: { client: Client; id: numb
   const lines = clean(job?.output ?? "").trimEnd().split("\n")
   const has = lines.join("") !== ""
   const shown = lines.slice(-room)
-  const field = (name: string, value: string, fg?: string) => (
-    <text wrapMode="none" truncate>
+  const field = (name: string, value: string, fg?: string | RGBA) => (
+    <text fg={color.text} wrapMode="none" truncate>
       <span fg={color.dim}>{name.padEnd(9)}</span>
       <span fg={fg}>{value}</span>
     </text>

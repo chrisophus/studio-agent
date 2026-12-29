@@ -280,6 +280,10 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
           }}
           onCursorChange={sync}
           wrapMode="word"
+          textColor={color.text}
+          focusedTextColor={color.text}
+          cursorColor={color.cursor}
+          placeholderColor={color.dim}
           style={{ height: Math.min(state.rows, maxRows) }}
         />
       </box>

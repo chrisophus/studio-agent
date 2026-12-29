@@ -22,7 +22,7 @@ export function ListBox({ title, rows, at, hint, size = 10 }: { title?: string; 
             <b>{"› " + (r.mark ?? "") + r.text}</b>
           </text>
         ) : (
-          <text key={from + i} wrapMode="none" truncate fg={r.dim ? color.dim : undefined}>
+          <text key={from + i} wrapMode="none" truncate fg={r.dim ? color.dim : color.text}>
             {"  " + (r.mark ?? "") + r.text}
           </text>
         ),

@@ -27,8 +27,8 @@ export function QuitBox({ client, quit, close }: { client: Client; quit: (stop: 
   return (
     <box style={{ border: true, borderStyle: "rounded", borderColor: color.warn, paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
       <text fg={color.warn}>quitting stops what still runs here:</text>
-      <text>{stops.slice(0, 6).map((s) => "  " + s).join("\n") + (stops.length > 6 ? `\n  … and ${stops.length - 6} more` : "")}</text>
-      <text style={{ marginTop: 1 }}>y) quit and stop it all   k) keep it running   n) stay</text>
+      <text fg={color.text}>{stops.slice(0, 6).map((s) => "  " + s).join("\n") + (stops.length > 6 ? `\n  … and ${stops.length - 6} more` : "")}</text>
+      <text fg={color.text} style={{ marginTop: 1 }}>y) quit and stop it all   k) keep it running   n) stay</text>
     </box>
   )
 }

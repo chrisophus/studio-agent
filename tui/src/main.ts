@@ -141,6 +141,9 @@ const renderer = await createCliRenderer({
 const self = packed ? [process.execPath] : [process.execPath, ...process.execArgv, resolve(process.argv[1] ?? "")]
 const reporter = newReporter({ self, flags: resumeFlags(flags, cwd, servers.map(mcpJSON)), cwd })
 const unwatch = reporter ? watchStatus(link, reporter) : () => {}
+// Light or dark, when the terminal says: the screen reads it as it starts
+// (ui/theme.ts). It is asked once and not waited on for long.
+await renderer.waitForThemeMode(250)
 const root = createRoot(renderer)
 let done = false
 async function quit(stop: boolean, why = "") {
