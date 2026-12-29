@@ -186,14 +186,12 @@ A steer can be taken back until the model has read it. A client that sees
 server tells it with `_studio-agent/steered` (`{"sessionId", "steerIds"}`)
 when the loop adds steers to the conversation (or runs one as a prompt), and
 `_studio-agent/unsteer` (`{"sessionId", "steerId"}`) removes one still queued,
-answering `{"removed": bool}`. The terminal client shows steers on `queued:`
-lines above the input, one each, until they are read, with the `/join` and `/fork` it
-holds for a turn's end; `up` on the input's first row takes back every
-unread message at once, one a line above the draft (as Claude Code does), or
-with none the newest `/join` or `/fork`, and esc stopping the turn takes the
-messages back the same way. Stopping
-a fork with esc does not run a `/join` waiting on it: the `/join` returns to
-the input.
+answering `{"removed": bool}`. The terminal client marks such a message
+`queued:` in the conversation until it is read; `up` on the input's first row
+takes back every unread message at once, each a line above the draft (as
+Claude Code does). It holds no `/fork` or `/join` for a turn's end: a `/fork`
+of a working session starts from its last save, and a `/join` in a working
+fork says to join when its turn ends.
 
 A sub-agent is a session in the same process. When the driver sent
 `clientCapabilities._meta.subSessions`, each session gets a `SubHost` (the ACP
@@ -341,7 +339,7 @@ to `studio-agent about`.
 
 A person who has a thought in the middle of a conversation should be able to
 follow it without the conversation paying for it in context or in direction.
-`/fork` in the terminal client copies the session and shows the copy; `/join`
+`/fork` in a client copies the session and shows the copy; `/join`
 returns with a short note. Three choices:
 
 - **A working session is forked from its last save, not refused and not
@@ -356,8 +354,8 @@ returns with a short note. Three choices:
   the fork, in the fork's own request while its prompt cache is warm (a fork
   joined right after its turn pays for the note, not its whole conversation
   again). Appending it to an idle parent starts no turn and breaks no cache
-  prefix; a working parent takes it as any steer. The terminal client then
-  closes the fork: a joined fork is done. Its files stay, so nothing the note
+  prefix; a working parent takes it as any steer. The hub then closes the
+  fork: a joined fork is done. Its files stay, so nothing the note
   left out is lost and `-resume` continues it.
 - **The fork knows where it started.** `forked_from`, `forked_at` and
   `forked_mark` in `meta.json`. A count alone would go stale when a compaction
@@ -372,12 +370,12 @@ returns with a short note. Three choices:
   charged join may not have been delivered. A listed fork keeps the agent number
   recorded for it in the parent's event log; one with none gets a new number.
 
-The terminal client keeps the session a fork came from parked: its updates and
-the end of its turn go to its own transcript while the side thread is on
-screen. Not built: returning from a side thread without `/join` once it has
-done something, cancelling the parked session's turn from the side thread, and
-`/join` in a side thread opened with `-resume` (the client only knows the forks
-it made itself; `_studio-agent/join` works for any fork).
+The terminal client and the web page do this the same way, from the same
+code (`cmd/studio-agent-web/web/core/client.js`): a fork is one more view
+beside main, like a sub-agent's, and main goes on live while it is on screen.
+`/join` in a fork's view, or in main when one fork is open, brings the note
+back; `/quit` in a fork drops it. Not built: a `/join` that waits for a
+working fork's turn to end.
 
 ## Work that holds the busy flag
 
