@@ -29,7 +29,8 @@ type sharer struct {
 	lines chan map[string]json.RawMessage
 	hub   string
 	upto  int64
-	last  int64 // the last entry read
+	last  int64           // the last entry read
+	state json.RawMessage // the last state line read, which an earlier wait may have passed over
 }
 
 // line is what the agent wrote: its one key and that key's value, with the
@@ -117,12 +118,27 @@ func (c *sharer) next() sharedGot {
 					g.kind = k
 				}
 			}
+			if g.kind == "state" {
+				c.state = m["state"]
+			}
 		}
 		return g
 	case <-time.After(10 * time.Second):
 		c.t.Fatal("the agent wrote nothing")
 		return sharedGot{}
 	}
+}
+
+// stateThat is the newest state the agent told that fits: the last one read,
+// which a wait for something else may have passed over, or the next that fits.
+// The agent tells a state once, when it changes, so it cannot be waited for
+// only from here on.
+func (c *sharer) stateThat(what string, fits func(state string) bool) json.RawMessage {
+	c.t.Helper()
+	if c.state != nil && fits(string(c.state)) {
+		return c.state
+	}
+	return c.until(what, func(g sharedGot) bool { return g.kind == "state" && fits(string(g.raw["state"])) }).raw["state"]
 }
 
 // until reads lines until one fits, and returns it.
@@ -444,7 +460,7 @@ func TestHubDoesWhatNoClientOwns(t *testing.T) {
 		}
 	}
 	// The clients are told of the fork without asking.
-	st := b.until("the state", func(g sharedGot) bool { return g.kind == "state" && strings.Contains(string(g.raw["state"]), fork) })
+	st := b.stateThat("the state", func(s string) bool { return strings.Contains(s, fork) })
 	var state struct {
 		Subs []struct {
 			SessionID string `json:"sessionId"`
@@ -452,8 +468,8 @@ func TestHubDoesWhatNoClientOwns(t *testing.T) {
 		} `json:"subs"`
 		Jobs []json.RawMessage `json:"jobs"`
 	}
-	if err := json.Unmarshal(st.raw["state"], &state); err != nil || len(state.Subs) != 1 || !state.Subs[0].Fork || state.Jobs == nil {
-		t.Fatalf("the state was %s (%v)", st.raw["state"], err)
+	if err := json.Unmarshal(st, &state); err != nil || len(state.Subs) != 1 || !state.Subs[0].Fork || state.Jobs == nil {
+		t.Fatalf("the state was %s (%v)", st, err)
 	}
 
 	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":"a-3","method":"_studio-agent/join","params":{"sessionId":%q,"parentSessionId":%q,"_meta":{"then":"close"}}}`, fork, sid))
@@ -463,7 +479,7 @@ func TestHubDoesWhatNoClientOwns(t *testing.T) {
 	if g := a.answer("hub:close:" + fork); len(g.msg.Error) > 0 {
 		t.Fatalf("the close failed: %s", g.msg.Error)
 	}
-	b.until("the state without the fork", func(g sharedGot) bool { return g.kind == "state" && !strings.Contains(string(g.raw["state"]), fork) })
+	b.stateThat("the state without the fork", func(s string) bool { return !strings.Contains(s, fork) })
 }
 
 // A client that starts a new session and closes the old one takes the hub's
