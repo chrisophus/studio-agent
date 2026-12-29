@@ -1099,7 +1099,8 @@ on stderr and goes on without the log.
 
 ### Version
 
-`studio-agent version` prints one line: the module version (`devel` unless
+`studio-agent version` (also `studio-agent-tui version` and `studio-agent-web version`, each for
+its own build) prints one line: the module version (`devel` unless
 built from a tagged module), the commit (12 characters) and `clean` or
 `modified`, the commit's time, and the Go version, all from the build info Go
 embeds (`go build` inside the git checkout; `go run` and `-buildvcs=false`

@@ -4,7 +4,10 @@ package version
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"runtime/debug"
 	"strings"
 )
@@ -66,6 +69,30 @@ func (i Info) String() string {
 		when = "unknown"
 	}
 	return strings.TrimSpace(fmt.Sprintf("%s commit %s%s time %s %s", i.Version, commit, tree, when, i.GoVersion))
+}
+
+// Command is the `version [-json]` command of the program prog, with the
+// arguments after "version"; each of the programs has it.
+func Command(prog string, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	asJSON := fs.Bool("json", false, "")
+	usage := fmt.Sprintf("usage: %s version [-json]", prog)
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		_, err = fmt.Fprintln(out, usage)
+		return err
+	} else if err != nil {
+		return fmt.Errorf("%w\n%s", err, usage)
+	}
+	if fs.NArg() > 0 {
+		return errors.New(usage)
+	}
+	line := Get().String()
+	if *asJSON {
+		line = Get().JSON()
+	}
+	_, err := fmt.Fprintln(out, line)
+	return err
 }
 
 // JSON is the same information as an object.
