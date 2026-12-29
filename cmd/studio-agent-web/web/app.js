@@ -1343,11 +1343,24 @@ function setStatus(text) {
       if (v.sid !== st.sid) parts.push(agentName(v));
       parts.push(waits ? 'waiting for you' : isBusy(v) ? (v.phase ? v.phase + '…' : 'working…') : v.phase ? v.phase + '…' : v.over ? 'ended' : 'ready');
       const m = modelLabel(v.opts.length ? v : main);
-      if (m) parts.push(m);
+      const after = [];
       const u = v.usage;
-      if (u && u.size) parts.push(kTokens(u.used) + '/' + kTokens(u.size));
-      if (u && u.cost) parts.push(money(u.cost.amount));
-      text = parts.join(' · ');
+      if (u && u.size) after.push(kTokens(u.used) + '/' + kTokens(u.size));
+      if (u && u.cost) after.push(money(u.cost.amount));
+      if (m && main && main.opts.length) {
+        // The model name is a button: a tap opens the menu on the model choice.
+        s.textContent = parts.length ? parts.join(' · ') + ' · ' : '';
+        const mb = h('button', 'modelbtn', m);
+        mb.type = 'button';
+        mb.setAttribute('aria-label', 'Change model and effort: ' + m);
+        mb.onclick = async () => { await openSheet(); const sel = $('model'); if (!sel.hidden && !$('settings').hidden) sel.focus(); };
+        s.appendChild(mb);
+        if (after.length) s.appendChild(document.createTextNode(' · ' + after.join(' · ')));
+        s.classList.toggle('working', st.connected && live && (isBusy(v) || !!(v && v.phase)) && !waits);
+        return;
+      }
+      if (m) parts.push(m);
+      text = parts.concat(after).join(' · ');
     }
   }
   s.textContent = text;
