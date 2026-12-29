@@ -530,3 +530,57 @@ func TestUndoInASha256Repository(t *testing.T) {
 	holds(t, dir, "new.txt", "")
 	holds(t, dir, "secret.log", "x\n")
 }
+
+// A command makes a repository inside the project, with a program in its
+// configuration, and adds it to the project's index. Git starts another git in
+// a repository the index names, so the record must leave it out.
+func TestUndoRunsNoProgramOfANestedRepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	home := sandboxed(t, Sandbox{})
+	proj := filepath.Join(home, "proj")
+	outside := t.TempDir()
+	putIn(t, proj, "a.txt", "x\n")
+	undoRun(t, proj, "init", "-q")
+	undoRun(t, proj, "add", "a.txt")
+	undoRun(t, proj, "commit", "-qm", "first")
+	s := sandboxSession(t, proj)
+	s.Meta.Mode = ModeInteractive
+	fsmonitorScript(t, proj, outside)
+	marker := filepath.Join(proj, "inbox.marker")
+
+	end := s.beginUndo("nest")
+	if out, exit := runIn(t, s, `set -e
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+git init -q "in ner" && cd "in ner"
+echo c > c.txt && git add c.txt && git commit -qm inner
+cd .. && git add "in ner" a.txt
+git -C "in ner" config core.fsmonitor "$PWD/fs.sh"
+echo more >> "in ner/c.txt"; echo y > a.txt
+rm -f inbox.marker; git status >/dev/null; test -e inbox.marker; rm inbox.marker`); exit != 0 {
+		t.Fatalf("the nested repository runs no program in the box, so this test shows nothing: %q", out)
+	}
+	end()
+	if s.undoWhy != "" {
+		t.Fatalf("not recorded: %s", s.undoWhy)
+	}
+	// The next turn starts from an index that names it, too.
+	end = s.beginUndo("again")
+	if out, exit := runIn(t, s, "echo z > a.txt"); exit != 0 {
+		t.Fatalf("write in the box: %q", out)
+	}
+	end()
+	for _, want := range []string{"y\n", "x\n"} {
+		if _, err := s.Undo(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		holds(t, proj, "a.txt", want)
+	}
+	for _, m := range []string{marker, filepath.Join(outside, "outside.marker")} {
+		if _, err := os.Stat(m); err == nil {
+			t.Errorf("the nested repository's program ran (%s)", m)
+		}
+	}
+	holds(t, proj, "in ner/c.txt", "c\nmore\n")
+}

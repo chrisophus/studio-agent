@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,6 +55,12 @@ var gitCallers = map[string]func(t *testing.T, s *Session, dir string){
 	"checks": func(t *testing.T, s *Session, dir string) {
 		if got := s.gitState(dir); !strings.Contains(got, "git status") {
 			t.Errorf("no git state in the box: %q", got)
+		}
+	},
+	"files": func(t *testing.T, s *Session, dir string) {
+		got, err := s.Files(context.Background())
+		if err != nil || !slices.Contains(got, "fs.sh") {
+			t.Errorf("no file list from the box: %q, %v", got, err)
 		}
 	},
 	"facts": func(t *testing.T, s *Session, dir string) {
@@ -137,11 +144,14 @@ func TestGitCallsUseTheHelper(t *testing.T) {
 	// the property protected (checkSkipReasons fails when it does not exist).
 	skip := map[string]string{
 		"sandbox.go": "rev-parse before a box exists, to build it; a forged .git pointer is ignored (TestSandboxIgnoresForgedGitPointer)",
-		"undo.go":    "the undo store: runs with a git directory of its own and never reads the repository's configuration (TestUndoNeverReadsTheRepositoryConfiguration, TestUndoInASha256Repository)",
+		"undo.go":    "the undo store: runs with a git directory of its own and never reads the repository's configuration (TestUndoNeverReadsTheRepositoryConfiguration, TestUndoInASha256Repository), nor lets git enter one inside it (TestUndoRunsNoProgramOfANestedRepository)",
 		"gitbox.go":  "the helper (TestGitCommandBoxRefusal)",
 	}
 	checkNoDirectGit(t, ".", skip)
 	checkNoDirectGit(t, filepath.Join("..", "acpserver"), nil)
+	// The clients work in the same directory, outside the box.
+	checkNoDirectGit(t, filepath.Join("..", "..", "cmd", "studio-agent-tui"), nil)
+	checkNoDirectGit(t, filepath.Join("..", "..", "cmd", "studio-agent-web"), nil)
 }
 
 func TestGitEnvLeavesOutModelKeys(t *testing.T) {

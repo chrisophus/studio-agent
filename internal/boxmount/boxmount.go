@@ -13,6 +13,7 @@ package boxmount
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,8 @@ type plan struct {
 	// Before and After are bwrap's arguments around the binds of Ops.
 	Before, After []string
 	Ops           []Op
+	// UID and GID are the agent's, which the helper maps to themselves.
+	UID, GID int
 }
 
 // Argv is the command line that starts a box; the command is appended to it.
@@ -47,7 +50,7 @@ func Argv(before []string, ops []Op, after []string) []string {
 	if err != nil {
 		bwrap = "bwrap"
 	}
-	b, _ := json.Marshal(plan{Bwrap: bwrap, Before: before, After: after, Ops: ops})
+	b, _ := json.Marshal(plan{Bwrap: bwrap, Before: before, After: after, Ops: ops, UID: os.Getuid(), GID: os.Getgid()})
 	return []string{"/proc/self/exe", marker, string(b)}
 }
 

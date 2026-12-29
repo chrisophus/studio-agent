@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +15,9 @@ import (
 
 // "@" and part of a name completes a file of the session's directory. What
 // goes into the message is the plain path: the agent reads the file itself.
+
+// filesMethod asks the agent for the files; it runs git in the session's box.
+const filesMethod = "_studio-agent/files"
 
 const (
 	// maxFiles bounds the files listed, maxFileMatches the ones offered.
@@ -67,12 +70,26 @@ func (m *model) fileTyped() (string, bool) {
 // loadFiles lists the files when an "@" is being typed and the list is
 // missing or old.
 func (m *model) loadFiles() tea.Cmd {
-	dir := m.workDir()
-	if _, ok := m.fileTyped(); !ok || m.files.loading || (m.files.dir == dir && time.Since(m.files.at) < filesFresh) {
+	dir, sid := m.workDir(), m.sid
+	if _, ok := m.fileTyped(); !ok || sid == "" || m.files.loading || (m.files.dir == dir && time.Since(m.files.at) < filesFresh) {
 		return nil
 	}
 	m.files.loading = true
-	return func() tea.Msg { return filesMsg{dir, listFiles(dir)} }
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var r struct {
+			Files []string `json:"files"`
+		}
+		raw, err := m.conn.CallExtension(ctx, filesMethod, map[string]any{"sessionId": sid})
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		if err != nil {
+			r.Files = walkFiles(dir)
+		}
+		return filesMsg{dir, r.Files}
+	}
 }
 
 func (m *model) filesLoaded(msg filesMsg) {
@@ -83,20 +100,14 @@ func (m *model) filesLoaded(msg filesMsg) {
 	m.layout()
 }
 
-// listFiles is the files under dir: git's, tracked or not ignored, or in a
-// directory that is not a repository all but the hidden ones.
-func listFiles(dir string) []string {
+// walkFiles is the files under dir but the hidden ones, for when the agent has
+// no list: dir is not in a repository, or the agent does not know the method.
+// It runs no git: with --sandbox, commands can write the repository's
+// configuration, and a program it names would run outside the box.
+func walkFiles(dir string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var paths []string
-	if out, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate").Output(); err == nil {
-		for _, p := range strings.Split(string(out), "\x00") {
-			if p != "" && len(paths) < maxFiles {
-				paths = append(paths, p)
-			}
-		}
-		return paths
-	}
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		switch {
 		case ctx.Err() != nil || len(paths) >= maxFiles:

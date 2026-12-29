@@ -594,7 +594,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.refresh()
-		return m, nil
+		return m, m.loadFiles() // an "@" may have been typed already
 
 	case filesMsg:
 		m.filesLoaded(msg)

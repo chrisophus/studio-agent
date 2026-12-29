@@ -982,6 +982,13 @@ const RunMethod = "_studio-agent/run"
 // since the turn.
 const UndoMethod = "_studio-agent/undo"
 
+// FilesMethod is the extension method a client sends for the files of the
+// session's directory, to complete a name. Params {"sessionId": ...}; the reply
+// is {"files": [...]}, relative to the directory. It fails when git cannot
+// answer (no repository there). A client must not run git there itself: a
+// command can write the repository's configuration, which names programs.
+const FilesMethod = "_studio-agent/files"
+
 // SuggestMethod is the extension method a client sends, when a prompt has
 // ended, for the message the user would likely type next. Params
 // {"sessionId": ...}; the reply is {"text": ..., "costUSD": ...}, with text
@@ -1137,7 +1144,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	if method == DetachMethod {
 		return s.detach()
 	}
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != UndoMethod && method != MCPMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != UndoMethod && method != FilesMethod && method != MCPMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -1193,6 +1200,12 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return s.runTyped(ctx, p.SessionId, sess, p.Command)
 	case UndoMethod:
 		return s.undo(ctx, p.SessionId, sess)
+	case FilesMethod:
+		files, err := sess.Files(ctx)
+		if err != nil {
+			return nil, invalid("%v", err)
+		}
+		return map[string][]string{"files": files}, nil
 	case UnsteerMethod:
 		return map[string]bool{"removed": sess.Unsteer(p.SteerID)}, nil
 	case JoinMethod:

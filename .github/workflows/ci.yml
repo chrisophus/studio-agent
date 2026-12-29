@@ -76,5 +76,5 @@ jobs:
           args: check
       - name: Sandbox tests ran, none skipped
         run: |
-          go test -count=1 -v ./internal/agent -run Sandbox | tee sandbox.txt
+          go test -count=1 -v ./internal/agent ./cmd/studio-agent -run Sandbox | tee sandbox.txt
           ! grep -q -- '--- SKIP' sandbox.txt

@@ -30,16 +30,32 @@ func findStage() (string, error) {
 }
 
 // Attach starts cmd, whose arguments begin with Argv's, in the namespaces the
-// helper needs. It keeps what cmd.SysProcAttr already holds.
+// helper needs. It keeps what cmd.SysProcAttr already holds. The helper maps
+// its own user and group (mapSelf): the agent makes itself non-dumpable to keep
+// its keys, its new child is so too until it execs, and only root may write
+// the maps of such a process, so Go's UidMappings fail there.
 func Attach(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	a := cmd.SysProcAttr
 	a.Cloneflags |= syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS
-	a.UidMappings = []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}}
-	a.GidMappings = []syscall.SysProcIDMap{{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1}}
 	a.AmbientCaps = []uintptr{unix.CAP_SYS_ADMIN}
+}
+
+// mapSelf maps the user and group of the plan, the agent's own, to themselves
+// in the helper's new user namespace.
+func mapSelf(uid, gid int) error {
+	for _, w := range []struct{ file, text string }{
+		{"uid_map", fmt.Sprintf("%d %d 1", uid, uid)},
+		{"setgroups", "deny"},
+		{"gid_map", fmt.Sprintf("%d %d 1", gid, gid)},
+	} {
+		if err := os.WriteFile("/proc/self/"+w.file, []byte(w.text), 0); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // init runs the helper in any binary that has this package, tests too.
@@ -57,6 +73,9 @@ func run(planJSON string, command []string) error {
 	var p plan
 	if err := json.Unmarshal([]byte(planJSON), &p); err != nil {
 		return err
+	}
+	if err := mapSelf(p.UID, p.GID); err != nil {
+		return fmt.Errorf("mapping the user: %w", err)
 	}
 	for i := range p.Ops {
 		p.Ops[i].Dest = clean(p.Ops[i].Dest)

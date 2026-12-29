@@ -982,6 +982,13 @@ automatic compaction happens.
   earlier turns can still be undone. An agent that has it says `undo: true` in
   the `_meta` of `initialize`. It is refused while a session open here works in the same
   directory, and when one of the files has changed since the turn.
+- `_studio-agent/files`, params `{"sessionId"}`, lists the files of the
+  session's directory for a client that completes names: `{"files": [...]}`,
+  git's files and untracked ones without the ignored, at most 50,000. It fails
+  when the directory is not in a git repository. Git runs as the agent's other
+  git calls do, with `--sandbox` in the box. A client should not run git in the
+  session's directory itself: commands can write a repository's configuration
+  there, and git runs programs it names.
 - `_studio-agent/run`, params `{"sessionId", "command"}`, runs a command the
   person typed (the terminal app's `!` line) with no model call. It goes
   through the path of the model's commands, so `--sandbox`, the environment, the
