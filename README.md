@@ -244,10 +244,11 @@ command.
   the reasoning items after the change are dropped, with the ids of the items
   beside them.
 - `search` works on a Responses tier only through OpenRouter, with
-  `"search": "openrouter"`. `cache_ttl` is not there (OpenAI's prompt cache has
-  no marks), nor are the requests that reuse a warm Anthropic cache (suggestions and the warm
-  compaction summary). The transcript of a session cannot move between this
-  format and another one.
+  `"search": "openrouter"`. `cache_ttl` is not there (automatic prefix caches
+  have no marks). Requests that reuse a warm prompt cache (suggestions, automatic
+  recaps, warm compaction and `/join` summaries) run once the last call reports
+  cached tokens (`cache_read > 0`). The transcript of a session cannot move
+  between this format and another one.
 - The price table knows only `gpt-6-luna`; give any other model a `price`, or
   its calls count as $0.
 
@@ -616,9 +617,10 @@ or changed to another model is forked the same way.
 the fork's `forked_from` is refused) and, optionally, what the user wants
 brought back. It makes one model call on the fork, on the fork's model,
 asking for a short note of what the fork found, decided and changed. While
-the fork's prompt cache is warm (as for suggestions: an Anthropic model, the
-last call within the cache's lifetime, the conversation ending with the
-model's reply) the call is the fork's own request plus one message that says
+the fork's prompt cache is warm (as for suggestions: an Anthropic model, or an
+OpenAI/Responses model whose last call reported cached tokens, within the
+cache's lifetime, the conversation ending with the model's reply) the call is
+the fork's own request plus one message that says
 where the side thread starts, so the cache serves the conversation. Otherwise,
 or when that reply is unusable, it is one call without tools and with no cache
 marks: the conversation since the fork point as text, with the last 32 kB of

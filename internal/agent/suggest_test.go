@@ -2,11 +2,19 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
+	"github.com/chrisophus/studio-agent/internal/llm"
 )
 
 // A suggestion is the conversation's own request plus the instruction: it
@@ -202,5 +210,83 @@ func TestRecapAfterAFailedTurn(t *testing.T) {
 	}
 	if text, _, err := call.Run(context.Background()); err != nil || text != "Tried echo; the model call after it failed." {
 		t.Fatalf("recap = %q, %v", text, err)
+	}
+}
+
+// A Responses tier has no cache marks, so suggestions run only once the last
+// call reports cached tokens (automatic prefix caching) and skip when it does
+// not or when the cache has gone cold.
+func TestSuggestOnResponsesAutoCache(t *testing.T) {
+	var mu sync.Mutex
+	type respStep struct {
+		text   string
+		cached int
+	}
+	steps := []respStep{
+		{text: "one", cached: 0},
+		{text: "two", cached: 0},    // no cached tokens yet -> skip
+		{text: "three", cached: 80}, // cached tokens -> suggestion runs
+		{text: "run the tests", cached: 90},
+	}
+	var bodies []map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		n := len(bodies)
+		bodies = append(bodies, body)
+		mu.Unlock()
+		st := steps[n]
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"status":"completed","output":[{"type":"message","id":"m%d","role":"assistant","content":[{"type":"output_text","text":%q}]}],"usage":{"input_tokens":100,"output_tokens":5,"input_tokens_details":{"cached_tokens":%d}}}`, n, st.text, st.cached)
+	}))
+	t.Cleanup(srv.Close)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "strong", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"strong": {API: "responses", BaseURL: srv.URL, KeyEnv: "TEST_KEY", Model: "gpt-6-luna", Stream: "off"},
+	}}
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a", "b"} {
+		if _, err := s.Prompt(context.Background(), p, nil, Events{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if call, why := s.PrepareSuggest(); call != nil || why != "no prompt cache" {
+		t.Fatalf("without cached tokens: %v %q, want no prompt cache", call, why)
+	}
+	if _, err := s.Prompt(context.Background(), "c", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	call, why := s.PrepareSuggest()
+	if call == nil {
+		t.Fatalf("with cached tokens: skipped %q", why)
+	}
+	text, cost, err := call.Run(context.Background())
+	if err != nil || text != "run the tests" || cost <= 0 {
+		t.Fatalf("suggestion = %q, %v, %v", text, cost, err)
+	}
+	mu.Lock()
+	suggBody := bodies[len(bodies)-1]
+	prevBody := bodies[len(bodies)-2]
+	mu.Unlock()
+	if string(suggBody["instructions"]) != string(prevBody["instructions"]) || string(suggBody["tools"]) != string(prevBody["tools"]) {
+		t.Error("the suggestion must share instructions and tools with the conversation")
+	}
+	if string(suggBody["max_output_tokens"]) != "2048" {
+		t.Errorf("max_output_tokens = %s, want 2048", suggBody["max_output_tokens"])
+	}
+	if !strings.Contains(string(suggBody["input"]), "SUGGESTION MODE") {
+		t.Errorf("suggestion input missing prompt: %s", suggBody["input"])
+	}
+	// Once past the cache TTL it skips as cold even though the last call had cached tokens.
+	s.Meta.LastCallAt = time.Now().Add(-10 * time.Minute)
+	if call, why := s.PrepareSuggest(); call != nil || why != "cache cold" {
+		t.Fatalf("cold responses cache: %v %q, want cache cold", call, why)
 	}
 }

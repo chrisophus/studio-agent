@@ -373,7 +373,7 @@ func (s *Session) printOf(msgs []json.RawMessage) string {
 // when the cache may be cold, the API has no such cache, or the reply is not
 // usable; cost is then what a failed attempt cost.
 func (s *Session) warmNote(ctx context.Context, instruction string, turnsKept int) (note string, cost float64, ok bool) {
-	if !warmSummary || s.client == nil || !anthropicAPI(s.client.Model().API) || s.Meta.LastCallAt.IsZero() || len(s.messages) == 0 ||
+	if !warmSummary || !s.hasPromptCache() || s.Meta.LastCallAt.IsZero() || len(s.messages) == 0 ||
 		time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin {
 		return "", 0, false
 	}
