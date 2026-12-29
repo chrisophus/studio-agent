@@ -492,12 +492,16 @@ func TestStopSparesAnUnrelatedProcess(t *testing.T) {
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	ended := make(chan struct{})
+	go func() { _ = other.Wait(); close(ended) }()
+	t.Cleanup(func() { _ = other.Process.Kill(); <-ended })
 	if err := os.WriteFile(filepath.Join(s.dir, "preview/agent-home/agents", fmt.Sprintf("%d.log", other.Process.Pid)), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s.stop()
-	if err := syscall.Kill(other.Process.Pid, 0); err != nil {
-		t.Errorf("an unrelated process was ended: %v", err)
+	select {
+	case <-ended:
+		t.Error("an unrelated process was ended")
+	case <-time.After(time.Second):
 	}
 }
