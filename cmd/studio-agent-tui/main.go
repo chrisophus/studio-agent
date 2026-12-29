@@ -313,6 +313,8 @@ func run() error {
 	}()
 
 	_, runErr := p.Run()
+	// However it ended, and before the wait for the agent below.
+	m.reporter.leave()
 	// Closing its input is leaving. The agent is shared: it ends only if no
 	// other client is there and no client's prompt is unanswered, and says which; one asked to
 	// keep running (k in the quit box) goes on. When the child is that agent

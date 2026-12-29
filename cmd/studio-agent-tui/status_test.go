@@ -50,6 +50,22 @@ func TestTUIReportsAWokenTurnFromStartToEnd(t *testing.T) {
 	}
 }
 
+// Once the program has ended the terminal holds a plain shell: the state and
+// the command to resume are both taken back.
+func TestLeaveTakesBackTheStateAndTheResumeCommand(t *testing.T) {
+	var b bytes.Buffer
+	r := &statusReporter{w: &b, resume: &resumeInfo{token: "t", argv: []string{"/bin/tui"}, pid: 1, now: time.Now}}
+	r.set("idle", "")
+	r.announce("s1")
+	b.Reset()
+	r.leave()
+	if got := b.String(); !strings.HasPrefix(got, "\x1b]7501;state=clear:app=studio-agent\x1b\\") || !strings.Contains(got, ":clear=1:mac=") {
+		t.Fatalf("on leaving: %q", got)
+	}
+	var none *statusReporter
+	none.leave() // a terminal that is told nothing
+}
+
 func TestTUIReportsAQuestionAsBlocked(t *testing.T) {
 	var b bytes.Buffer
 	m := newModel(nil, options{})

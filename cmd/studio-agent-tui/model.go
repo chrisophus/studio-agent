@@ -227,8 +227,6 @@ type model struct {
 	kept    int
 	// running is the background jobs now running, shown under the input box.
 	running []string
-	// quit is set once the user asked to leave while a turn ran.
-	quitting bool
 	// commands are the agent's slash commands, from available_commands_update.
 	commands []acp.AvailableCommand
 	// pick is the chosen entry of the completion list, or -1.
@@ -715,9 +713,6 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.mainReady = true
 				}
 				m.layout()
-				if m.quitting {
-					return m, tea.Quit
-				}
 				if q := m.queuedFork; q != nil {
 					m.queuedFork = nil
 					return m, m.fork(q.prompt, q.asSub)
@@ -851,9 +846,6 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.mainReady = true
 		}
 		m.layout()
-		if m.quitting {
-			return m, tea.Quit
-		}
 		if q := m.queuedFork; q != nil {
 			// Asked for again as it was asked, even with a sub-agent on screen now.
 			m.queuedFork = nil
