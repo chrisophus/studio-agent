@@ -1851,7 +1851,7 @@ names one).
 
 ```sh
 go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
-studio-agent-tui [-C dir] [-tier tier] [-mcp json] [-resume id|dir] [-agent path] [-- acp flags]
+studio-agent-tui [-C dir] [-tier tier] [-yolo] [-mcp json] [-resume id|dir] [-agent path] [-- acp flags]
 studio-agent-tui -list
 ```
 
@@ -1863,6 +1863,15 @@ Sandbox Studio), not only the TUI's own. `-resume` takes the id (the name of
 the session's directory) or that directory's path, as `run` prints it.
 The session keeps the directory it started in: the status bar shows it, and a
 `-C` that differs is ignored with a note.
+
+`-yolo` turns the confirm gate off for the sessions the program starts (the
+first one and those of `/clear`): every command runs without asking,
+destructive ones too, those of sub-agents included, and no decision model is
+asked about them. A note at the
+start says so. The setting is saved with the session, so a session started
+with `-yolo` still asks nothing when it is resumed without it, and `-yolo` with
+`-resume` is refused. A session opened with `/resume` keeps its own setting.
+`studio-agent-tui -yolo -- --sandbox` keeps the commands in a box.
 
 To find an id: the `session:` line `run` and the TUI print at exit;
 `studio-agent-tui -list`, which prints each session's id, last change and
