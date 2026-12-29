@@ -2214,6 +2214,21 @@ the token; the page reads `/api/info` at every connection, so a restarted
 server's new token is picked up. A restart loses nothing: the logs and the
 held questions are the agents'.
 
+**The demo page in Sandbox Studio.** A slot of this repository serves its own `studio-agent-web`
+(`.sandbox/start.sh`, named in `.sandbox/sandbox.yaml`), built from the slot's worktree together with
+`studio-agent`, and builds again when a Go file or a file in `cmd/studio-agent-web/web/` changes (a build
+that fails leaves the last good page up, with the compiler's output in the start log). It is a preview
+apart from anyone's own agent: the programs run with an empty environment, with `HOME`,
+`STUDIO_AGENT_HOME` and the config under the slot's `preview/` directory, so no key, session or setting of
+the host user is read. The model is `internal/fakellm` behind `internal/preview` (`go build
+./internal/preview`; `preview model` serves it, `preview seed` makes the sessions): scripted replies, a
+reply and one `ls` to any message, an API error to a message that contains `api error`. Its working directory
+is a toy project (`.sandbox/preview/toy`), and every command in the scripts is fixed. The example sessions are
+a long chat, one with errors, an empty one (made once, kept across restarts) and one with a question waiting
+(made at each start, since a running agent holds the question). The page is served under the host of
+`SANDBOX_PUBLIC_URL` with `-allow-host`; the host and origin checks are not weakened. Stopping the hook
+ends the page, the model and every agent of the slot. `.sandbox/ui.md` tells the agent how to look at it.
+
 Not tested: anything on an iPhone, and a notice through a real push service.
 The page was tested in Chromium with an iPhone's screen size and touch
 input; the keyboard handling for Safari and the Home Screen install are

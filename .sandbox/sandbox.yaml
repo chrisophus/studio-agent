@@ -1,9 +1,27 @@
-# Sandbox Studio manifest (docs/manifest.md in the studio's repository). A tool with no app: a slot
-# is a worktree, the agent and the checks. The studio takes this repository's GitHub issues
-# labelled `agent` and turns each into a pull request, with studio-agent itself as the agent.
+# Sandbox Studio manifest (docs/manifest.md in the studio's repository). A slot is a worktree, the agent,
+# the checks and a preview: the start hook (.sandbox/start.sh) builds studio-agent-web and studio-agent
+# from the worktree and serves the page as the demo, with a fake model that has scripted replies, a toy
+# project to work in and example sessions, so it needs no key and costs nothing. The studio takes this
+# repository's GitHub issues labelled `agent` and turns each into a pull request, with studio-agent itself
+# as the agent.
 version: 1
 title: studio-agent
 base_ref: origin/main
+
+ports:                             # slot N uses base + N
+  web: 18400                       # the page
+  model: 18500                     # the preview's fake model, which its agents reach on loopback
+
+web:
+  port: web
+  path: /
+
+ready:
+  - { port: web, path: / }
+ready_timeout: 5m                  # the first build in a slot compiles everything
+
+hooks:
+  start: .sandbox/start.sh
 
 agent:
   allowed_paths: [.]               # the whole repository
@@ -20,6 +38,21 @@ ticket_ready:                      # ready once Redline has reviewed the head co
   # changes.redline_bin, and posts with `redline post`.
   review: [--model, claude-sonnet-5-5, --effort, high, --max-cost, "3", --call-turns, "35", --defer-context, --allow-missing-coverage, --no-lint]
 
+# The page is served for these changes, at phone size: the sessions list and the long example chat
+# (.sandbox/screenshot.mjs reaches both by a query the page ignores).
+ticket_screenshots:
+  run: .sandbox/screenshot.sh
+  pages:
+    - { path: "/?shot=menu", when: ["cmd/studio-agent-web/web/**"] }
+    - { path: "/?shot=long", when: ["cmd/studio-agent-web/web/**"] }
+  timeout: 2m
+
+ui:
+  notes: .sandbox/ui.md
+
 host:
-  commands: [go, gofmt, git]
-  per_slot: { memory_mb: 2000, disk_mb: 1000 }
+  commands: [go, gofmt, git, node]   # node: .sandbox/screenshot.mjs
+  # memory_mb: the slot's limit. 2000 was the agent and its checks; the preview adds what was measured: about
+  # 120 MB steady (the page, the fake model, an agent for each open session) and up to about 700 MB while a
+  # cold build compiles, so 2800.
+  per_slot: { memory_mb: 2800, disk_mb: 1000 }

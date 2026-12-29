@@ -7,3 +7,4 @@ dist/
 /studio-agent-tui
 /cmd/studio-agent-web/studio-agent-web
 /studio-agent-web
+scratch/

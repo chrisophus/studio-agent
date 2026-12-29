@@ -590,3 +590,16 @@ conversation (undoing an edit, stripping reasoning) skips it. The class goes
 out as `errorClass` in the ACP error's data and `error_class` in `run -json`'s
 result event. The decision model's client (internal/decide) has its own retry
 loop and uses the same classification.
+
+## The demo preview
+
+A sandbox's demo page is `studio-agent-web` with a model that needs no key (`.sandbox/start.sh`,
+`internal/preview`). `fakellm.Model.Route` answers by what is asked: the last thing the person said and
+the command results since (`fakellm.Request`; the text the framework puts beside results is not a prompt),
+so one process can serve any message a person types, where the tests' scripts answer in order. `StartAt`
+serves it on the slot's own port, which the preview's config names. The example sessions are made by
+driving `studio-agent share` as the page does, with the confirmation gate on; the question is the built-in
+list's flag on `rm -r`, which needs no decision model. A question is held by a running agent, so that session
+is made again at each start; the others are kept. Agents run in sessions of their own and hide their
+environment, so the hook finds them by the pid in their log's name in `agent-home/agents/` and ends them when it
+stops. `internal/preview/hook_test.go` runs the hook with no keys and an empty home (`-short` skips it).
