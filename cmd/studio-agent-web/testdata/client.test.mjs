@@ -248,6 +248,119 @@ test('commands: its own run here, any other goes to the agent', () => {
   assert.equal(r.last('session/prompt').params.prompt[0].text, '/review 12');
 });
 
+test('the model and the effort: set by value or name, with or without the context', () => {
+  const r = rig();
+  const opts = () => [
+    { id: 'model', currentValue: 'strong', options: [{ value: 'strong', name: 'strong: claude-opus-5-5' }, { value: 'fast', name: 'fast: claude-haiku-5-5' }] },
+    { id: 'effort', currentValue: 'high', options: [{ value: 'high', name: 'high' }, { value: 'low', name: 'low' }] },
+  ];
+  r.c.main.options = opts();
+  r.c.submit('/model haiku-5-5');
+  assert.deepEqual(r.last('session/set_config_option').params, { sessionId: 'main', configId: 'model', value: 'fast' });
+  const after = opts();
+  after[0].currentValue = 'fast';
+  r.answer('session/set_config_option', { configOptions: after, _meta: { trim: { before: 212000, after: 38000, costUSD: 0.04 } } });
+  assert.equal(r.c.main.entries.at(-1).text, 'model: opus-5-5 → haiku-5-5 · context 212k → 38k · $0.04');
+  r.c.submit('/model strong keep');
+  assert.deepEqual(r.last('session/set_config_option').params._meta, { trim: false });
+  r.answer('session/set_config_option', { configOptions: opts() });
+  assert.equal(r.c.main.entries.at(-1).text, 'model: haiku-5-5 → opus-5-5 · context kept');
+  r.c.submit('/effort low');
+  r.answer('session/set_config_option', {});
+  assert.equal(r.c.main.entries.at(-1).text, 'effort: high → low');
+  r.c.submit('/model gpt');
+  assert.equal(r.c.main.entries.at(-1).text, 'no model "gpt" (have strong, fast)');
+  r.c.submit('/effort');
+  assert.equal(r.c.main.entries.at(-1).text, 'effort: high (have high, low)');
+  r.c.submit('go');
+  assert.equal(r.c.settingRefusal('model'), 'the session is working; change the model when the turn ends');
+  r.c.main.options = [];
+  assert.equal(r.c.settingRefusal('effort'), 'this agent has no effort option');
+});
+
+test('/clear starts the new session with the model and effort of the old one', () => {
+  const r = rig();
+  r.c.main.options = [{ id: 'model', currentValue: 'fast', options: [{ value: 'strong', name: 'strong: x' }, { value: 'fast', name: 'fast: y' }] }];
+  r.c.submit('/clear');
+  assert.deepEqual(r.did.at(-1), ['connect', '']);
+  // The shell starts another agent; its hub greets it, and the client starts the session.
+  r.c.reset();
+  r.c.want.session = '';
+  r.c.connected = true;
+  r.hub('initialize', 'initialize', {});
+  r.c.caughtUp();
+  r.hubAnswer('initialize', { agentCapabilities: {} });
+  r.answer('session/new', { sessionId: 'n', configOptions: [{ id: 'model', currentValue: 'strong', options: [{ value: 'strong', name: 'strong: x' }, { value: 'fast', name: 'fast: y' }] }] });
+  assert.deepEqual(r.last('session/set_config_option').params, { sessionId: 'n', configId: 'model', value: 'fast', _meta: { trim: false } });
+});
+
+test('/undo puts back the last turn and says what it did', () => {
+  const r = rig();
+  r.c.submit('/undo');
+  assert.equal(r.c.main.entries.at(-1).text, 'this agent cannot undo');
+  r.c.caps.undo = true;
+  r.c.submit('/undo');
+  assert.deepEqual(r.last('_studio-agent/undo').params, { sessionId: 'main' });
+  assert.equal(r.c.status.now[0], 'undoing…');
+  r.answer('_studio-agent/undo', { files: ['a.go', 'b.go'], request: 'fix it\nplease', committed: true, left: 2 });
+  assert.equal(r.c.main.entries.at(-1).text, 'undid the changes of “fix it” to 2 files:\n  a.go\n  b.go\n' +
+    'The commits of that turn are still in the history: the files now differ from them.\n/undo again goes back one more turn (2 left).');
+  assert.equal(r.c.status.now[0], 'ready');
+});
+
+test('/mcp lists the servers, and the tools of one', async () => {
+  const r = rig({ answers: { '_studio-agent/mcp': { servers: [
+    { name: 'gh', transport: 'stdio', state: 'started', tools: 1, toolList: [{ name: 'issues', description: 'List issues\nmore' }] },
+    { name: 'web', transport: 'http', state: 'failed', error: 'refused' },
+    { name: 'db', transport: 'stdio', state: 'pending' },
+  ] } } });
+  r.c.submit('/mcp gh');
+  await tick();
+  assert.equal(r.c.main.entries.at(-1).text, "gh · stdio · started · 1 tool\n  issues: List issues\nweb · http · failed: refused\ndb · stdio · not started yet\nservers start with the session's first prompt");
+});
+
+test('a ! line runs a command with no model call; the session works until it ends', () => {
+  const r = rig();
+  r.c.submit('!');
+  assert.equal(r.c.main.entries.at(-1).text, 'type a command after !, for example !ls');
+  r.c.submit('! ls -l');
+  assert.deepEqual(r.last('_studio-agent/run').params, { sessionId: 'main', command: 'ls -l' });
+  assert.equal(r.last('session/prompt'), undefined);
+  assert.deepEqual(r.rows(), [r.rows()[0], 'user']);
+  assert.equal(r.c.main.busy, true);
+  r.call('own');
+  r.c.submit('!pwd');
+  assert.equal(r.c.main.entries.at(-1).text, 'the session is working; run the command when it is done');
+  r.done('own');
+  r.answer('_studio-agent/run', { output: 'x', exit: 0 });
+  assert.equal(r.c.main.busy, false);
+  // Their own command is not folded away when it ends.
+  assert.equal(r.c.main.entries.find((e) => e.kind === 'call').folded, undefined);
+  r.c.submit('!pwd');
+  r.answer('_studio-agent/run', undefined, { code: -32601, message: 'method not found' });
+  assert.equal(r.c.main.entries.at(-1).text, 'this agent cannot run commands for you');
+});
+
+test("in a sub-agent's view the session's commands are refused", () => {
+  const r = rig();
+  r.c.state({ subs: [{ sessionId: 'a', number: 1, state: 'running', task: 'A' }], jobs: [] });
+  r.c.show('a');
+  for (const t of ['/compact', '/model x', '!ls', '/join']) {
+    r.c.submit(t);
+    assert.equal(r.c.view('a').entries.at(-1).text, 'this applies to the main session; /main switches back', t);
+  }
+  assert.equal(r.last('_studio-agent/run'), undefined);
+});
+
+test('a job is found by its number, and stopped by it', async () => {
+  const calls = [];
+  const r = rig();
+  r.c.hooks.call = async (method, params) => { calls.push([method, params]); return { details: [{ id: 3, state: 'running' }] }; };
+  assert.equal((await r.c.job('3')).state, 'running');
+  await r.c.stopJob('3');
+  assert.deepEqual(calls.at(-1), ['_studio-agent/job_stop', { sessionId: 'main', id: 3 }]);
+});
+
 test('a diff shows what differs with three lines around it', () => {
   const lines = diffLines({ oldText: '1\n2\n3\n4\nold\n6', newText: '1\n2\n3\n4\nnew\n6' });
   assert.deepEqual(lines.map((l) => l.kind + ' ' + l.text), ['gap …', 'same 2', 'same 3', 'same 4', 'del old', 'add new', 'same 6']);

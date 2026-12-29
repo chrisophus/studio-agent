@@ -2110,6 +2110,16 @@ The last 20 turns that changed files can be undone, newest first, also after
   when git takes over 15 seconds, or with `STUDIO_AGENT_NO_DIFF` set; `/undo`
   then says why if there is no earlier turn to undo.
 
+### The TypeScript client
+
+`tui/` holds a TypeScript rewrite of this client, meant to replace it: OpenTUI
+and React on Node 26, packed into one file with Bun. It shares the web
+client's rules (`cmd/studio-agent-web/web/core`), starts `studio-agent share`
+and speaks the hub's protocol, and takes the same flags. The differences: a
+`/fork` is always a sub-agent, an image over 3.75 MB is not attached, and
+`version` says `(typescript)`. `tui/README.md` says how to run it from
+source, test it and pack it.
+
 ## A web client
 
 `studio-agent-web` is a browser client for people, built for a phone screen. It
