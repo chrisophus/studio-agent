@@ -127,7 +127,14 @@ for (const k of ["log", "info", "warn", "error", "debug"] as const)
     if (logged.length > 50) logged.shift()
   }
 
-const renderer = await createCliRenderer({ exitOnCtrlC: false, useKittyKeyboard: {}, consoleMode: "disabled" })
+const renderer = await createCliRenderer({
+  exitOnCtrlC: false,
+  useKittyKeyboard: {},
+  consoleMode: "disabled",
+  // The renderer would leave the screen on these and let the program run on
+  // unseen: leaving is this program's to do, below.
+  exitSignals: [],
+})
 // The terminal is told what the agent does, and how to resume the session.
 // self is how this program is started again: the packed file, or the runtime
 // with its flags and this script.
@@ -157,7 +164,9 @@ async function quit(stop: boolean, why = "") {
   if (why) sayError([...logged, "studio-agent-tui: " + why].join("\n"))
   process.exit(why ? 1 : 0)
 }
-for (const s of ["SIGTERM", "SIGHUP"] as const) process.on(s, () => void quit(false))
+for (const s of ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"] as const) process.on(s, () => void quit(false))
+// Writing to an agent that has gone must not end the program: its end is told on the screen.
+process.on("SIGPIPE", () => {})
 
 /** Keeps the program alive when a component throws, as it may after an edit. */
 class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {

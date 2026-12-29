@@ -64,8 +64,16 @@ export function connect(o: Options): Link {
       for (const fn of listeners) fn()
     })
   }
+  // What is said before the screen listens (a session that could not be
+  // opened) is kept for it.
+  const unheard: [string, string][] = []
   const emit = (name: string, text = "") => {
-    for (const fn of events.get(name) ?? []) fn(text)
+    const to = events.get(name)
+    if (!to?.size) {
+      if (name === "alert" || name === "pick") unheard.push([name, text])
+      return
+    }
+    for (const fn of to) fn(text)
   }
 
   let child: ChildProcess | undefined
@@ -123,6 +131,9 @@ export function connect(o: Options): Link {
   function start(session: string) {
     const my = ++gen
     const old = child
+    // What was asked of the agent before is not answered any more.
+    for (const c of waiting.values()) c.reject(new Error("the session changed"))
+    waiting.clear()
     if (old) {
       // The agent of the session before is not kept for this client.
       old.stdin?.write(JSON.stringify({ bye: true }) + "\n")
@@ -178,6 +189,7 @@ export function connect(o: Options): Link {
       } else if (m.msg) {
         if (m.sent) client.sent(m.msg)
         else client.received(m.msg)
+        if (my !== gen) return // what it said made the client start another agent
         if (m.seq >= upto) client.caughtUp()
       }
       changed()
@@ -200,6 +212,10 @@ export function connect(o: Options): Link {
     on(event, fn) {
       if (!events.has(event)) events.set(event, new Set())
       events.get(event)!.add(fn)
+      for (let i = 0; i < unheard.length; ) {
+        if (unheard[i]![0] !== event) i++
+        else fn(unheard.splice(i, 1)[0]![1])
+      }
       return () => void events.get(event)!.delete(fn)
     },
     session: () => client.sid || sid,

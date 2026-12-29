@@ -229,7 +229,7 @@ export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: bo
         ctx.flash(link.over() ? "the agent has ended: your message was not sent" : client.cur?.over ? "this fork has ended; /main goes back" : "still connecting; your message is kept, press enter again in a moment")
         return
       }
-      const im = loadImages(text.startsWith("/") ? [] : droppedImages(text))
+      const im = loadImages(/^[/!]/.test(text) ? [] : droppedImages(text)) // a command's paths are its arguments
       // The text goes as typed: the paths stay in it.
       client.submit([text, ...im.failed].join("\n\n"), im.images)
       for (const name of im.attached) client.cur?.note("image attached: " + name)

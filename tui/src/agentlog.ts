@@ -70,8 +70,8 @@ export function agentLog(o: { file: boolean; env?: NodeJS.ProcessEnv }) {
   let fd: number | undefined
   if (path) {
     try {
-      mkdirSync(join(path, ".."), { recursive: true, mode: 0o755 })
-      fd = openSync(path, "w", 0o644)
+      mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 })
+      fd = openSync(path, "w", 0o600)
     } catch {
       fd = undefined
     }

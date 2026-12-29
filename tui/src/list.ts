@@ -3,13 +3,14 @@
 // opened and no shared agent is joined.
 import { spawn as nodeSpawn } from "node:child_process"
 import { createInterface } from "node:readline"
+import { clean } from "./text.ts"
 
 type Session = { sessionId: string; updatedAt?: string | null; title?: string | null; _meta?: { agent?: { pid?: number } } | null }
 
 /** One line per session: id, last change, title, and the pid of an agent that holds it. */
 export function sessionLines(sessions: Session[]): string[] {
   return sessions.map((s) => {
-    let title = s.title ?? ""
+    let title = clean(s.title ?? "").split("\n")[0] ?? "" // a title is the model's text
     const pid = s._meta?.agent?.pid
     if (typeof pid === "number" && pid > 0) title += ` (running, pid ${pid})`
     return `${s.sessionId}  ${s.updatedAt ?? "-"}  ${title}`

@@ -66,10 +66,14 @@ export function App({ link, quit }: AppProps) {
       if (busy) client.stop()
     } else if (k.ctrl && k.name === "o") setExpanded((x) => !x)
     else if (k.ctrl && k.name === "b") {
+      k.preventDefault() // not also the input's cursor left
       if (busy) void client.background()
       else scroll.current?.scrollBy(-0.9, "viewport")
     } else if (k.name === "pageup") scroll.current?.scrollBy(-0.9, "viewport")
-    else if (k.name === "pagedown" || (k.ctrl && k.name === "f")) scroll.current?.scrollBy(0.9, "viewport")
+    else if (k.name === "pagedown" || (k.ctrl && k.name === "f")) {
+      k.preventDefault()
+      scroll.current?.scrollBy(0.9, "viewport")
+    }
   })
 
   const chips = client.chips
