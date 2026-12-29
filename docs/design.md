@@ -593,9 +593,11 @@ loop and uses the same classification.
 
 ## Requirement: the web client's header acts on main
 
-Settings and actions in the page's shared header (the model button under the title, the menu's model and
-effort) are scoped to the main session (`st.sid`). A side-thread view (a fork or sub-agent) shows them as
-read-only text, never as a control: a control must show only when the shown session is the one it acts on.
+Settings and actions in the page's shared header are scoped to the main session (`st.sid`). A side-thread
+view (a fork or sub-agent) shows the model button under the title as read-only text, never as a control: a
+control must show only when the shown session is the one it acts on. Not yet true: the menu's Model and
+Effort selects still act on main (labelled "Current session") while a fork is shown; making them follow the
+rule is a code change for its own ticket.
 `cmd/studio-agent-web/testdata/header.test.js` checks this in a browser at 390x844 against the demo preview:
 in a fork there is no `.modelbtn` and the model is text; on main the button is there, its middle is hit by
 `document.elementFromPoint` over at least 32 px of height, the header is as high in both views, and a tap
