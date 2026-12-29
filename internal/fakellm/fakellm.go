@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,6 +44,8 @@ type Model struct {
 	mu sync.Mutex
 	// script is consumed one step per request.
 	script []Step
+	// route, when set, answers the requests the script has not.
+	route func(Request) Step
 	// then answers every request once the script has run out; nil means
 	// an error.
 	then     *Step
@@ -64,12 +68,51 @@ func Start(script ...Step) *Model {
 	return f
 }
 
+// StartAt is Start on a given address, for a program whose clients know the
+// port beforehand. The caller closes the model.
+func StartAt(addr string, script ...Step) (*Model, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	f := &Model{script: script}
+	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
+	_ = f.srv.Listener.Close()
+	f.srv.Listener = ln
+	f.srv.Start()
+	return f, nil
+}
+
 // Then makes the model answer every request after the script with st,
 // instead of failing.
 func (f *Model) Then(st Step) *Model {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.then = &st
+	return f
+}
+
+// Request is what a routed reply is chosen from.
+type Request struct {
+	// N is the request's number, from 1.
+	N int
+	// Prompt is the text of the last user message that holds no command
+	// results: what the person last said.
+	Prompt string
+	// Results is how many command results have come back since Prompt, so a
+	// route can answer the first request of a prompt with commands and the
+	// next with text.
+	Results int
+}
+
+// Route makes the model answer by what it is asked: fn gets each request
+// the script has not answered, and the Step it returns is the reply. It
+// stands in for a model that talks to people, where the script's order
+// would not do; a Then after it only answers when fn is not set.
+func (f *Model) Route(fn func(Request) Step) *Model {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.route = fn
 	return f
 }
 
@@ -88,6 +131,8 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	case len(f.script) > 0:
 		st = f.script[0]
 		f.script = f.script[1:]
+	case f.route != nil:
+		st = f.route(requestOf(n, req))
 	case f.then != nil:
 		st = *f.then
 	default:
@@ -152,6 +197,48 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": u.Out,
 		"server_tool_use": map[string]any{"web_search_requests": u.Searches}}})
 	ev(map[string]any{"type": "message_stop"})
+}
+
+// requestOf reads the last prompt and the results after it from a request.
+func requestOf(n int, req map[string]json.RawMessage) Request {
+	r := Request{N: n}
+	var msgs []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	_ = json.Unmarshal(req["messages"], &msgs)
+	for _, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(m.Content, &text) == nil {
+			r.Prompt, r.Results = text, 0
+			continue
+		}
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(m.Content, &blocks)
+		var said []string
+		results := 0
+		for _, b := range blocks {
+			switch b.Type {
+			case "text":
+				said = append(said, b.Text)
+			case "tool_result":
+				results++
+			}
+		}
+		// The text a message of results carries beside them is the framework's
+		// (the status line), not what the person said.
+		if results == 0 && len(said) > 0 {
+			r.Prompt, r.Results = strings.Join(said, "\n"), 0
+		}
+		r.Results += results
+	}
+	return r
 }
 
 // Messages returns the messages of request i, each compacted.
