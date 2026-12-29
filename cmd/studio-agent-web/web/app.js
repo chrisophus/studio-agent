@@ -1348,7 +1348,7 @@ function setStatus(text) {
       const u = v.usage;
       if (u && u.size) after.push(kTokens(u.used) + '/' + kTokens(u.size));
       if (u && u.cost) after.push(money(u.cost.amount));
-      if (m && main && main.opts.length) {
+      if (m && main && main.opts.length && v.sid === st.sid) {
         // The model name is a button: a tap opens the menu on the model choice.
         // The button node is kept between calls and only updated in place, so a
         // status refresh in the middle of a tap or with focus on it loses neither.
