@@ -235,6 +235,9 @@ footer {
 #newform .row { display: flex; gap: 8px; }
 #newform input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 16px; }
 #newform button { min-height: 44px; margin-top: 4px; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); padding: 0 16px; flex: none; }
+#sessions summary {
+  border-top: 1px solid var(--line); min-height: 44px; padding: 12px 2px; cursor: pointer;
+}
 #sessions button {
   display: block; width: 100%; text-align: left; min-height: 56px;
   border: 0; border-top: 1px solid var(--line); background: none; padding: 10px 2px;

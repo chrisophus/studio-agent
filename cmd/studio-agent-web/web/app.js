@@ -1440,16 +1440,25 @@ async function openSheet() {
   let l;
   try { l = await call('session/list', {}); } catch (err) { box.appendChild(h('div', 'note err', errText(err))); return; }
   box.textContent = '';
-  if (!(l.sessions || []).length) box.appendChild(h('div', 'note', 'No sessions yet.'));
+  const saved = h('details');
+  const summary = saved.appendChild(h('summary'));
+  let runningCount = 0, savedCount = 0;
   for (const s of l.sessions || []) {
+    const running = s._meta && s._meta.agent;
     const b = h('button', s.sessionId === st.sid ? 'current' : '');
     b.appendChild(h('span', 't', s.title || '(no messages)'));
     const sub = h('span', 's');
-    if (s._meta && s._meta.agent) sub.appendChild(h('span', 'run', 'running · '));
+    if (running) sub.appendChild(h('span', 'run', 'running · '));
     sub.appendChild(document.createTextNode([ago(s.updatedAt), s.cwd].filter(Boolean).join(' · ')));
     b.appendChild(sub);
     b.onclick = () => { closeSheet(); if (s.sessionId !== st.sid) connect(s.sessionId); };
-    box.appendChild(b);
+    if (running) { box.appendChild(b); runningCount++; }
+    else { saved.appendChild(b); savedCount++; }
+  }
+  if (!runningCount) box.appendChild(h('div', 'note', 'No running sessions.'));
+  if (savedCount) {
+    summary.textContent = 'Saved sessions (' + savedCount + ')';
+    box.appendChild(saved);
   }
 }
 

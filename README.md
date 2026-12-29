@@ -2107,8 +2107,11 @@ button for each answer. A message sent while the agent works steers it and is
 marked queued until the model reads it, with a button that takes it back into
 the box; the red button stops the turn. The picture button attaches images (a
 photo is scaled down to 1568 pixels a side before it is sent). The menu lists
-the sessions (any driver's, newest first, `running` for one an agent holds),
-starts a new one in a directory you name, and sets the model and the effort.
+sessions with a live agent (any driver's, newest first), with a collapsed
+**Saved sessions** section for sessions without one. Opening a saved session
+starts an agent and restores the conversation without sending a prompt. The
+menu also starts a new session in a directory you name and sets the model
+and the effort.
 On a phone the return key makes a new line and the button sends; with a
 keyboard, enter sends and shift+enter makes a new line.
 

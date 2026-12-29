@@ -213,6 +213,11 @@ func TestFinishedWorkFolds(t *testing.T) {
 	nodeJS(t, "testdata/fold.test.js")
 }
 
+// The sessions picker lists running sessions and folds saved sessions away.
+func TestSessionPicker(t *testing.T) {
+	nodeJS(t, "testdata/sessions.test.js")
+}
+
 // A message posted twice with one key reaches the agent once: the page posts
 // again when it cannot tell whether the first post arrived.
 func TestMessagePostedTwiceIsSentOnce(t *testing.T) {
