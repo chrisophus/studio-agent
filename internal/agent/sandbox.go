@@ -45,12 +45,33 @@ var bwrapProbe = sync.OnceValue(func() error {
 	if err != nil {
 		return fmt.Errorf("bwrap was not found on PATH: %w", err)
 	}
+	return probeBwrap(path)
+})
+
+// probeBwrap makes a box with the bwrap at path, first without and then with a
+// mount given as an open fd. Every command's box needs the second, which bwrap
+// has from 0.10.0 (and 0.6.3), so one without it is refused here and not at
+// each command.
+func probeBwrap(path string) error {
 	args := append(baseArgs(), "--", "true")
 	if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("bwrap cannot create a sandbox here: %v: %s", err, strings.TrimSpace(string(out)))
 	}
+	b := &box{args: baseArgs()}
+	defer b.close()
+	for _, ro := range []bool{false, true} {
+		if err := b.bind("/usr", ro); err != nil {
+			return fmt.Errorf("the sandbox cannot open its mounts here: %w", err)
+		}
+	}
+	argv := append(b.prefix(), "true")
+	cmd := exec.Command(path, argv[1:]...)
+	b.attach(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("bwrap cannot mount an open directory (--bind-fd, --ro-bind-fd), which --sandbox needs; bubblewrap 0.10.0 or later has it: %v: %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
-})
+}
 
 // EnableSandbox boxes the commands of every session in this process from now
 // on. It fails on a system that is not Linux, when bwrap cannot make a

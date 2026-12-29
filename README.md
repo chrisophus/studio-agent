@@ -1814,8 +1814,9 @@ The agent process itself stays outside: it needs the keys and the network, and
 only the commands are boxed. It refuses to start a session with `--sandbox`
 when the working directory is `/`, your home directory or a directory above it,
 or a top-level system directory, and refuses to start at all when `bwrap` is
-missing or cannot create a sandbox here (a probe is run once, and its error is
-printed).
+missing, cannot create a sandbox here, or cannot mount an open directory
+(`--bind-fd`, in bubblewrap 0.10.0 and later, and 0.6.3); a probe is run once,
+and its error is printed.
 
 What it does not protect against: the network is open, so a command can send
 anything it can read to anywhere; a world-readable file in a mounted directory

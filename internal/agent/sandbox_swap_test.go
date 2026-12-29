@@ -127,3 +127,27 @@ func TestSandboxParallelSwapCannotRedirectAMount(t *testing.T) {
 		t.Fatal("a victim box wrote into the main checkout across the swap race")
 	}
 }
+
+// A bwrap without the fd mounts must be refused at startup, with the reason,
+// and not at every command.
+func TestSandboxProbeRefusesABwrapWithoutFdBinds(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	real, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("no bwrap")
+	}
+	if err := probeBwrap(real); err != nil {
+		t.Fatalf("the installed bwrap: %v", err)
+	}
+	for _, flag := range []string{"--bind-fd", "--ro-bind-fd"} {
+		old := filepath.Join(t.TempDir(), "bwrap")
+		script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = " + flag + " ] && { echo \"bwrap: Unknown option " + flag + "\" >&2; exit 1; }; done\nexec " + real + " \"$@\"\n"
+		if err := os.WriteFile(old, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err := probeBwrap(old)
+		if err == nil || !strings.Contains(err.Error(), "0.10.0") || !strings.Contains(err.Error(), "Unknown option "+flag) {
+			t.Errorf("without %s: %v", flag, err)
+		}
+	}
+}
