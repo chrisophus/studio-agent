@@ -465,3 +465,34 @@ func TestHubDoesWhatNoClientOwns(t *testing.T) {
 	}
 	b.until("the state without the fork", func(g sharedGot) bool { return g.kind == "state" && !strings.Contains(string(g.raw["state"]), fork) })
 }
+
+// A client that starts a new session and closes the old one takes the hub's
+// clients with it: what they are told of sub-agents and jobs is the new
+// session's, though the hub still names the one it was opened for.
+func TestSharedStateFollowsTheSessionClientsMovedTo(t *testing.T) {
+	s := newServer(t.Context(), sharedConfig(t))
+	first, err := s.NewSession(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.NewSession(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloseSession(t.Context(), acp.CloseSessionRequest{SessionId: first.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if s.main != second.SessionId {
+		t.Fatalf("the agent's main session is %q, want the new one %q", s.main, second.SessionId)
+	}
+	if got := string(s.sharedState(string(first.SessionId))); got != `{"jobs":[],"subs":[]}` {
+		t.Fatalf("asked for the closed session, the state was %s", got)
+	}
+	// With none open, the clients are told there is nothing.
+	if _, err := s.CloseSession(t.Context(), acp.CloseSessionRequest{SessionId: second.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(s.sharedState(string(second.SessionId))); s.main != "" || got != `{"jobs":[],"subs":[]}` {
+		t.Fatalf("with no session open main is %q and the state %s", s.main, got)
+	}
+}

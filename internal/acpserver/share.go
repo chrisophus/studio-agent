@@ -206,15 +206,21 @@ func (s *server) hubBegins() []share.Own {
 }
 
 // sharedState is what a hub's clients show of a session beside its
-// conversation: its sub-agents and forks, and its jobs. nil when the session
-// is not open.
+// conversation: its sub-agents and forks, and its jobs. The session is the
+// agent's main one when it has one: a client that made a new session and
+// closed the old (the terminal app's /clear) moved the clients on with it,
+// and the hub still names the one it was opened for. Of a session that is
+// not open there are none, and the clients are told so.
 func (s *server) sharedState(session string) json.RawMessage {
 	id := acp.SessionId(session)
 	s.mu.Lock()
+	if s.main != "" {
+		id = s.main
+	}
 	sess := s.sessions[id]
 	s.mu.Unlock()
 	if sess == nil {
-		return nil
+		return json.RawMessage(`{"jobs":[],"subs":[]}`)
 	}
 	jobs := sess.JobDetails(false)
 	if jobs == nil {
