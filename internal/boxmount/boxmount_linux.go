@@ -83,7 +83,7 @@ func build(ops []Op) error {
 		switch o.Kind {
 		case "bind":
 			t, file, err := cloneTree(o.Src, o.RO)
-			if o.Try && errors.Is(err, unix.ENOENT) {
+			if o.Try && (errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)) {
 				continue
 			}
 			if err != nil {

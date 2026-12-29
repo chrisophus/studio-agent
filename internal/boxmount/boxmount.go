@@ -29,7 +29,7 @@ type Op struct {
 	Src  string `json:",omitempty"`
 	Dest string
 	RO   bool `json:",omitempty"`
-	// Try leaves the bind out when Src is gone.
+	// Try leaves the bind out when Src is gone or has a link in it.
 	Try bool `json:",omitempty"`
 }
 

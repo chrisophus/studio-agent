@@ -39,7 +39,7 @@ func (s *Session) boxCommand(ctx context.Context, argv []string) (*exec.Cmd, err
 	if err := bwrapProbe(); err != nil {
 		return nil, err
 	}
-	if err := checkSandboxCwd(s.Meta.Cwd); err != nil {
+	if err := checkSandboxCwd(s.boxPaths().Cwd); err != nil {
 		return nil, err
 	}
 	bx := s.sandboxBox()

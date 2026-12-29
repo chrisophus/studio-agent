@@ -397,11 +397,11 @@ func TestSandboxSubCwdStaysInside(t *testing.T) {
 	proj := filepath.Join(home, "proj")
 	mustWrite(t, filepath.Join(proj, "sub", "a.txt"), "x")
 	s := sandboxSession(t, proj)
-	if err := checkSubCwd(s.Dir, filepath.Join(proj, "sub")); err != nil {
+	if _, err := checkSubCwd(s.Dir, filepath.Join(proj, "sub")); err != nil {
 		t.Errorf("inside: %v", err)
 	}
 	for _, d := range []string{filepath.Join(home, ".ssh"), home, "/etc/foo", filepath.Join(proj, "..", "x")} {
-		if err := checkSubCwd(s.Dir, d); err == nil {
+		if _, err := checkSubCwd(s.Dir, d); err == nil {
 			t.Errorf("%s accepted", d)
 		}
 	}

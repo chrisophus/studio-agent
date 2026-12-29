@@ -1799,10 +1799,10 @@ In the box:
   hide that is or holds the state directory or the temporary directory (the
   session files and helper socket live there). A directory above a
   `--sandbox-hide`, `--sandbox-ro` or `--sandbox-rw` path that lies inside a
-  writable directory cannot be renamed or removed by a command. Every bound
-  path is opened before the command starts without following any symlink and
-  passed to `bwrap` as an open fd, so a command running at the same time cannot
-  swap a path for a link and redirect another command's mount;
+  writable directory cannot be renamed or removed by a command. The
+  working directory and the skill folders are the ones found when the session
+  was created: if a command replaces one with a link, the link is not followed.
+  A command whose paths change while its box is set up fails without running;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that are not in a mounted system directory (under your home
   directory, `/srv`, `/var`, ...) are bound read-only, found from `PATH` with
@@ -1823,9 +1823,9 @@ The agent process itself stays outside: it needs the keys and the network, and
 only the commands are boxed. It refuses to start a session with `--sandbox`
 when the working directory is `/`, your home directory or a directory above it,
 or a top-level system directory, and refuses to start at all when `bwrap` is
-missing, cannot create a sandbox here, or cannot mount an open directory
-(`--bind-fd`, in bubblewrap 0.10.0 and later, and 0.6.3); a probe is run once,
-and its error is printed.
+missing or cannot create a sandbox here (a probe is run once, and its error is
+printed). It needs Linux 5.12 or later, and user namespaces that studio-agent
+itself may create, not only `bwrap`.
 
 What it does not protect against: the network is open, so a command can send
 anything it can read to anywhere; a world-readable file in a mounted directory

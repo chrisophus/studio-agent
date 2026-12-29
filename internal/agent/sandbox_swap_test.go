@@ -147,3 +147,84 @@ func TestSandboxKeepsTheHelperSocketOfALinkedHome(t *testing.T) {
 		t.Errorf("the socket is not in the box: %s", out)
 	}
 }
+
+// What the session's own paths lead to is settled when it is created: a
+// command that puts a link in place of one gives no later command, session or
+// sub-agent the link's target.
+func TestSandboxDoesNotFollowLinksCommandsMake(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj, private := filepath.Join(home, "proj"), filepath.Join(home, "private")
+	mustWrite(t, filepath.Join(private, "key"), "HIDDEN")
+	mustWrite(t, filepath.Join(proj, "sub", "f"), "x")
+	skills := filepath.Join(proj, ".claude", "skills")
+	mustWrite(t, filepath.Join(skills, "one", "SKILL.md"), "---\nname: one\ndescription: d\n---\n")
+	shared := filepath.Join(home, "shared", "two")
+	mustWrite(t, filepath.Join(shared, "SKILL.md"), "---\nname: two\ndescription: d\n---\n")
+	if err := os.Symlink(shared, filepath.Join(skills, "two")); err != nil {
+		t.Fatal(err)
+	}
+	s := sandboxSession(t, proj)
+	inSub := sandboxSession(t, filepath.Join(proj, "sub"))
+	if len(s.Meta.Skills) != 2 {
+		t.Fatalf("skills: %+v", s.Meta.Skills)
+	}
+	if out, exit := runIn(t, s, "cat "+shared+"/SKILL.md"); exit != 0 {
+		t.Errorf("a skill the user linked cannot be read: %s", out)
+	}
+	hidden := func(name string, s *Session) {
+		t.Helper()
+		out, _ := runIn(t, s, "cat "+private+"/key; cat key; echo P > planted")
+		if strings.Contains(out, "HIDDEN") {
+			t.Errorf("%s: a command read the link's target", name)
+		}
+		if _, err := os.Stat(filepath.Join(private, "planted")); err == nil {
+			t.Errorf("%s: a command wrote to the link's target", name)
+		}
+	}
+	link := func(p string) {
+		t.Helper()
+		if out, exit := runIn(t, s, "mv "+p+" "+p+".was && ln -s "+private+" "+p); exit != 0 {
+			t.Fatal(out)
+		}
+	}
+	link(filepath.Join(skills, "one"))
+	hidden("a skill", s)
+	link(skills)
+	hidden("the skills directory", s)
+	link(filepath.Join(proj, "sub"))
+	hidden("the working directory", inSub)
+
+	again, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden("after a load", again)
+	again.Meta.Box = nil
+	hidden("a session of an earlier version", again)
+	sub, err := New(s.cfg, Options{Cwd: proj, NoHelpers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden("a sub-agent", sub)
+}
+
+// A tool found through a directory commands can write must not bring in the
+// directory its link leads to.
+func TestSandboxToolsNotFoundThroughTheProject(t *testing.T) {
+	home := sandboxed(t, Sandbox{})
+	proj, private := filepath.Join(home, "proj"), filepath.Join(home, "private")
+	mustWrite(t, filepath.Join(private, "key"), "HIDDEN")
+	mustWrite(t, filepath.Join(proj, "bin", "keep"), "")
+	exe := filepath.Join(private, "tool")
+	mustWrite(t, exe, "#!/bin/sh\n")
+	if err := os.Chmod(exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(proj, "bin", "npx")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(proj, "bin")+":"+os.Getenv("PATH"))
+	if out, _ := runIn(t, sandboxSession(t, proj), "cat "+private+"/key"); strings.Contains(out, "HIDDEN") {
+		t.Error("the directory a project link leads to is in the box")
+	}
+}

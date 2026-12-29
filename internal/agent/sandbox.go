@@ -197,22 +197,25 @@ func checkSandboxCwd(cwd string) error {
 // checkSubCwd refuses, in a sandbox, a sub-agent working directory that is not
 // inside the working directory of the session in parentDir (or a
 // --sandbox-rw directory). The request comes from a boxed command, and the
-// sub-agent runs outside the box with its working directory writable.
-func checkSubCwd(parentDir, cwd string) error {
+// sub-agent runs outside the box with its working directory writable. It returns
+// the directory with links resolved, which is the one that was checked.
+func checkSubCwd(parentDir, cwd string) (string, error) {
 	sb := currentSandbox()
 	if sb == nil {
-		return nil
+		return cwd, nil
 	}
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
-		return err
+		return "", err
 	}
 	abs = evalOr(abs)
 	var parent string
 	if data, err := readFileIn(parentDir, "meta.json"); err == nil {
 		var m Meta
 		if json.Unmarshal(data, &m) == nil {
-			parent = evalOr(m.Cwd)
+			if parent = evalOr(m.Cwd); m.Box != nil {
+				parent = m.Box.Cwd
+			}
 		}
 	}
 	allowed := sb.RW
@@ -221,10 +224,10 @@ func checkSubCwd(parentDir, cwd string) error {
 	}
 	for _, d := range allowed {
 		if within(abs, d) {
-			return nil
+			return abs, nil
 		}
 	}
-	return fmt.Errorf("--sandbox: a sub-agent may work only inside the session's working directory or a --sandbox-rw directory, not %s", abs)
+	return "", fmt.Errorf("--sandbox: a sub-agent may work only inside the session's working directory or a --sandbox-rw directory, not %s", abs)
 }
 
 // within reports whether path is dir or inside it.
@@ -474,11 +477,11 @@ func (s *Session) openBox(sessionRW bool) *box {
 	var ro, rw []string
 	// Toolchains and the agent's binary outside the mounted system
 	// directories, read-only, so they still work.
-	ro = append(ro, toolDirs(home, commandPath())...)
-	cwd := s.Meta.Cwd
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
-	}
+	// Not those found through a directory commands can write: a link there
+	// could name any directory.
+	paths := s.boxPaths()
+	cwd := paths.Cwd
+	ro = append(ro, toolDirs(home, pathOutside(commandPath(), append([]string{cwd}, sb.RW...)))...)
 	_ = os.MkdirAll(Home(), 0o700)
 	rw = append(rw, cwd)
 	common, gitDir := gitLinkedDirs(cwd)
@@ -495,15 +498,10 @@ func (s *Session) openBox(sessionRW bool) *box {
 	// that a later load binds writable.
 	ro = append(ro, evalOr(Home()))
 	// Skill directories under home, so the model can read the SKILL.md files.
-	for _, d := range s.Meta.SkillDirs {
-		if d = evalOr(d); home != "" && within(d, home) && !within(d, cwd) {
-			ro = append(ro, d)
-		}
-	}
-	// A skill folder that is a link: its target too, when it is under home.
-	for _, sk := range s.Meta.Skills {
-		if d := evalOr(filepath.Dir(sk.Path)); home != "" && within(d, home) && !within(d, cwd) {
-			ro = append(ro, d)
+	// One that is gone, or a link by now, is left out.
+	for _, d := range paths.Skills {
+		if home != "" && within(d, home) && !within(d, cwd) {
+			b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: d, Dest: d, RO: true, Try: true})
 		}
 	}
 	if sessionRW {
@@ -592,6 +590,53 @@ func (s *Session) openBox(sessionRW bool) *box {
 	// is an empty tmpfs where the unresolved path may not exist.
 	b.after = []string{"--chdir", cwd}
 	return b
+}
+
+// boxPaths are the working directory and the skill folders with links resolved,
+// found once, when the session is created, and kept in meta.json, which
+// commands cannot write. Commands can write the paths themselves, so resolving
+// them for each box would open whatever a command linked there.
+type boxPaths struct {
+	Cwd    string   `json:"cwd"`
+	Skills []string `json:"skills,omitempty"`
+}
+
+// newBoxPaths resolves m's paths. Skills inside the working directory that
+// lead out of it are kept only with projectLinks: a command may have made the
+// link before a sub-agent starts, or before a session of an earlier version is
+// loaded.
+func newBoxPaths(m Meta, projectLinks bool) *boxPaths {
+	p := &boxPaths{Cwd: evalOr(m.Cwd)}
+	add := func(d string) {
+		if real := evalOr(d); (projectLinks || !within(d, m.Cwd) && !within(d, p.Cwd)) && !slices.Contains(p.Skills, real) {
+			p.Skills = append(p.Skills, real)
+		}
+	}
+	for _, d := range m.SkillDirs {
+		add(d)
+	}
+	for _, sk := range m.Skills { // a skill folder may be a link of its own
+		add(filepath.Dir(sk.Path))
+	}
+	return p
+}
+
+func (s *Session) boxPaths() *boxPaths {
+	if s.Meta.Box != nil {
+		return s.Meta.Box
+	}
+	return newBoxPaths(s.Meta, false)
+}
+
+// pathOutside is the search path without the entries inside dirs.
+func pathOutside(path string, dirs []string) string {
+	var out []string
+	for _, p := range filepath.SplitList(path) {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return within(p, d) || within(evalOr(p), d) }) {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, string(os.PathListSeparator))
 }
 
 // dirsAbove are the directories between a writable directory and a path inside
