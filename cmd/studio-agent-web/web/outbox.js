@@ -7,9 +7,8 @@
 // post(m) delivers m = {conn, body, key} and answers true when the server
 // took it or refused it for good, false when it should be tried again;
 // later(fn) calls fn after a wait.
-'use strict';
 
-function makeOutbox(post, later) {
+export function makeOutbox(post, later) {
   let queue = [];
   let busy = false;
   let waiting = false;
@@ -44,4 +43,3 @@ function makeOutbox(post, later) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { makeOutbox };

@@ -1,8 +1,7 @@
 // Run by TestCommandCollapsed (go test) with node, when there is one.
-'use strict';
-const assert = require('node:assert');
-const { test } = require('node:test');
-const { collapsedCommand } = require('../web/command.js');
+import assert from 'node:assert';
+import { test } from 'node:test';
+import { collapsedCommand } from '../web/core/command.js';
 
 test('a one-line command is itself', () => {
   assert.strictEqual(collapsedCommand('ls -la'), 'ls -la');
