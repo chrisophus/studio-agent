@@ -599,8 +599,9 @@ control must show only when the shown session is the one it acts on. Not yet tru
 Effort selects still act on main (labelled "Current session") while a fork is shown; making them follow the
 rule is a code change for its own ticket.
 `cmd/studio-agent-web/testdata/header.test.js` checks this in a browser at 390x844 against the demo preview:
-in a fork there is no `.modelbtn` and the model is text; on main the button is there, its middle is hit by
-`document.elementFromPoint` over at least 32 px of height, the header is as high in both views, and a tap
+in a fork there is no `.modelbtn` and the model is text; on main the button is there, its middle is hit and its hit
+height is at least 32 px (counted at its horizontal middle: one pixel at a time from 10 px above its box to
+10 px below it, the points where `document.elementFromPoint` returns the button), the header is as high in both views, and a tap
 opens the model choice. The test is skipped without the preview's port and the host's playwright-core.
 
 ## Review rule: merging

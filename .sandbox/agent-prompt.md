@@ -26,7 +26,9 @@ before changing how the loop, the transcript or the model clients behave.
   waiver is recorded on the pull request.
 - Web client (`cmd/studio-agent-web/web`): a control that acts on a session shows only when the shown session
   (`shown`) is the one it acts on; header controls act on main (`st.sid`). Exercise every header control in
-  both the main and a side-thread view (`/fork`, then the fork's chip). Measure a tap area with
-  `document.elementFromPoint` at the middle of the control at 390x844 (at least 32 px high) and compare the
+  both the main and a side-thread view (`/fork`, then the fork's chip). Measure a tap area by counting
+  its hit height at 390x844: at the control's horizontal middle, step down one pixel at a time from 10 px above
+  its box to 10 px below it and count the points where `document.elementFromPoint` returns the control (or a
+  child); the count is at least 32 (a clipped box fails it). Also compare the
   header's height with its value before the change. The pull request states what was measured.
   `cmd/studio-agent-web/testdata/header.test.js` is the model for such a test.

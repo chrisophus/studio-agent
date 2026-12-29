@@ -36,12 +36,16 @@ test('the model button is on main only, and its tap area is the button', { skip 
   // The tap lands on the button, over at least 32 px of height.
   const hit = await page.$eval('#status .modelbtn', (b) => {
     const r = b.getBoundingClientRect();
-    const x = r.left + r.width / 2, y = r.top + r.height / 2;
-    const el = document.elementFromPoint(x, y);
-    return { height: r.height, hit: !!el && (el === b || b.contains(el)) };
+    const x = r.left + r.width / 2;
+    const isBtn = (x, y) => { const el = document.elementFromPoint(x, y); return !!el && (el === b || b.contains(el)); };
+    // Count the hit height: step down one pixel at a time from 10 px above the box to 10 px below it.
+    let count = 0;
+    for (let y = Math.floor(r.top) - 10; y <= Math.ceil(r.bottom) + 10; y++) if (isBtn(x, y)) count++;
+    return { count, hit: isBtn(x, r.top + r.height / 2) };
   });
   assert.ok(hit.hit, 'elementFromPoint at the middle of .modelbtn is not the button');
-  assert.ok(hit.height >= 32, `the button is ${hit.height}px high`);
+  assert.ok(hit.count >= 32, `the button takes a tap over ${hit.count}px of height`);
+  console.log(`hit height: ${hit.count}px`);
 
   // In a side thread the model is text, and the header is as high as before.
   await page.fill('#input', '/fork look at the totals');
