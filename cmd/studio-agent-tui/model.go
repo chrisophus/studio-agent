@@ -20,6 +20,7 @@ import (
 	"charm.land/lipgloss/v2"
 	acp "github.com/coder/acp-go-sdk"
 
+	"github.com/chrisophus/studio-agent/internal/agent"
 	"github.com/chrisophus/studio-agent/internal/config"
 )
 
@@ -61,6 +62,7 @@ type options struct {
 	resume string // the id of a session to continue
 	cwdSet bool   // -C was given
 	tier   string
+	yolo   bool // -yolo: new sessions run every command without asking
 	// mcp are MCP servers (-mcp) sent with every session the program opens; the
 	// agent merges them with the config's.
 	mcp []config.MCPServer
@@ -69,6 +71,21 @@ type options struct {
 	// agentErr gives what the agent wrote to stderr, to show with the errors
 	// that say it failed; nil or "" shows nothing.
 	agentErr func() string
+}
+
+// yoloNote says in the conversation that nothing is asked in this session.
+const yoloNote = "-yolo: every command runs without asking, destructive ones too; the session keeps this when it is resumed"
+
+// personMeta fills a new session's _meta: someone is typing, so the model is
+// told a person is there, and the agent asks before a destructive command
+// unless -yolo turned that off.
+func (o options) personMeta(meta acp.Meta) {
+	confirm := config.ConfirmDestructive
+	if o.yolo {
+		confirm = agent.ConfirmOff
+	}
+	meta["confirm"], _ = json.Marshal(confirm)
+	meta["mode"], _ = json.Marshal("interactive")
 }
 
 type (
@@ -438,10 +455,7 @@ func (m *model) connect() tea.Cmd {
 		if m.opts.tier != "" {
 			meta["tier"], _ = json.Marshal(m.opts.tier)
 		}
-		// Someone is typing: the agent may ask before a destructive command,
-		// and the model is told a person is there.
-		meta["confirm"], _ = json.Marshal("destructive")
-		meta["mode"], _ = json.Marshal("interactive")
+		m.opts.personMeta(meta)
 		resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: m.opts.cwd, McpServers: m.mcpServers(), Meta: meta})
 		return connectedMsg{sid: resp.SessionId, err: err, subs: subs, undoOK: undoOK, opts: resp.ConfigOptions, ctxOK: ctxOK, compactOK: compactOK, forkOK: forkOK, joinOK: joinOK, suggestOK: suggestOK, recapOK: recapOK, unsteerOK: unsteerOK}
 	}
@@ -576,6 +590,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sessionCwd = msg.cwd
 			if msg.cwd != "" && m.opts.cwdSet && filepath.Clean(m.opts.cwd) != filepath.Clean(msg.cwd) {
 				m.tr.add(entry{kind: kindNote, text: "-C " + m.opts.cwd + " is ignored: the session keeps its own directory, " + msg.cwd})
+			}
+			if m.opts.yolo {
+				m.tr.add(entry{kind: kindNote, text: yoloNote})
 			}
 		}
 		m.refresh()
