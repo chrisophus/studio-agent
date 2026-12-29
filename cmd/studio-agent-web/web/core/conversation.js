@@ -95,7 +95,7 @@ export class Conversation {
   /**
    * Folds the finished commands and reasoning; what is folded stays so. What
    * stays out: the entry just added, a command that runs, the newest entry of
-   * a turn at work, and one the user has open.
+   * a turn at work, the user's own command, and one the user has open.
    * @param {number} [added]
    */
   fold(added) {
@@ -105,6 +105,9 @@ export class Conversation {
     this.list.forEach((e, i) => {
       if (e.folded || !foldKind(e) || e.id === added || e.id === this.cur || e === newest) return;
       if (e.kind === 'call' && ((busy && e.status === 'running') || this.held(e))) return;
+      // The user's own command (a ! line) is theirs to read: it stays, like a prompt.
+      const before = this.list[i - 1];
+      if (e.kind === 'call' && before && before.kind === 'user' && partsText(before).startsWith('!')) return;
       this.patch(i, { folded: true });
     });
   }

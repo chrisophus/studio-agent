@@ -328,10 +328,14 @@ test('a ! line runs a command with no model call; the session works until it end
   assert.equal(r.last('session/prompt'), undefined);
   assert.deepEqual(r.rows(), [r.rows()[0], 'user']);
   assert.equal(r.c.main.busy, true);
+  r.call('own');
   r.c.submit('!pwd');
   assert.equal(r.c.main.entries.at(-1).text, 'the session is working; run the command when it is done');
+  r.done('own');
   r.answer('_studio-agent/run', { output: 'x', exit: 0 });
   assert.equal(r.c.main.busy, false);
+  // Their own command is not folded away when it ends.
+  assert.equal(r.c.main.entries.find((e) => e.kind === 'call').folded, undefined);
   r.c.submit('!pwd');
   r.answer('_studio-agent/run', undefined, { code: -32601, message: 'method not found' });
   assert.equal(r.c.main.entries.at(-1).text, 'this agent cannot run commands for you');

@@ -220,6 +220,7 @@ export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: bo
   const submit = useCallback(() => {
     const text = input.current?.plainText.trim() ?? ""
     if (!text) return
+    ctx.flash("") // what the command says replaces what was said before
     const did = run(ctx, text)
     if (did === "kept") return
     if (did === "send") {
@@ -236,7 +237,6 @@ export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: bo
     }
     history().add(text)
     sugg.drop(!text.startsWith("/"))
-    ctx.flash("")
     input.current?.clear()
     link.draft = ""
     sync()

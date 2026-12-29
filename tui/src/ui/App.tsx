@@ -10,7 +10,7 @@ import { Activity } from "./Activity.tsx"
 import { QuitBox, quitStops } from "./QuitBox.tsx"
 import { Composer, type ComposerHandle } from "./Composer.tsx"
 import { Overlay, type OverlayState } from "./Overlays.tsx"
-import type { Ctx } from "../commands.ts"
+import { run, type Ctx } from "../commands.ts"
 import { useBackground } from "./hooks.ts"
 import { color, markdownStyles } from "./theme.ts"
 
@@ -50,6 +50,8 @@ export function App({ link, quit }: AppProps) {
     [link, client, quit, tryQuit],
   )
   useBackground(ctx)
+  // The agent has no session (the one asked for could not be opened): offer the others.
+  useEffect(() => link.on("pick", () => void run(ctx, "/resume all")), [link, ctx])
   const boxed = quitting || !!question || overlay.kind !== "none"
 
   useKeyboard((k) => {
@@ -86,7 +88,7 @@ export function App({ link, quit }: AppProps) {
         )}
         {over !== "" && <text fg={color.bad} style={{ marginTop: 1 }}>{"error: " + over + (link.stderr() ? "\n" + link.stderr().split("\n").slice(-8).join("\n") : "")}</text>}
       </scrollbox>
-      <Activity working={status.working} waits={!!question} label={status.now[status.now.length - 1] ?? ""} name={v && v.sid !== client.sid ? v.name : ""} />
+      <Activity key={client.sid} working={status.working} waits={!!question} label={status.now[status.now.length - 1] ?? ""} name={v && v.sid !== client.sid ? v.name : ""} />
       {flash !== "" && <text fg={color.warn} style={{ paddingLeft: 1, flexShrink: 0 }}>{flash}</text>}
       {quitting ? (
         <QuitBox client={client} quit={quit} close={() => setQuitting(false)} />
