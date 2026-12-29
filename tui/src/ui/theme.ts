@@ -7,12 +7,15 @@ import { RGBA } from "@opentui/core"
 // colours when it does not.
 export type Mode = "dark" | "light" | null
 type Color = string | RGBA
-type Palette = { dim: Color; rule: Color; accent: Color; ok: Color; bad: Color; warn: Color; work: Color; keyword: Color; userBg: Color | undefined }
+type Palette = { dim: Color; rule: Color; accent: Color; ok: Color; bad: Color; warn: Color; work: Color; keyword: Color; cursor: string; userBg: Color | undefined }
 
-const dark: Palette = { dim: "#7f848e", rule: "#3e4451", accent: "#61afef", ok: "#98c379", bad: "#e06c75", warn: "#e5c07b", work: "#ff8700", keyword: "#c678dd", userBg: "#2c313a" }
-const light: Palette = { dim: "#6b7280", rule: "#c8ccd4", accent: "#0b62c4", ok: "#1a7f37", bad: "#c62828", warn: "#8a5a00", work: "#c25400", keyword: "#8250df", userBg: "#e6e9ef" }
+const dark: Palette = { dim: "#7f848e", rule: "#3e4451", accent: "#61afef", ok: "#98c379", bad: "#e06c75", warn: "#e5c07b", work: "#ff8700", keyword: "#c678dd", cursor: "#d7dae0", userBg: "#2c313a" }
+const light: Palette = { dim: "#6b7280", rule: "#c8ccd4", accent: "#0b62c4", ok: "#1a7f37", bad: "#c62828", warn: "#8a5a00", work: "#c25400", keyword: "#8250df", cursor: "#24292f", userBg: "#e6e9ef" }
 // Not known: no background of our own, since the text on it could not be chosen.
-const own: Palette = { dim: RGBA.fromIndex(8), rule: RGBA.fromIndex(8), accent: RGBA.fromIndex(4), ok: RGBA.fromIndex(2), bad: RGBA.fromIndex(1), warn: RGBA.fromIndex(3), work: RGBA.fromIndex(3), keyword: RGBA.fromIndex(5), userBg: undefined }
+// The cursor's colour is always sent to the terminal as a plain colour (the
+// terminal's own text colour would go out as white), so it is a grey that
+// shows on both.
+const own: Palette = { dim: RGBA.fromIndex(8), rule: RGBA.fromIndex(8), accent: RGBA.fromIndex(4), ok: RGBA.fromIndex(2), bad: RGBA.fromIndex(1), warn: RGBA.fromIndex(3), work: RGBA.fromIndex(3), keyword: RGBA.fromIndex(5), cursor: "#808080", userBg: undefined }
 
 export function palette(mode: Mode): Palette {
   return mode === "dark" ? dark : mode === "light" ? light : own

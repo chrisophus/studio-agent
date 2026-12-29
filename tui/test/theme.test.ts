@@ -15,6 +15,7 @@ test("a light terminal gets its own colours, and an unknown one no background of
   assert.equal(color.userBg, palette("light").userBg)
   assert.notEqual(color.userBg, palette("dark").userBg)
   assert.notEqual(color.dim, palette("dark").dim)
+  assert.equal(color.cursor, "#24292f") // dark, on a light screen
   setMode(null)
   assert.equal(color.userBg, undefined)
   setMode("dark")
