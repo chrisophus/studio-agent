@@ -103,7 +103,10 @@ func TestHubSharesWhatItReads(t *testing.T) {
 		case now = <-value:
 		default:
 		}
-		asked <- session
+		select {
+		case asked <- session:
+		default: // the test reads only the first
+		}
 		return json.RawMessage(now)
 	})
 	time.Sleep(30 * time.Millisecond)
