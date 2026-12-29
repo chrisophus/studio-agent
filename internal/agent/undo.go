@@ -258,6 +258,30 @@ func (s *Session) copyExclude(ctx context.Context, root string) error {
 	return writeFileIn(s.Dir, filepath.Join(undoDir, "git", "info", "exclude"), data)
 }
 
+// dropSubmodules takes the repositories inside this one out of the store's
+// index. For each one an index names, "git add" starts "git status" in it, and
+// that git reads the inner repository's own configuration, which a command can
+// write: a program it names would run outside the box. "git add" puts them back
+// as it finds them in the work tree, from their HEAD alone, so the tree still
+// has them. The index is the agent's copy, so no command can add one meanwhile.
+func (s *Session) dropSubmodules(ctx context.Context, root, objects string) error {
+	out, err := s.undoGit(ctx, root, objects, nil, "ls-files", "--stage", "-z")
+	if err != nil {
+		return err
+	}
+	var paths bytes.Buffer
+	for _, e := range strings.Split(string(out), "\x00") {
+		if info, p, ok := strings.Cut(e, "\t"); ok && strings.HasPrefix(info, submoduleMode+" ") {
+			paths.WriteString(p + "\x00")
+		}
+	}
+	if paths.Len() == 0 {
+		return nil
+	}
+	_, err = s.undoGit(ctx, root, objects, paths.Bytes(), "update-index", "--force-remove", "-z", "--stdin")
+	return err
+}
+
 // snapTree records the work tree of root and returns the tree's id.
 func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 	// The agent's state directory may lie in the repository; its files change
@@ -321,6 +345,9 @@ func (s *Session) snapTree(ctx context.Context, root string) (string, error) {
 		}
 	}
 	defer os.Remove(index)
+	if err := s.dropSubmodules(ctx, root, objects); err != nil {
+		return "", err
+	}
 	out, err := s.undoGit(ctx, root, objects, nil, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, paths...)...)
 	if err != nil {
 		return "", err
