@@ -42,14 +42,20 @@ var browserTools = regexp.MustCompile(`(^|[^\w.-])(agent-browser|chrome-devtools
 // browserFor starts the session's browser before a reply's commands when one
 // of them runs a browser tool. A browser that does not start is reported, and
 // the commands run anyway: the tool then starts a browser of its own.
-func (s *Session) browserFor(ctx context.Context, calls []llm.ToolCall, ev Events) {
+//
+// It returns a note for the model when the browser it started replaces one that
+// died: the page the agent had open is gone.
+func (s *Session) browserFor(ctx context.Context, calls []llm.ToolCall, ev Events) string {
 	if s.browserURL() != "" || !slices.ContainsFunc(calls, func(c llm.ToolCall) bool {
 		return c.Bad == "" && browserTools.MatchString(c.Command)
 	}) || findBrowser(commandPath()) == "" {
-		return
+		return ""
 	}
-	_, started, err := s.ensureBrowser(ctx)
+	_, started, was, err := s.startBrowser(ctx)
 	f := map[string]any{"started": started, "auto": true}
+	if was != "" {
+		f["previous_exit"] = was
+	}
 	if err != nil {
 		f["error"] = err.Error()
 		if ev.Thought != nil {
@@ -57,6 +63,15 @@ func (s *Session) browserFor(ctx context.Context, calls []llm.ToolCall, ev Event
 		}
 	}
 	s.mcpEvent("browser", f)
+	if started && was != "" {
+		return restartNote(was)
+	}
+	return ""
+}
+
+// restartNote tells the model that its browser was started again.
+func restartNote(was string) string {
+	return fmt.Sprintf("[harness] The session's browser had exited (%s) and was started again. Its profile is kept, so cookies and sign-ins that Chromium saved are still there, but the page you had open is gone: open it again and check where you are.", was)
 }
 
 // browserStartWait is how long a starting browser has to say its port.
@@ -66,6 +81,7 @@ type sessionBrowser struct {
 	cmd  *exec.Cmd
 	url  string
 	done chan struct{}
+	exit string // how it ended, set before done closes
 }
 
 // findBrowser is the first Chromium on path, or "".
@@ -154,8 +170,11 @@ func (s *Session) browserURL() string {
 // runBrowser answers `studio-agent browser`: it starts the session's browser
 // unless it already runs, and says where it is and how to use it.
 func (s *Session) runBrowser(ctx context.Context) HelperResult {
-	url, started, err := s.ensureBrowser(ctx)
+	url, started, was, err := s.startBrowser(ctx)
 	f := map[string]any{"started": started}
+	if was != "" {
+		f["previous_exit"] = was
+	}
 	if err != nil {
 		f["error"] = err.Error()
 	}
@@ -167,15 +186,26 @@ func (s *Session) runBrowser(ctx context.Context) HelperResult {
 	if started {
 		verb = "started"
 	}
-	return HelperResult{Stdout: fmt.Sprintf(`browser: %s (headless Chromium, %s; it lasts the session)
+	note := ""
+	if started && was != "" {
+		note = restartNote(was) + "\n"
+	}
+	return HelperResult{Stdout: fmt.Sprintf(`%sbrowser: %s (headless Chromium, %s; it lasts the session)
 Commands from the next one on have %s, AGENT_BROWSER_CDP and CHROME_DEVTOOLS_AXI_BROWSER_URL set to it, so agent-browser and chrome-devtools-axi use it.
 In this same command, pass it yourself: agent-browser --cdp %s open <url>
-`, url, verb, BrowserEnv, url)}
+`, note, url, verb, BrowserEnv, url)}
 }
 
 // ensureBrowser starts the session's browser unless it runs, and returns its
 // address and whether this call started it.
 func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
+	url, started, _, err := s.startBrowser(ctx)
+	return url, started, err
+}
+
+// startBrowser is ensureBrowser that also says how the browser it replaces
+// ended ("exit status 1", "signal: killed"), or "" when none died.
+func (s *Session) startBrowser(ctx context.Context) (url string, started bool, was string, err error) {
 	// Before the lock, which env takes too.
 	env := s.env()
 	s.browserMu.Lock()
@@ -183,11 +213,20 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 	if b := s.browser; b != nil {
 		select {
 		case <-b.done:
-			s.browser = nil // it died: start another
+			// It died: start another. Anything it left running may hold the
+			// profile, so end that first.
+			was = b.exit
+			s.browser = nil
+			stopBrowser(b)
 		default:
-			return b.url, false, nil
+			return b.url, false, "", nil
 		}
 	}
+	url, started, err = s.launchBrowser(ctx, env)
+	return url, started, was, err
+}
+
+func (s *Session) launchBrowser(ctx context.Context, env []string) (string, bool, error) {
 	bin := findBrowser(commandPath())
 	if bin == "" {
 		roots := playwrightRoots()
@@ -197,11 +236,13 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 		}
 	}
 	dir := filepath.Join(s.Dir, "browser")
-	// A profile left by an earlier run of the session would hold its port.
-	_ = os.RemoveAll(dir)
+	// The profile stays across a relaunch, with the sign-ins in it. Only what a
+	// dead browser leaves that would stop a new one (Singleton*) or give its
+	// old address (DevToolsActivePort) goes.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", false, err
 	}
+	removeStaleProfileFiles(dir)
 	argv := append(slices.Clone(s.sandboxPrefix()), bin,
 		"--headless=new",
 		"--remote-debugging-address=127.0.0.1",
@@ -227,15 +268,33 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 		return "", false, fmt.Errorf("starting %s: %w", bin, err)
 	}
 	b := &sessionBrowser{cmd: cmd, done: make(chan struct{})}
-	go func() { _ = cmd.Wait(); close(b.done) }()
+	go func() {
+		_ = cmd.Wait()
+		b.exit = cmd.ProcessState.String()
+		close(b.done)
+	}()
 	port, err := waitDevToolsPort(ctx, dir, b.done)
 	if err != nil {
 		stopBrowser(b)
+		if b.exit != "" {
+			err = fmt.Errorf("%w; it ended with %s", err, b.exit)
+		}
 		return "", false, fmt.Errorf("%w (its output is in %s)", err, filepath.Join(s.Dir, "browser.log"))
 	}
 	b.url = "http://127.0.0.1:" + strconv.Itoa(port)
 	s.browser = b
 	return b.url, true, nil
+}
+
+// removeStaleProfileFiles removes from a browser profile what a browser that
+// died leaves: its port, and the lock files (Singleton*) that make a new
+// Chromium on the profile hand over to the old one or refuse to start.
+func removeStaleProfileFiles(dir string) {
+	_ = os.Remove(filepath.Join(dir, "DevToolsActivePort"))
+	old, _ := filepath.Glob(filepath.Join(dir, "Singleton*"))
+	for _, p := range old {
+		_ = os.Remove(p)
+	}
 }
 
 // waitDevToolsPort reads the port Chromium writes to the first line of
