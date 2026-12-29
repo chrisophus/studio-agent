@@ -1811,7 +1811,10 @@ In the box:
   hide that is or holds the state directory or the temporary directory (the
   session files and helper socket live there). A directory above a
   `--sandbox-hide`, `--sandbox-ro` or `--sandbox-rw` path that lies inside a
-  writable directory cannot be renamed or removed by a command;
+  writable directory cannot be renamed or removed by a command. The
+  working directory and the skill folders are the ones found when the session
+  was created: if a command replaces one with a link, the link is not followed.
+  A command whose paths change while its box is set up fails without running;
 - the directories of Go, Node, the tools named in the prompt and the agent's
   own binary that are not in a mounted system directory (under your home
   directory, `/srv`, `/var`, ...) are bound read-only, found from `PATH` with
@@ -1833,7 +1836,8 @@ only the commands are boxed. It refuses to start a session with `--sandbox`
 when the working directory is `/`, your home directory or a directory above it,
 or a top-level system directory, and refuses to start at all when `bwrap` is
 missing or cannot create a sandbox here (a probe is run once, and its error is
-printed).
+printed). It needs Linux 5.12 or later, and user namespaces that studio-agent
+itself may create, not only `bwrap`.
 
 What it does not protect against: the network is open, so a command can send
 anything it can read to anywhere; a world-readable file in a mounted directory
@@ -1863,7 +1867,7 @@ names one).
 
 ```sh
 go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
-studio-agent-tui [-C dir] [-tier tier] [-mcp json] [-resume id|dir] [-agent path] [-- acp flags]
+studio-agent-tui [-C dir] [-tier tier] [-yolo] [-mcp json] [-resume id|dir] [-agent path] [-- acp flags]
 studio-agent-tui -list
 ```
 
@@ -1875,6 +1879,15 @@ Sandbox Studio), not only the TUI's own. `-resume` takes the id (the name of
 the session's directory) or that directory's path, as `run` prints it.
 The session keeps the directory it started in: the status bar shows it, and a
 `-C` that differs is ignored with a note.
+
+`-yolo` turns the confirm gate off for the sessions the program starts (the
+first one and those of `/clear`): every command runs without asking,
+destructive ones too, those of sub-agents included, and no decision model is
+asked about them. A note at the
+start says so. The setting is saved with the session, so a session started
+with `-yolo` still asks nothing when it is resumed without it, and `-yolo` with
+`-resume` is refused. A session opened with `/resume` keeps its own setting.
+`studio-agent-tui -yolo -- --sandbox` keeps the commands in a box.
 
 To find an id: the `session:` line `run` and the TUI print at exit;
 `studio-agent-tui -list`, which prints each session's id, last change and
@@ -2119,8 +2132,11 @@ button for each answer. A message sent while the agent works steers it and is
 marked queued until the model reads it, with a button that takes it back into
 the box; the red button stops the turn. The picture button attaches images (a
 photo is scaled down to 1568 pixels a side before it is sent). The menu lists
-the sessions (any driver's, newest first, `running` for one an agent holds),
-starts a new one in a directory you name, and sets the model and the effort.
+sessions with a live agent (any driver's, newest first), with a collapsed
+**Saved sessions** section for sessions without one. Opening a saved session
+starts an agent and restores the conversation without sending a prompt. The
+menu also starts a new session in a directory you name and sets the model
+and the effort.
 On a phone the return key makes a new line and the button sends; with a
 keyboard, enter sends and shift+enter makes a new line.
 

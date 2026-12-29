@@ -77,7 +77,7 @@ mounts only an allowlist of system directories read-only and masks, inside
 `/etc` and `/opt`, what other users could not read (walked once per process),
 so the host's other files and the user's own key files are not there. The agent
 process stays outside it, because it holds the keys and needs the network; the
-helper sockets live in one directory (`<home>/helpers`, or for a path too long for a socket one private folder `<tmp>/sa-helpers-<uid>`, checked for owner and mode) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back (`--bind-try`, so a missing file costs only the helpers), so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
+helper sockets live in one directory (`<home>/helpers`, or for a path too long for a socket one private folder `<tmp>/sa-helpers-<uid>`, checked for owner and mode) that every box sees empty, as it does `agents/`, and only the session's own socket is bound back (left out when it is gone, so a missing file costs only the helpers), so another session's socket cannot be connected to and `ask`, `search`, `sub` and `decide` still
 work. The setting is per process, so sub-agents and resumed sessions are boxed
 too, and a session whose directory the sandbox refuses is not started. Commands
 cannot steer the agent across turns: the state directory is read-only except
@@ -94,7 +94,7 @@ the session's box, and fails rather than run outside it when the box cannot be b
 or a `--sandbox-rw` directory; the box has no controlling terminal; and each
 `--sandbox-hide` path (a file as an empty read-only file, a directory as an
 empty tmpfs) is bound after every other mount so none can uncover it, with a
-working directory inside one refused. The box is planned for each command as it starts, not once for a reply, and every directory between a writable directory and a mount inside it is a mount of its own (`dirsAbove`), so no command can rename it and have a later box hide, protect or open another path (`TestSandboxDirectoriesAboveProtectedPathsStay`, `TestSandboxWorktreePathCannotBeRedirected`). Outside home the box reads the whole
+working directory inside one refused. The box is planned for each command as it starts, not once for a reply, and every directory between a writable directory and a mount inside it is a mount of its own (`dirsAbove`), so no command can rename it and have a later box hide, protect or open another path (`TestSandboxDirectoriesAboveProtectedPathsStay`, `TestSandboxWorktreePathCannotBeRedirected`). `bwrap` mounts by path, even when given an open fd, so it is not given the paths commands can write: `internal/boxmount` starts the agent's binary again in a user and mount namespace of its own, opens each path without following a link, builds the mounts by fd below a private tmpfs, and then becomes `bwrap`, which binds only from there. A path that has a link in it makes the command fail without running (`TestSandboxRefusesALinkedComponent`, `TestSandboxParallelSwapCannotRedirectAMount`). What the working directory and the skill folders lead to is settled when the session is created and kept in `meta.json` (`boxPaths`); resolving them for each command would follow links commands made (`TestSandboxDoesNotFollowLinksCommandsMake`). Outside home the box reads the whole
 file system otherwise, so key files must be named.
 
 What the sandbox needs:

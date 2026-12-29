@@ -379,8 +379,7 @@ func (m *model) sessionCommand(text string) (bool, tea.Cmd) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			meta := acp.Meta{}
-			meta["confirm"], _ = json.Marshal("destructive")
-			meta["mode"], _ = json.Marshal("interactive")
+			m.opts.personMeta(meta)
 			resp, err := m.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: m.mcpServers(), Meta: meta})
 			if err != nil {
 				return clearMsg{old: old, err: err}
@@ -468,6 +467,9 @@ func (m *model) sessionMsg(msg tea.Msg) bool {
 			note += "; its background jobs were stopped"
 		}
 		m.note(note)
+		if m.opts.yolo {
+			m.note(yoloNote)
+		}
 	default:
 		return false
 	}

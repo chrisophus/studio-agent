@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -182,16 +183,20 @@ func run() error {
 	resume := flag.String("resume", "", "the id of a session to continue, or the path of its directory")
 	list := flag.Bool("list", false, "print the sessions (id, last change, title), newest first, and exit")
 	tier := flag.String("tier", "", "the tier that runs the loop (default: the config's)")
+	yolo := flag.Bool("yolo", false, "run every command without asking, destructive ones too; for new sessions, which keep it when resumed (not with -resume)")
 	bin := flag.String("agent", "", "the studio-agent binary (default: the one beside this program, else on PATH)")
 	var mcp mcpFlag
 	flag.Var(&mcp, "mcp", "an MCP server for the session, as JSON in the config file's mcp_servers shape (an object or a list); may be repeated, and wins over the config's of the same name")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: studio-agent-tui [-C dir] [-resume id] [-tier tier] [-mcp json] [-agent path] [-- studio-agent acp flags, such as --sandbox]")
+		fmt.Fprintln(os.Stderr, "usage: studio-agent-tui [-C dir] [-resume id] [-tier tier] [-yolo] [-mcp json] [-agent path] [-- studio-agent acp flags, such as --sandbox]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	cwdSet := false
 	flag.Visit(func(f *flag.Flag) { cwdSet = cwdSet || f.Name == "C" })
+	if *yolo && *resume != "" {
+		return errors.New("-yolo is for new sessions: a resumed session keeps the setting it started with")
+	}
 	cwd, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
@@ -275,13 +280,14 @@ func run() error {
 		return err
 	}
 	darkBackground() // asked before the program takes over the keyboard
-	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, mcp: mcp.servers, historyFile: defaultHistoryFile(),
+	m := newModel(connection, options{cwd: cwd, cwdSet: cwdSet, resume: *resume, tier: *tier, yolo: *yolo, mcp: mcp.servers, historyFile: defaultHistoryFile(),
 		agentErr: func() string { return agentErr.detail(connection.Done()) }})
 	guard := &mouseGuard{}
 	m.guard = guard
 	m.reporter = newStatusReporter(os.Stdout)
 	if m.reporter != nil {
 		// What to run to continue the session: the same flags, but -resume.
+		// -yolo is left out: the session keeps it.
 		flags := []string{"-C", cwd}
 		if *tier != "" {
 			flags = append(flags, "-tier", *tier)
@@ -307,6 +313,8 @@ func run() error {
 	}()
 
 	_, runErr := p.Run()
+	// However it ended, and before the wait for the agent below.
+	m.reporter.leave()
 	// Closing its input is leaving. The agent is shared: it ends only if no
 	// other client is there and no client's prompt is unanswered, and says which; one asked to
 	// keep running (k in the quit box) goes on. When the child is that agent

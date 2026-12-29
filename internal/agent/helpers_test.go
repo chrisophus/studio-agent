@@ -251,6 +251,46 @@ func TestForkOfASubAgentRefusesUnasked(t *testing.T) {
 	}
 }
 
+// subSpy keeps the sub-agent a session starts.
+type subSpy struct{ sub *Session }
+
+func (h *subSpy) SubStart(ctx context.Context, _, sub *Session, _, _ string) (context.Context, Events, func(string, string, error) bool) {
+	h.sub = sub
+	return ctx, Events{}, func(string, string, error) bool { return false }
+}
+
+// A session whose gate was turned off has sub-agents without one, though the
+// config turns it on; any other session's sub-agents keep the config's gate.
+func TestSubAgentGateFollowsAParentTurnedOff(t *testing.T) {
+	for _, c := range []struct {
+		confirm string
+		gated   bool
+	}{{ConfirmOff, false}, {"", true}, {config.ConfirmDestructive, true}} {
+		t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+		t.Setenv("TEST_KEY", "k")
+		f := fakellm.New(t, fakellm.Step{Status: 400, Body: `{"type":"error","error":{"type":"invalid_request_error","message":"no"}}`})
+		m := llm.Model{API: "anthropic", BaseURL: f.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"}
+		cfg := &config.Config{Main: "strong", Confirm: config.ConfirmDestructive, Tiers: map[string]llm.Model{"strong": m, "medium": m}}
+		cwd := t.TempDir()
+		parent, err := New(cfg, Options{Cwd: cwd, Confirm: c.confirm})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spy := &subSpy{}
+		parent.SetSubHost(spy)
+		// The model call fails; the sub-agent has been made by then.
+		_, _ = helperSub(context.Background(), cfg, parent.Dir, HelperRequest{Kind: "sub", Text: "task", Cwd: cwd}, parent)
+		if spy.sub == nil {
+			t.Fatalf("confirm %q: no sub-agent was started", c.confirm)
+		}
+		if got := spy.sub.confirmOn(); got != c.gated {
+			t.Errorf("confirm %q: sub-agent gated = %v, want %v", c.confirm, got, c.gated)
+		}
+		spy.sub.Close()
+		parent.Close()
+	}
+}
+
 // A helper that hits a spent usage limit reports the sentence naming it, and
 // does not retry.
 func TestHelperReportsAUsageLimit(t *testing.T) {

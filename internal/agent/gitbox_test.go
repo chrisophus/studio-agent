@@ -106,7 +106,7 @@ func TestGitCommandBoxRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := sandboxSession(t, proj)
-	s.Meta.Cwd = home
+	s.Meta.Cwd, s.Meta.Box = home, nil
 	if cmd, err := s.GitCommand(context.Background(), home, "status"); err == nil {
 		t.Errorf("a command was made without a box: %v", cmd.Args)
 	}
@@ -197,7 +197,7 @@ func TestUnpushedWorkWithoutBoxIsAtRisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := sandboxSession(t, proj)
-	s.Meta.Cwd = home // a box cannot be built here
+	s.Meta.Cwd, s.Meta.Box = home, nil // a box cannot be built here
 	if !s.unpushedWork(home) {
 		t.Error("unpushedWork says nothing to lose when git could not be boxed")
 	}

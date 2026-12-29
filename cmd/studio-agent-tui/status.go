@@ -106,6 +106,13 @@ func (r *statusReporter) announce(sid string) {
 	_, _ = fmt.Fprintf(r.w, "\x1b]7577;%s:mac=%x\x1b\\", body, mac)
 }
 
+// leave takes back what was reported, once the program has ended: without it
+// the terminal goes on showing the agent, idle, in what is a plain shell.
+func (r *statusReporter) leave() {
+	r.set("clear", "")
+	r.announce("")
+}
+
 func kindField(kind string) string {
 	if kind == "" {
 		return ""
@@ -157,12 +164,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if h := lipgloss.Height(m.statusLine()); h != m.statusH && m.width != 0 {
 		m.layout()
 	}
-	if m.quitting {
-		m.reporter.set("clear", "")
-		m.reporter.announce("")
-	} else {
-		m.reporter.set(m.status())
-		m.reporter.announce(string(m.sid))
-	}
+	m.reporter.set(m.status())
+	m.reporter.announce(string(m.sid))
 	return next, cmd
 }

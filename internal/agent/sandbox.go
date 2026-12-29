@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/chrisophus/studio-agent/internal/boxmount"
 )
 
 // Sandbox says how the model's commands are boxed with bubblewrap. Only
@@ -42,12 +44,26 @@ var bwrapProbe = sync.OnceValue(func() error {
 	if err != nil {
 		return fmt.Errorf("bwrap was not found on PATH: %w", err)
 	}
+	return probeBwrap(path)
+})
+
+// probeBwrap makes a box with bwrap alone, then one as commands get it, whose
+// mounts need user namespaces for the agent itself and Linux 5.12.
+func probeBwrap(path string) error {
 	args := append(baseArgs(), "--", "true")
 	if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("bwrap cannot create a sandbox here: %v: %s", err, strings.TrimSpace(string(out)))
 	}
+	b := &box{before: baseArgs(), ops: []boxmount.Op{{Kind: "tmpfs", Dest: "/mnt"},
+		{Kind: "bind", Src: evalOr("/usr"), Dest: "/mnt/usr", RO: true}, {Kind: "ro", Dest: "/mnt"}}}
+	argv := append(b.prefix(), "test", "-d", "/mnt/usr/bin")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	b.attach(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("the sandbox's mounts cannot be made here (they need Linux 5.12 and user namespaces for studio-agent, not only for bwrap): %v: %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
-})
+}
 
 // EnableSandbox boxes the commands of every session in this process from now
 // on. It fails on a system that is not Linux, when bwrap cannot make a
@@ -181,22 +197,25 @@ func checkSandboxCwd(cwd string) error {
 // checkSubCwd refuses, in a sandbox, a sub-agent working directory that is not
 // inside the working directory of the session in parentDir (or a
 // --sandbox-rw directory). The request comes from a boxed command, and the
-// sub-agent runs outside the box with its working directory writable.
-func checkSubCwd(parentDir, cwd string) error {
+// sub-agent runs outside the box with its working directory writable. It returns
+// the directory with links resolved, which is the one that was checked.
+func checkSubCwd(parentDir, cwd string) (string, error) {
 	sb := currentSandbox()
 	if sb == nil {
-		return nil
+		return cwd, nil
 	}
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
-		return err
+		return "", err
 	}
 	abs = evalOr(abs)
 	var parent string
 	if data, err := readFileIn(parentDir, "meta.json"); err == nil {
 		var m Meta
 		if json.Unmarshal(data, &m) == nil {
-			parent = evalOr(m.Cwd)
+			if parent = evalOr(m.Cwd); m.Box != nil {
+				parent = m.Box.Cwd
+			}
 		}
 	}
 	allowed := sb.RW
@@ -205,10 +224,10 @@ func checkSubCwd(parentDir, cwd string) error {
 	}
 	for _, d := range allowed {
 		if within(abs, d) {
-			return nil
+			return abs, nil
 		}
 	}
-	return fmt.Errorf("--sandbox: a sub-agent may work only inside the session's working directory or a --sandbox-rw directory, not %s", abs)
+	return "", fmt.Errorf("--sandbox: a sub-agent may work only inside the session's working directory or a --sandbox-rw directory, not %s", abs)
 }
 
 // within reports whether path is dir or inside it.
@@ -401,39 +420,68 @@ func resolvArgs() []string {
 	return append(args, "--ro-bind", real, real)
 }
 
-// sandboxPrefix is the command line that starts a boxed command: bwrap and
-// its arguments, to which the command itself is appended. It is nil when
-// commands are not boxed.
-func (s *Session) sandboxPrefix() []string { return s.boxPrefix(true) }
+// box is a planned box: bwrap's arguments and the mounts of the paths that
+// commands may write, which boxmount places so that no command can redirect
+// one by swapping a directory for a link while the box is set up.
+type box struct {
+	before, after []string
+	ops           []boxmount.Op
+}
 
-// jobPrefix is sandboxPrefix for a background job, whose box gets the
+// prefix is the command line that starts a boxed command, to which the command
+// itself is appended. It is nil when commands are not boxed.
+func (b *box) prefix() []string {
+	if b == nil {
+		return nil
+	}
+	return boxmount.Argv(b.before, b.ops, b.after)
+}
+
+// attach prepares cmd, made from prefix, to start the box. It adds to
+// cmd.SysProcAttr, so it comes after that is set.
+func (b *box) attach(cmd *exec.Cmd) {
+	if b != nil {
+		boxmount.Attach(cmd)
+	}
+}
+
+func (b *box) bind(path string, ro bool) {
+	b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: path, Dest: path, RO: ro})
+}
+func (b *box) tmpfs(path string)    { b.ops = append(b.ops, boxmount.Op{Kind: "tmpfs", Dest: path}) }
+func (b *box) readOnly(path string) { b.ops = append(b.ops, boxmount.Op{Kind: "ro", Dest: path}) }
+
+// sandboxBox is the box of a command, nil when commands are not boxed.
+func (s *Session) sandboxBox() *box { return s.openBox(true) }
+
+// jobBox is sandboxBox for a background job, whose box gets the
 // session directory read-only as a whole. A job's box is set up while the
 // session goes on (the turn that started it may end and save meta.json
 // then), and binding meta.json over itself races with that save, which
 // replaces the file. A job writes its log through the agent, not the box.
-func (s *Session) jobPrefix() []string { return s.boxPrefix(false) }
+func (s *Session) jobBox() *box { return s.openBox(false) }
 
-func (s *Session) boxPrefix(sessionRW bool) []string {
+func (s *Session) openBox(sessionRW bool) *box {
 	sb := currentSandbox()
 	if sb == nil {
 		return nil
 	}
-	args := baseArgs()
+	b := &box{before: baseArgs()}
 	home, _ := os.UserHomeDir()
 	if home != "" {
 		if real, err := filepath.EvalSymlinks(home); err == nil {
 			home = real
 		}
-		args = append(args, "--tmpfs", home)
+		b.tmpfs(home)
 	}
 	var ro, rw []string
 	// Toolchains and the agent's binary outside the mounted system
 	// directories, read-only, so they still work.
-	ro = append(ro, toolDirs(home, commandPath())...)
-	cwd := s.Meta.Cwd
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
-	}
+	// Not those found through a directory commands can write: a link there
+	// could name any directory.
+	paths := s.boxPaths()
+	cwd := paths.Cwd
+	ro = append(ro, toolDirs(home, pathOutside(commandPath(), append([]string{cwd}, sb.RW...)))...)
 	_ = os.MkdirAll(Home(), 0o700)
 	rw = append(rw, cwd)
 	common, gitDir := gitLinkedDirs(cwd)
@@ -450,15 +498,10 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	// that a later load binds writable.
 	ro = append(ro, evalOr(Home()))
 	// Skill directories under home, so the model can read the SKILL.md files.
-	for _, d := range s.Meta.SkillDirs {
-		if d = evalOr(d); home != "" && within(d, home) && !within(d, cwd) {
-			ro = append(ro, d)
-		}
-	}
-	// A skill folder that is a link: its target too, when it is under home.
-	for _, sk := range s.Meta.Skills {
-		if d := evalOr(filepath.Dir(sk.Path)); home != "" && within(d, home) && !within(d, cwd) {
-			ro = append(ro, d)
+	// One that is gone, or a link by now, is left out.
+	for _, d := range paths.Skills {
+		if home != "" && within(d, home) && !within(d, cwd) {
+			b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: d, Dest: d, RO: true, Try: true})
 		}
 	}
 	if sessionRW {
@@ -467,8 +510,8 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 		ro = append(ro, evalOr(s.Dir))
 	}
 	rw = append(rw, sb.RW...)
-	// The session's meta.json holds the working directory the next turn
-	// binds writable, so a command must not rewrite it.
+	// The session's meta.json holds the working directory the next turn binds
+	// writable, so a command must not rewrite it.
 	var roFiles []string
 	if m := filepath.Join(evalOr(s.Dir), "meta.json"); sessionRW && fileExists(m) {
 		roFiles = append(roFiles, m)
@@ -485,22 +528,27 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 	}
 	roFiles = append(roFiles, gitConfigPaths(cwd, common, gitDir)...)
 	for _, d := range ro {
-		args = append(args, "--ro-bind", d, d)
+		b.bind(d, true)
 	}
 	for _, d := range rw {
-		args = append(args, "--bind", d, d)
+		b.bind(d, false)
 	}
+	// The directories between a writable root and a mount inside it: a command
+	// could rename one, and the next box would mount at a place where
+	// something else is. A mount point cannot be renamed, so each is bound
+	// over itself.
 	for _, d := range dirsAbove(rw, slices.Concat(rw, roFiles, sb.RO, sb.Hide)) {
-		args = append(args, "--bind", d, d)
+		b.bind(d, false)
 	}
 	for _, d := range append(roFiles, sb.RO...) {
-		args = append(args, "--ro-bind", d, d)
+		b.bind(d, true)
 	}
 	// The kept agents' sockets: a connection to one makes the connecting
 	// command the agent's client, which a read-only mount does not stop. The
 	// folder is emptied in the box, always, since a job may outlive a detach.
 	_ = os.MkdirAll(AgentsDir(), 0o700)
-	args = append(args, "--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
+	b.tmpfs(evalOr(AgentsDir()))
+	b.readOnly(evalOr(AgentsDir()))
 	// The helper sockets of all sessions share one directory (and, for a long
 	// path, a second in the temporary directory), emptied here as the agents'
 	// is; only this session's own socket is bound back, for jobs and
@@ -512,32 +560,83 @@ func (s *Session) boxPrefix(sessionRW bool) []string {
 		hdirs = append(hdirs, d)
 	}
 	for _, d := range hdirs {
-		args = append(args, "--tmpfs", d)
+		b.tmpfs(d)
 	}
 	if s.socket != "" {
-		args = append(args, "--bind-try", s.socket, s.socket)
+		// Its directory may be reached through a link (a linked home), and
+		// commands cannot write there: resolve it, and keep the name that
+		// commands are given. A missing file costs only the helpers.
+		src := filepath.Join(evalOr(filepath.Dir(s.socket)), filepath.Base(s.socket))
+		b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: src, Dest: s.socket, Try: true})
 	}
 	for _, d := range hdirs {
-		args = append(args, "--remount-ro", d)
+		b.readOnly(d)
 	}
-	// Last, so nothing above can uncover a hidden path.
-	// The MCP sign-in tokens sit in the state directory, which is mounted
-	// read-only above: empty them in the box, always.
+	// Last, so nothing above can uncover a hidden path. The MCP sign-in tokens
+	// sit in the state directory, mounted read-only above: empty them always.
 	_ = os.MkdirAll(oauthDir(), 0o700)
 	hide := append([]string{evalOr(oauthDir())}, sb.Hide...)
 	for _, h := range hide {
 		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {
 			// Not /dev/null: a device cannot be opened on the nodev tmpfs
 			// that home and /tmp are in the box.
-			args = append(args, "--ro-bind", emptyFile(), h)
+			b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: emptyFile(), Dest: h, RO: true})
 		} else {
-			args = append(args, "--tmpfs", h, "--remount-ro", h)
+			b.tmpfs(h)
+			b.readOnly(h)
 		}
 	}
 	// The directory as the box sees it: the symlink-resolved one, since home
 	// is an empty tmpfs where the unresolved path may not exist.
-	args = append(args, "--chdir", cwd)
-	return append([]string{"bwrap"}, append(args, "--")...)
+	b.after = []string{"--chdir", cwd}
+	return b
+}
+
+// boxPaths are the working directory and the skill folders with links resolved,
+// found once, when the session is created, and kept in meta.json, which
+// commands cannot write. Commands can write the paths themselves, so resolving
+// them for each box would open whatever a command linked there.
+type boxPaths struct {
+	Cwd    string   `json:"cwd"`
+	Skills []string `json:"skills,omitempty"`
+}
+
+// newBoxPaths resolves m's paths. Skills inside the working directory that
+// lead out of it are kept only with projectLinks: a command may have made the
+// link before a sub-agent starts, or before a session of an earlier version is
+// loaded.
+func newBoxPaths(m Meta, projectLinks bool) *boxPaths {
+	p := &boxPaths{Cwd: evalOr(m.Cwd)}
+	add := func(d string) {
+		if real := evalOr(d); (projectLinks || !within(d, m.Cwd) && !within(d, p.Cwd)) && !slices.Contains(p.Skills, real) {
+			p.Skills = append(p.Skills, real)
+		}
+	}
+	for _, d := range m.SkillDirs {
+		add(d)
+	}
+	for _, sk := range m.Skills { // a skill folder may be a link of its own
+		add(filepath.Dir(sk.Path))
+	}
+	return p
+}
+
+func (s *Session) boxPaths() *boxPaths {
+	if s.Meta.Box != nil {
+		return s.Meta.Box
+	}
+	return newBoxPaths(s.Meta, false)
+}
+
+// pathOutside is the search path without the entries inside dirs.
+func pathOutside(path string, dirs []string) string {
+	var out []string
+	for _, p := range filepath.SplitList(path) {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return within(p, d) || within(evalOr(p), d) }) {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, string(os.PathListSeparator))
 }
 
 // dirsAbove are the directories between a writable directory and a path inside
@@ -776,8 +875,8 @@ const sandboxRules = "Your commands run in a sandbox: only this working director
 // shim did), and adds the box's rules. Without a sandbox the prompt is
 // returned as it is.
 func (s *Session) fitPromptToSandbox(prompt string) string {
-	prefix := s.sandboxPrefix()
-	if prefix == nil {
+	bx := s.sandboxBox()
+	if bx == nil {
 		return prompt
 	}
 	var listed []string
@@ -793,7 +892,7 @@ func (s *Session) fitPromptToSandbox(prompt string) string {
 		if dir, err := os.MkdirTemp("", "studio-agent-probe"); err == nil {
 			defer os.RemoveAll(dir)
 			probe := "for t in " + strings.Join(listed, " ") + "; do \"$t\" --version >/dev/null 2>&1 && echo \"works:$t\"; done"
-			out, _, _ := runBash(context.Background(), probe, s.Meta.Cwd, agentDir(), prefix, 20, s.env(), filepath.Join(dir, "probe.log"), nil, nil, nil)
+			out, _, _ := runBash(context.Background(), probe, s.Meta.Cwd, agentDir(), bx, 20, s.env(), filepath.Join(dir, "probe.log"), nil, nil, nil)
 			for _, line := range strings.Split(out, "\n") {
 				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "works:"); ok {
 					works[name] = true

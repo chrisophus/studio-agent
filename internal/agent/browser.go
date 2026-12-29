@@ -247,7 +247,8 @@ func (s *Session) launchBrowser(ctx context.Context, env []string) (string, bool
 		return "", false, err
 	}
 	removeStaleProfileFiles(dir)
-	argv := append(slices.Clone(s.sandboxPrefix()), bin,
+	bx := s.sandboxBox()
+	argv := append(bx.prefix(), bin,
 		"--headless=new",
 		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=0",
@@ -268,6 +269,7 @@ func (s *Session) launchBrowser(ctx context.Context, env []string) (string, bool
 	cmd.Stdout = log
 	cmd.Stderr = log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	bx.attach(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", false, fmt.Errorf("starting %s: %w", bin, err)
 	}
