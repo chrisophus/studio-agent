@@ -26,6 +26,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 //go:embed web
@@ -72,6 +74,10 @@ func main() {
 }
 
 func run() error {
+	// Before the flags: other arguments go to studio-agent acp.
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		return version.Command("studio-agent-web", os.Args[2:], os.Stdout)
+	}
 	listen := flag.String("listen", "127.0.0.1:8377", "the address to serve on; `tailscale:8377` serves on the address `tailscale ip -4` prints")
 	dir := flag.String("C", ".", "the directory new sessions work in unless the page names another")
 	bin := flag.String("agent", "", "the studio-agent binary (default: the one beside this program, else on PATH)")
@@ -79,7 +85,7 @@ func run() error {
 	var allow hostList
 	flag.Var(&allow, "allow-host", "another host name the page may be opened under (repeatable)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: studio-agent-web [-listen addr] [-C dir] [-agent path] [-allow-host name] [-- studio-agent acp flags, such as --sandbox]")
+		fmt.Fprintln(os.Stderr, "usage: studio-agent-web [-listen addr] [-C dir] [-agent path] [-allow-host name] [-- studio-agent acp flags, such as --sandbox]\n       studio-agent-web version [-json]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

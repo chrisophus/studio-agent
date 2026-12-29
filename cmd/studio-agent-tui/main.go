@@ -23,6 +23,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/chrisophus/studio-agent/internal/agent"
+	"github.com/chrisophus/studio-agent/internal/version"
 )
 
 // agentBinary finds studio-agent: the one beside this program, else on PATH.
@@ -179,6 +180,10 @@ func main() {
 }
 
 func run() error {
+	// Before the flags: other arguments go to studio-agent acp.
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		return version.Command("studio-agent-tui", os.Args[2:], os.Stdout)
+	}
 	dir := flag.String("C", ".", "the directory to work in")
 	resume := flag.String("resume", "", "the id of a session to continue, or the path of its directory")
 	list := flag.Bool("list", false, "print the sessions (id, last change, title), newest first, and exit")
@@ -188,7 +193,7 @@ func run() error {
 	var mcp mcpFlag
 	flag.Var(&mcp, "mcp", "an MCP server for the session, as JSON in the config file's mcp_servers shape (an object or a list); may be repeated, and wins over the config's of the same name")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: studio-agent-tui [-C dir] [-resume id] [-tier tier] [-yolo] [-mcp json] [-agent path] [-- studio-agent acp flags, such as --sandbox]")
+		fmt.Fprintln(os.Stderr, "usage: studio-agent-tui [-C dir] [-resume id] [-tier tier] [-yolo] [-mcp json] [-agent path] [-- studio-agent acp flags, such as --sandbox]\n       studio-agent-tui version [-json]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

@@ -102,7 +102,7 @@ func main() {
 	case "stats":
 		err = cmdStats(args)
 	case "version":
-		err = cmdVersion(args)
+		err = version.Command("studio-agent", args, os.Stdout)
 	case "edit":
 		os.Exit(cmdEdit(args, os.Stdin, os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
@@ -239,18 +239,6 @@ type stringList []string
 
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
-func cmdVersion(args []string) error {
-	fs := flag.NewFlagSet("version", flag.ExitOnError)
-	asJSON := fs.Bool("json", false, "print the build as a JSON object")
-	_ = fs.Parse(args)
-	if *asJSON {
-		fmt.Println(version.Get().JSON())
-	} else {
-		fmt.Println(version.Get())
-	}
-	return nil
-}
 
 func cmdRun(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
