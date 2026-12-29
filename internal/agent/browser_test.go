@@ -278,7 +278,8 @@ func TestBrowserRelaunchKeepsProfileAndReadsItsOwnPort(t *testing.T) {
 	script := `#!/bin/sh
 for a in "$@"; do case $a in --user-data-dir=*) dir=${a#--user-data-dir=};; esac; done
 if [ -e "$dir/cookie" ]; then
-  [ -e "$dir/SingletonLock" ] && exit 3
+  # -L: the lock is a dangling symlink, which -e does not see.
+  if [ -e "$dir/SingletonLock" ] || [ -L "$dir/SingletonLock" ]; then exit 3; fi
   sleep 1
   printf '4343\n/devtools/browser/y\n' > "$dir/DevToolsActivePort"
 else
