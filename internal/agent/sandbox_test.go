@@ -57,17 +57,12 @@ func sandboxSession(t *testing.T, cwd string) *Session {
 
 func box4(t *testing.T, s *Session, sessionRW bool) *box {
 	t.Helper()
-	b, err := s.openBox(sessionRW)
-	if err != nil {
-		t.Fatalf("building the box: %v", err)
-	}
-	return b
+	return s.openBox(sessionRW)
 }
 
 func runIn(t *testing.T, s *Session, command string) (string, int) {
 	t.Helper()
 	b := box4(t, s, true)
-	defer b.close()
 	out, exit, _ := runBash(context.Background(), command, s.Meta.Cwd, "", b, 20,
 		os.Environ(), filepath.Join(s.Dir, "out", "t.log"), nil, nil, nil)
 	return out, exit
@@ -729,7 +724,6 @@ func TestSandboxAgentsDirIsEmpty(t *testing.T) {
 	jb := box4(t, s, false)
 	out, exit, _ = runBash(context.Background(), cmd, s.Meta.Cwd, "", jb, 20,
 		os.Environ(), filepath.Join(s.Dir, "out", "j.log"), nil, nil, nil)
-	jb.close()
 	if exit != 0 || !strings.HasPrefix(strings.TrimSpace(out), "0\n") {
 		t.Errorf("job sees the agents directory: %q (exit %d)", out, exit)
 	}
@@ -753,7 +747,6 @@ func TestSandboxKeepsOtherSessionsHelperSocketsOut(t *testing.T) {
 	}
 	probe := func(sessionRW bool, from, to *Session) (string, int) {
 		bx := box4(t, from, sessionRW)
-		defer bx.close()
 		cmd := "ls -A " + filepath.Dir(from.socket) + "; test -S " + from.socket + " && echo own-socket; test -e " + to.socket + " && echo other-visible"
 		out, exit, _ := runBash(context.Background(), cmd, from.Meta.Cwd, "", bx, 20,
 			os.Environ(), filepath.Join(from.Dir, "out", "p.log"), nil, nil, nil)
@@ -771,7 +764,6 @@ func TestSandboxKeepsOtherSessionsHelperSocketsOut(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err == nil {
 		own := func(from *Session, to string) (string, int) {
 			bx := box4(t, from, true)
-			defer bx.close()
 			out, exit, _ := runBash(context.Background(), "python3 "+script+" "+to, from.Meta.Cwd, "", bx, 20,
 				os.Environ(), filepath.Join(from.Dir, "out", "q.log"), nil, nil, nil)
 			return out, exit
@@ -826,7 +818,6 @@ func TestSandboxFallbackHelperSocketsAreEmptyInTheBox(t *testing.T) {
 	for name, sessionRW := range map[string]bool{"command": true, "job": false} {
 		run := func(cmd string) (string, int) {
 			bx := box4(t, a, sessionRW)
-			defer bx.close()
 			out, exit, _ := runBash(context.Background(), cmd, a.Meta.Cwd, "", bx, 20,
 				os.Environ(), filepath.Join(a.Dir, "out", "f.log"), nil, nil, nil)
 			return out, exit
@@ -877,7 +868,6 @@ func TestSandboxLeavesAnUnusableFallbackPathAlone(t *testing.T) {
 				bx := box4(t, s, sessionRW)
 				out, exit, _ := runBash(context.Background(), "cat file.txt && echo more > new.txt && cat new.txt", cwd, "", bx, 20,
 					os.Environ(), filepath.Join(s.Dir, "out", "h.log"), nil, nil, nil)
-				bx.close()
 				if exit != 0 || !strings.Contains(out, "data") || !strings.Contains(out, "more") {
 					t.Errorf("%s: %q (exit %d)", name, out, exit)
 				}
@@ -902,7 +892,6 @@ func TestSandboxRunsWithoutItsSocketFile(t *testing.T) {
 		bx := box4(t, s, sessionRW)
 		out, exit, _ := runBash(context.Background(), "echo hi", s.Meta.Cwd, "", bx, 20,
 			os.Environ(), filepath.Join(s.Dir, "out", "g.log"), nil, nil, nil)
-		bx.close()
 		if exit != 0 || !strings.Contains(out, "hi") {
 			t.Errorf("%s: %q (exit %d)", name, out, exit)
 		}

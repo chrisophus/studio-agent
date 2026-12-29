@@ -102,7 +102,6 @@ func runBash(ctx context.Context, command, cwd, first string, b *box, timeoutS i
 	// Not CommandContext: its cancel would also end a command the user moves
 	// to the background. The watcher below does the killing, unless that happened.
 	cmd := exec.Command(argv[0], argv[1:]...)
-	b.attach(cmd)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdout = log
@@ -110,6 +109,7 @@ func runBash(ctx context.Context, command, cwd, first string, b *box, timeoutS i
 	cmd.Stdin = nil
 	// Its own process group, so a timeout or a stop also ends what it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	b.attach(cmd)
 	stopProgress := watchOutput(log, logPath, progress)
 	var runErr error
 	if runErr = cmd.Start(); runErr == nil {

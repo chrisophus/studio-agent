@@ -49,16 +49,7 @@ func (s *Session) RunTyped(ctx context.Context, command string, ev Events) Typed
 	s.addFg(fg)
 	// The clock starts here: there is no gate, so no wait is in it.
 	t0 := time.Now()
-	bx, boxErr := s.sandboxBox()
-	var out string
-	var exit int
-	var run bashRun
-	if boxErr != nil {
-		out, exit = "[harness] the sandbox could not be set up safely: "+boxErr.Error(), -1
-	} else {
-		out, exit, run = runBash(ctx, command, s.Meta.Cwd, agentDir(), bx, timeoutS, s.env(), log, progress, fg, s.adoptJob)
-		bx.close()
-	}
+	out, exit, run := runBash(ctx, command, s.Meta.Cwd, agentDir(), s.sandboxBox(), timeoutS, s.env(), log, progress, fg, s.adoptJob)
 	took := time.Since(t0)
 	s.delFg(fg)
 	s.commandEvent(command, took, exit, run, "person")

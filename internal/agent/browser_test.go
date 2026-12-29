@@ -115,7 +115,6 @@ func TestSessionBrowserOutlivesSandboxedCommands(t *testing.T) {
 	run := func(command string) string {
 		bx := box4(t, s, true)
 		out, exit, _ := runBash(ctx, command, s.Meta.Cwd, "", bx, 20, s.env(), filepath.Join(s.Dir, "out", "t.log"), nil, nil, nil)
-		bx.close()
 		if exit != 0 {
 			t.Fatalf("%s: %s", command, out)
 		}

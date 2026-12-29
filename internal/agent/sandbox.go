@@ -9,13 +9,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"github.com/chrisophus/studio-agent/internal/boxmount"
 )
 
 // Sandbox says how the model's commands are boxed with bubblewrap. Only
@@ -48,27 +47,20 @@ var bwrapProbe = sync.OnceValue(func() error {
 	return probeBwrap(path)
 })
 
-// probeBwrap makes a box with the bwrap at path, first without and then with a
-// mount given as an open fd. Every command's box needs the second, which bwrap
-// has from 0.10.0 (and 0.6.3), so one without it is refused here and not at
-// each command.
+// probeBwrap makes a box with bwrap alone, then one as commands get it, whose
+// mounts need user namespaces for the agent itself and Linux 5.12.
 func probeBwrap(path string) error {
 	args := append(baseArgs(), "--", "true")
 	if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("bwrap cannot create a sandbox here: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	b := &box{args: baseArgs()}
-	defer b.close()
-	for _, ro := range []bool{false, true} {
-		if err := b.bind("/usr", ro); err != nil {
-			return fmt.Errorf("the sandbox cannot open its mounts here: %w", err)
-		}
-	}
-	argv := append(b.prefix(), "true")
-	cmd := exec.Command(path, argv[1:]...)
+	b := &box{before: baseArgs(), ops: []boxmount.Op{{Kind: "tmpfs", Dest: "/mnt"},
+		{Kind: "bind", Src: evalOr("/usr"), Dest: "/mnt/usr", RO: true}, {Kind: "ro", Dest: "/mnt"}}}
+	argv := append(b.prefix(), "test", "-d", "/mnt/usr/bin")
+	cmd := exec.Command(argv[0], argv[1:]...)
 	b.attach(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("bwrap cannot mount an open directory (--bind-fd, --ro-bind-fd), which --sandbox needs; bubblewrap 0.10.0 or later has it: %v: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("the sandbox's mounts cannot be made here (they need Linux 5.12 and user namespaces for studio-agent, not only for bwrap): %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -425,110 +417,59 @@ func resolvArgs() []string {
 	return append(args, "--ro-bind", real, real)
 }
 
-// box is a planned bwrap invocation: its arguments and the files opened for
-// the --bind-fd/--ro-bind-fd mounts. Every path a command can reach is opened
-// here without following a symlink (openat2 RESOLVE_NO_SYMLINKS) and handed to
-// bwrap as an open fd, so a command that swaps a path for a link after the box
-// is planned cannot redirect a mount. Binding by name would let bwrap resolve
-// the path at mount time, which a parallel command can race (see
-// TestSandboxParallelSwapCannotRedirectAMount).
+// box is a planned box: bwrap's arguments and the mounts of the paths that
+// commands may write, which boxmount places so that no command can redirect
+// one by swapping a directory for a link while the box is set up.
 type box struct {
-	args  []string
-	files []*os.File
+	before, after []string
+	ops           []boxmount.Op
 }
 
-// prefix is the command line that starts a boxed command: bwrap and its
-// arguments, to which the command itself is appended. It is nil when commands
-// are not boxed.
+// prefix is the command line that starts a boxed command, to which the command
+// itself is appended. It is nil when commands are not boxed.
 func (b *box) prefix() []string {
 	if b == nil {
 		return nil
 	}
-	return append([]string{"bwrap"}, append(slices.Clone(b.args), "--")...)
+	return boxmount.Argv(b.before, b.ops, b.after)
 }
 
-// attach makes the child inherit the opened files, at the fd numbers the
-// arguments name: exec gives ExtraFiles[i] the child fd 3+i, which is how each
-// --bind-fd was numbered.
+// attach prepares cmd, made from prefix, to start the box. It adds to
+// cmd.SysProcAttr, so it comes after that is set.
 func (b *box) attach(cmd *exec.Cmd) {
 	if b != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, b.files...)
+		boxmount.Attach(cmd)
 	}
 }
 
-// close drops the parent's copies of the opened files. The child keeps its
-// own, so a caller that starts the command itself closes these once it has.
-// A caller that hands the command on (GitCommand) leaves them to be closed
-// when the command is collected: cmd.ExtraFiles keeps them open until then.
-func (b *box) close() {
-	if b == nil {
-		return
-	}
-	for _, f := range b.files {
-		_ = f.Close()
-	}
-	b.files = nil
+func (b *box) bind(path string, ro bool) {
+	b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: path, Dest: path, RO: ro})
 }
+func (b *box) tmpfs(path string)    { b.ops = append(b.ops, boxmount.Op{Kind: "tmpfs", Dest: path}) }
+func (b *box) readOnly(path string) { b.ops = append(b.ops, boxmount.Op{Kind: "ro", Dest: path}) }
 
-func (b *box) add(args ...string) { b.args = append(b.args, args...) }
+// sandboxBox is the box of a command, nil when commands are not boxed.
+func (s *Session) sandboxBox() *box { return s.openBox(true) }
 
-// bind opens path without following any symlink and adds a bind that names the
-// open fd. It fails when a part of path is a link or path is gone, which in a
-// writable or required mount means a command is racing the box: the caller
-// then refuses to run rather than mount the wrong place.
-func (b *box) bind(path string, ro bool) error {
-	f, err := openNoSymlinks(path)
-	if err != nil {
-		return err
-	}
-	flag := "--bind-fd"
-	if ro {
-		flag = "--ro-bind-fd"
-	}
-	b.add(flag, strconv.Itoa(3+len(b.files)), path)
-	b.files = append(b.files, f)
-	return nil
-}
+// jobBox is sandboxBox for a background job, whose box gets the
+// session directory read-only as a whole. A job's box is set up while the
+// session goes on (the turn that started it may end and save meta.json
+// then), and binding meta.json over itself races with that save, which
+// replaces the file. A job writes its log through the agent, not the box.
+func (s *Session) jobBox() *box { return s.openBox(false) }
 
-// bindTry is bind that leaves the mount out, rather than failing, when the
-// path cannot be opened without following a link: a command may have put a
-// link there (a git config or the helper socket), and the command still runs
-// in the box without that one mount.
-func (b *box) bindTry(path string, ro bool) { _ = b.bind(path, ro) }
-
-// openNoSymlinks opens path as an O_PATH fd, refusing if any component is a
-// symlink.
-func openNoSymlinks(path string) (*os.File, error) {
-	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS,
-	})
-	if err != nil {
-		return nil, &os.PathError{Op: "openat2", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(fd), path), nil
-}
-
-// sandboxBox is the box for a command the model runs; jobBox is the box for a
-// background job, whose own session directory is read-only (a job's box is set
-// up while the session goes on and the turn may save meta.json then). Each
-// returns nil with no error when commands are not boxed, and a nil box with an
-// error when the box is on but a path could not be opened safely.
-func (s *Session) sandboxBox() (*box, error) { return s.openBox(true) }
-func (s *Session) jobBox() (*box, error)     { return s.openBox(false) }
-
-func (s *Session) openBox(sessionRW bool) (*box, error) {
+func (s *Session) openBox(sessionRW bool) *box {
 	sb := currentSandbox()
 	if sb == nil {
-		return nil, nil
+		return nil
 	}
-	b := &box{args: baseArgs()}
+	b := &box{before: baseArgs()}
 	home, _ := os.UserHomeDir()
 	if home != "" {
 		if real, err := filepath.EvalSymlinks(home); err == nil {
 			home = real
 		}
-		b.add("--tmpfs", home)
+		b.tmpfs(home)
 	}
 	var ro, rw []string
 	// Toolchains and the agent's binary outside the mounted system
@@ -588,47 +529,28 @@ func (s *Session) openBox(sessionRW bool) (*box, error) {
 		roFiles = append(roFiles, u)
 	}
 	roFiles = append(roFiles, gitConfigPaths(cwd, common, gitDir)...)
-
-	fail := func(err error) (*box, error) {
-		b.close()
-		return nil, fmt.Errorf("--sandbox: a path could not be opened safely (a command may be racing the box): %w", err)
+	for _, d := range ro {
+		b.bind(d, true)
+	}
+	for _, d := range rw {
+		b.bind(d, false)
 	}
 	// The directories between a writable root and a mount inside it: a command
 	// could rename one, and the next box would mount at a place where
 	// something else is. A mount point cannot be renamed, so each is bound
-	// over itself. These and the writable and required read-only mounts must
-	// all open without following a link.
-	above := dirsAbove(rw, slices.Concat(rw, roFiles, sb.RO, sb.Hide))
-	for _, d := range ro {
-		if err := b.bind(d, true); err != nil {
-			return fail(err)
-		}
+	// over itself.
+	for _, d := range dirsAbove(rw, slices.Concat(rw, roFiles, sb.RO, sb.Hide)) {
+		b.bind(d, false)
 	}
-	for _, d := range rw {
-		if err := b.bind(d, false); err != nil {
-			return fail(err)
-		}
-	}
-	for _, d := range above {
-		if err := b.bind(d, false); err != nil {
-			return fail(err)
-		}
-	}
-	for _, d := range sb.RO {
-		if err := b.bind(d, true); err != nil {
-			return fail(err)
-		}
-	}
-	// git config and hooks, meta.json and the undo directory: a link a command
-	// put in place is left as it is, so git still runs in the box.
-	for _, d := range roFiles {
-		b.bindTry(d, true)
+	for _, d := range append(roFiles, sb.RO...) {
+		b.bind(d, true)
 	}
 	// The kept agents' sockets: a connection to one makes the connecting
 	// command the agent's client, which a read-only mount does not stop. The
 	// folder is emptied in the box, always, since a job may outlive a detach.
 	_ = os.MkdirAll(AgentsDir(), 0o700)
-	b.add("--tmpfs", evalOr(AgentsDir()), "--remount-ro", evalOr(AgentsDir()))
+	b.tmpfs(evalOr(AgentsDir()))
+	b.readOnly(evalOr(AgentsDir()))
 	// The helper sockets of all sessions share one directory (and, for a long
 	// path, a second in the temporary directory), emptied here as the agents'
 	// is; only this session's own socket is bound back, for jobs and
@@ -640,33 +562,36 @@ func (s *Session) openBox(sessionRW bool) (*box, error) {
 		hdirs = append(hdirs, d)
 	}
 	for _, d := range hdirs {
-		b.add("--tmpfs", d)
+		b.tmpfs(d)
 	}
 	if s.socket != "" {
-		b.bindTry(s.socket, false)
+		// Its directory may be reached through a link (a linked home), and
+		// commands cannot write there: resolve it, and keep the name that
+		// commands are given. A missing file costs only the helpers.
+		src := filepath.Join(evalOr(filepath.Dir(s.socket)), filepath.Base(s.socket))
+		b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: src, Dest: s.socket, Try: true})
 	}
 	for _, d := range hdirs {
-		b.add("--remount-ro", d)
+		b.readOnly(d)
 	}
 	// Last, so nothing above can uncover a hidden path. The MCP sign-in tokens
 	// sit in the state directory, mounted read-only above: empty them always.
-	// The directories above each hide are bound (dirsAbove), so a hide path
-	// cannot be redirected by a swap; the mounts themselves are by name.
 	_ = os.MkdirAll(oauthDir(), 0o700)
 	hide := append([]string{evalOr(oauthDir())}, sb.Hide...)
 	for _, h := range hide {
 		if fi, err := os.Stat(h); err == nil && !fi.IsDir() {
 			// Not /dev/null: a device cannot be opened on the nodev tmpfs
 			// that home and /tmp are in the box.
-			b.add("--ro-bind", emptyFile(), h)
+			b.ops = append(b.ops, boxmount.Op{Kind: "bind", Src: emptyFile(), Dest: h, RO: true})
 		} else {
-			b.add("--tmpfs", h, "--remount-ro", h)
+			b.tmpfs(h)
+			b.readOnly(h)
 		}
 	}
 	// The directory as the box sees it: the symlink-resolved one, since home
 	// is an empty tmpfs where the unresolved path may not exist.
-	b.add("--chdir", cwd)
-	return b, nil
+	b.after = []string{"--chdir", cwd}
+	return b
 }
 
 // dirsAbove are the directories between a writable directory and a path inside
@@ -905,9 +830,9 @@ const sandboxRules = "Your commands run in a sandbox: only this working director
 // shim did), and adds the box's rules. Without a sandbox the prompt is
 // returned as it is.
 func (s *Session) fitPromptToSandbox(prompt string) string {
-	bx, err := s.sandboxBox()
-	if err == nil && bx == nil {
-		return prompt // commands are not boxed
+	bx := s.sandboxBox()
+	if bx == nil {
+		return prompt
 	}
 	var listed []string
 	for _, t := range knownTools {
@@ -915,7 +840,7 @@ func (s *Session) fitPromptToSandbox(prompt string) string {
 			listed = append(listed, t.name)
 		}
 	}
-	if len(listed) > 0 && err == nil {
+	if len(listed) > 0 {
 		works := map[string]bool{}
 		// The box binds the session directory, which a new session has not made yet.
 		_ = os.MkdirAll(s.Dir, 0o700)
@@ -923,7 +848,6 @@ func (s *Session) fitPromptToSandbox(prompt string) string {
 			defer os.RemoveAll(dir)
 			probe := "for t in " + strings.Join(listed, " ") + "; do \"$t\" --version >/dev/null 2>&1 && echo \"works:$t\"; done"
 			out, _, _ := runBash(context.Background(), probe, s.Meta.Cwd, agentDir(), bx, 20, s.env(), filepath.Join(dir, "probe.log"), nil, nil, nil)
-			bx.close()
 			for _, line := range strings.Split(out, "\n") {
 				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "works:"); ok {
 					works[name] = true

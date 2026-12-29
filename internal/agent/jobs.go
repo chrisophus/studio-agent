@@ -351,12 +351,7 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 	}
 	j := &job{id: id, name: name, command: command, watch: strings.TrimSpace(watch), log: logPath,
 		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), watched: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
-	bx, boxErr := s.jobBox()
-	if boxErr != nil {
-		f.Close()
-		release()
-		return nil, boxErr
-	}
+	bx := s.jobBox()
 	argv := append(bx.prefix(), "bash")
 	argv = append(argv, bashArgs(command, agentDir())...)
 	// Not the prompt's context: the job outlives the command that started it.
@@ -377,14 +372,12 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	bx.attach(cmd)
-	startErr := cmd.Start()
-	bx.close()
-	if startErr != nil {
+	if err := cmd.Start(); err != nil {
 		pr.Close()
 		pw.Close()
 		f.Close()
 		release()
-		return nil, fmt.Errorf("starting the job: %w", startErr)
+		return nil, fmt.Errorf("starting the job: %w", err)
 	}
 	pw.Close()
 	j.cmd = cmd

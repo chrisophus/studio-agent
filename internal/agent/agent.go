@@ -1256,23 +1256,13 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					fg := newFgCmd()
 					s.addFg(fg)
 					// Planned now, not once for the reply: an earlier call may
-					// have changed what the box's paths lead to. A path that will
-					// not open without following a link means a command is racing
-					// the box; the command does not run.
-					bx, boxErr := s.sandboxBox()
-					if boxErr != nil {
-						s.delFg(fg)
-						s.settleMakes(madeP, movedP, -1)
-						out = "[harness] This command was not run: the sandbox could not be set up safely (" + boxErr.Error() + "). It may be a brief race with another command of this reply; try it again on its own."
-					} else {
-						out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, bx, s.timeout(call), env, log, progress, fg, s.adoptJob)
-						bx.close()
-						s.delFg(fg)
-						s.settleMakes(madeP, movedP, exit)
-						took[i] = time.Since(t0)
-						began[i], ended[i] = t0, t0.Add(took[i])
-						exits[i] = &exit
-					}
+					// have changed what the box's paths lead to.
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.sandboxBox(), s.timeout(call), env, log, progress, fg, s.adoptJob)
+					s.delFg(fg)
+					s.settleMakes(madeP, movedP, exit)
+					took[i] = time.Since(t0)
+					began[i], ended[i] = t0, t0.Add(took[i])
+					exits[i] = &exit
 				}
 				if exits[i] != nil {
 					out += s.clk.usage(t0, s.timeout(call), time.Now())

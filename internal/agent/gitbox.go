@@ -42,16 +42,11 @@ func (s *Session) boxCommand(ctx context.Context, argv []string) (*exec.Cmd, err
 	if err := checkSandboxCwd(s.Meta.Cwd); err != nil {
 		return nil, err
 	}
-	bx, err := s.sandboxBox()
-	if err != nil {
-		return nil, err
-	}
+	bx := s.sandboxBox()
 	if bx == nil {
 		return nil, fmt.Errorf("--sandbox: the box for git could not be built")
 	}
 	cmd := s.gitCmd(ctx, append(bx.prefix(), argv...))
-	// The opened fds stay alive through cmd.ExtraFiles until the command is
-	// collected, then their finalizers close them.
 	bx.attach(cmd)
 	return cmd, nil
 }
