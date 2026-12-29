@@ -11,6 +11,7 @@ import { QuitBox, quitStops } from "./QuitBox.tsx"
 import { Composer, type ComposerHandle } from "./Composer.tsx"
 import { Overlay, type OverlayState } from "./Overlays.tsx"
 import type { Ctx } from "../commands.ts"
+import { useBackground } from "./hooks.ts"
 import { color, markdownStyles } from "./theme.ts"
 
 export type AppProps = { link: Link; quit: (stop: boolean) => void }
@@ -48,6 +49,7 @@ export function App({ link, quit }: AppProps) {
     () => ({ link, client, quit, tryQuit, open: setOverlay, flash: setFlash, setInput: (text: string) => input.current?.set(text) }),
     [link, client, quit, tryQuit],
   )
+  useBackground(ctx)
   const boxed = quitting || !!question || overlay.kind !== "none"
 
   useKeyboard((k) => {
