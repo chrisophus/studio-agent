@@ -91,6 +91,9 @@ type hub struct {
 	in  io.WriteCloser
 	out *bufio.Reader
 	n   int
+	// abort ends the agent: a read that has no line to return is blocked
+	// until the agent speaks or goes, so the deadline kills it.
+	abort func()
 }
 
 type line struct {
@@ -115,6 +118,10 @@ func (h *hub) call(method string, params any, stopAt string) (json.RawMessage, e
 		return nil, err
 	}
 	deadline := time.Now().Add(seedWait)
+	if h.abort != nil {
+		t := time.AfterFunc(seedWait, h.abort)
+		defer t.Stop()
+	}
 	for {
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("%s: no answer within %s", method, seedWait)
@@ -168,7 +175,8 @@ func makeSession(bin, cwd string, prompts []string, hold bool) (string, error) {
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	h := &hub{in: in, out: bufio.NewReaderSize(out, 64<<10)}
+	h := &hub{in: in, out: bufio.NewReaderSize(out, 64<<10),
+		abort: func() { _ = cmd.Process.Kill() }}
 	fail := func(err error) (string, error) {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		return "", err

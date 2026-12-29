@@ -49,14 +49,16 @@ clean() { "${cleanenv[@]}" "$@"; }
 # is), and is signalled only when it still is a studio-agent; what it started, by the STUDIO_AGENT_HOME
 # in its environment, which is this slot's and no other's.
 reap() {
-  local sig="$1" f p pid
+  local sig="$1" f p pid exe
   for f in "$agent_home"/agents/*.log; do
     [ -e "$f" ] || continue
     pid="$(basename "$f" .log)"
     case "$pid" in *[!0-9]*) continue ;; esac
-    if { tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null | grep -q 'studio-agent'; then
-      kill "-$sig" "$pid" 2>/dev/null || true
-    fi
+    # A pid in a stale log may have been reused: only this preview's own binary counts. (A binary
+    # that was rebuilt since reads "... (deleted)".)
+    exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+    exe="${exe% (deleted)}"
+    case "$exe" in "$bin"/studio-agent) kill "-$sig" "$pid" 2>/dev/null || true ;; esac
   done
   for p in /proc/[0-9]*; do
     [ -r "$p/environ" ] || continue
