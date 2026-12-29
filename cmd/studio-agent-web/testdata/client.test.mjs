@@ -78,8 +78,9 @@ test('with nothing to open the user picks', () => {
   assert.deepEqual(r.did, [['pick']]);
 });
 
-test('a log without the hub\'s greeting is an older agent\'s: the client says so', () => {
+test('a hub that does not do the shared steps is an older agent\'s: the client says so', () => {
   const r = rig({ open: false });
+  r.c.oldHub = true;
   r.c.caughtUp();
   assert.deepEqual(r.sent, []);
   assert.match(r.did[0][1], /older studio-agent/);

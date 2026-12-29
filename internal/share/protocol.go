@@ -47,7 +47,7 @@ import (
 //
 // The hub's lines:
 //
-//	{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>"}}
+//	{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>", "does": 1}}
 //	    first; upto is the log's last entry now, socket where the hub's
 //	    agent takes more sharing clients
 //	{"seq": 42, "msg": <JSON-RPC message>}   an entry: the agent's message,
@@ -64,6 +64,11 @@ import (
 //	{"closed": true}  last: the agent's connection to the hub ended
 //
 // A client that reads the log counts as someone looking; a watcher does not.
+
+// Does is what a hub says of itself in its hello: 1 for a hub that does the
+// steps no one client owns (see the package comment). A hub from before
+// that says nothing, and its clients did them.
+const Does = 1
 
 // Hello is a sharing client's first line.
 type Hello struct {
@@ -162,7 +167,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, socket string, join
 		next = hello.After + 1
 	}
 	_, st, _ := h.Next(math.MaxInt64)
-	if w.write(map[string]any{"hello": map[string]any{"hub": h.ID(), "upto": st.Upto, "socket": socket}}) != nil {
+	if w.write(map[string]any{"hello": map[string]any{"hub": h.ID(), "upto": st.Upto, "socket": socket, "does": Does}}) != nil {
 		return
 	}
 

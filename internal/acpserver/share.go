@@ -312,9 +312,12 @@ func (s *server) serveShared(in io.Reader, out io.Writer) {
 	share.Serve(s.ctx, in, out, path, s.joinHub, s.byeHub)
 }
 
-// setMain notes the session a client made or opened.
+// setMain notes the session a client made or opened. A sub-agent's or a
+// fork's, opened to look at it, is not the one a hub opens.
 func (s *server) setMain(id acp.SessionId) {
 	s.mu.Lock()
-	s.main = id
+	if s.subOf[id] == nil {
+		s.main = id
+	}
 	s.mu.Unlock()
 }

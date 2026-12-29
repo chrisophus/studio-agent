@@ -39,6 +39,8 @@ type shareConn struct {
 	// started for the connection wrote there, once it has ended.
 	close  func()
 	stderr func() string
+	// does is what the hub said it does itself (share.Does).
+	does int
 	// hub is the id of the hub a page's stream reached on it.
 	hub string
 	// eof is closed when a read has failed: the hub's lines are at an end.
@@ -67,6 +69,7 @@ type hubLine struct {
 	Hello *struct {
 		Hub    string `json:"hub"`
 		Upto   int64  `json:"upto"`
+		Does   int    `json:"does"`
 		Socket string `json:"socket"`
 	} `json:"hello"`
 	Seq    *int64          `json:"seq"`
@@ -267,7 +270,7 @@ func (s *server) notify(n notice) {
 // stream connects a page to a hub and sends it the hub's log as server-sent
 // events, each with its sequence number as id: the agent's messages as plain
 // events, the pages' own as `sent` events. Before them comes `hello`
-// ({"conn", "upto"}): the hub's id, to send under and to come back with,
+// ({"conn", "upto", "does"}): the hub's id, to send under and to come back with,
 // and the last sequence number the log holds now. After them: `closed`
 // ({"error": the end of the agent's stderr}) when the agent's connection has
 // ended, or `gap` when the hub was replaced: the page starts over.
@@ -304,7 +307,7 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.close()
-	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"upto\":%d}\n\n", c.hub, upto)
+	fmt.Fprintf(w, "event: hello\ndata: {\"conn\":%q,\"upto\":%d,\"does\":%d}\n\n", c.hub, upto, c.does)
 	fl.Flush()
 	p.copy(r.Context(), c, s.ping)
 }
@@ -423,7 +426,7 @@ func (s *server) reach(p *pageStream, again string, after int64, session string)
 		return nil, 0
 	}
 	p.begin()
-	c.hub = first.Hello.Hub
+	c.hub, c.does = first.Hello.Hub, first.Hello.Does
 	ok = true
 	return c, first.Hello.Upto
 }

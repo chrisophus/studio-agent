@@ -95,6 +95,8 @@ export class Client extends Read {
     this.connected = false;
     this.opening = false;
     this.detachedElsewhere = false;
+    /** Set by the shell from the hub's hello: it does not do the shared steps itself. */
+    this.oldHub = false;
     this.epoch = 0; // counts logs; what was asked under an older one is dropped
   }
 
@@ -184,14 +186,14 @@ export class Client extends Read {
   // shows both; what is left to a client is to start a new session.
   ensure() {
     if (!this.live || this.opening) return;
+    // A hub from before it did those steps: its clients did, and this one
+    // does not know how.
+    if (this.oldHub) { this.hooks.ended(oldAgent); return; }
     /** @param {string} m */
     const waiting = (m) => [...this.reqs.values()].some((r) => r.method === m);
-    if (!this.inited) {
-      if (!waiting('initialize')) this.hooks.ended(oldAgent);
-      return;
-    }
+    if (!this.inited) return;
     if (this.isOpen || waiting('session/load') || waiting('session/new')) return;
-    if (this.want.session) this.hooks.ended(oldAgent);
+    if (this.want.session) this.hooks.alert('The agent has not opened session ' + this.want.session + '.');
     else if (this.want.newCwd) this.newSession(this.want.newCwd);
     else { this.hooks.changed(); this.hooks.pick(); }
   }

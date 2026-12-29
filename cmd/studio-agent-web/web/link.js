@@ -118,6 +118,7 @@ export class Link {
       this.outbox.keep(this.conn); // what was for another agent is not for this one
       this.outbox.poke();
       this.upto = d.upto;
+      c.oldHub = !d.does;
       c.connected = true;
       this.retry = 0;
       this.ui.back();

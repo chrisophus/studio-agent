@@ -1508,9 +1508,10 @@ The hub's own requests have ids that start `hub:`.
 The agent's lines:
 
 ```
-{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>"}}
+{"hello": {"hub": "<id>", "upto": 41, "socket": "<path>", "does": 1}}
                                            first; upto is the log's last entry now,
-                                           socket where more clients connect
+                                           socket where more clients connect, does 1
+                                           for a hub that does the steps above itself
 {"seq": 42, "msg": <JSON-RPC message>}     an entry: from the agent,
 {"seq": 43, "sent": true, "msg": ...}      or one a client sent
 {"answer": "<id>", "msg": <JSON-RPC answer>}   or {"answer": "<id>", "error": "..."}
