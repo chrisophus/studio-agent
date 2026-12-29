@@ -228,7 +228,7 @@ footer {
 #settings { display: flex; gap: 10px; margin-bottom: 14px; }
 #settings[hidden] { display: none; }
 #settings { flex-wrap: wrap; }
-#settings .settingscap { flex: 0 0 100%; margin: 0; font-size: 12px; font-weight: 600; color: var(--dim); }
+#settings .settingscap { flex: 0 0 100%; margin: 0; font-size: 12px; font-weight: 600; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #settings label, #newform label { flex: 1; font-size: 12px; color: var(--dim); display: block; min-width: 0; }
 #settings select, #newform input {
   display: block; width: 100%; min-height: 44px; margin-top: 4px;

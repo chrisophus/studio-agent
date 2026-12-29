@@ -1449,6 +1449,8 @@ function fillSelect(el, opt, off) {
 function fillSettings() {
   const main = views.get(st.sid);
   $('settings').hidden = !st.opened || !main || !main.opts.length;
+  const name = main && (main.title || st.cwd.split('/').filter(Boolean).pop());
+  $('settingscap').textContent = name ? 'Current session: ' + name : 'Current session';
   fillSelect($('model'), option(main, 'model'), isBusy(main));
   fillSelect($('effort'), option(main, 'effort'), isBusy(main));
   $('actions').hidden = !st.opened;
