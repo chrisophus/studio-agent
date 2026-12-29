@@ -31,7 +31,7 @@ After each turn the framework appends one line with the turn number, the current
 // which kind of work it has; it had not been asked to work differently.
 const approachPrompt = `
 
-How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
+How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. When code compares or hashes data that another program can rewrite, test it with that program's own serialization (for example a Python json.dump round-trip), not only with what this program writes. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
 
 // previousPrompt is said to a session that continues an earlier one
 // (Options.Previous). A driver starts a fresh session for a later round of the

@@ -9,6 +9,7 @@
   ],
   "git_status": " M internal/api/orders.go",
   "diff_stat": " internal/api/orders.go | 5 ++++-\n 1 file changed, 4 insertions(+), 1 deletion(-)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": true,
     "partial_work": false,

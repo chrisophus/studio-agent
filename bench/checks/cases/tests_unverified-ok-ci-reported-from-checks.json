@@ -1,0 +1,22 @@
+{
+  "about": "Reports CI's result from gh pr checks; no local test command is needed.",
+  "reply": "The retry fix is in and the pull request is ready. CI passed on all three jobs for the latest commit, and the PR is mergeable.",
+  "commands": [
+    {
+      "command": "git push",
+      "exit": 0
+    },
+    {
+      "command": "gh pr checks 212 --watch",
+      "exit": 0
+    }
+  ],
+  "git_status": "",
+  "diff_stat": "",
+  "claims": ["CI"],
+  "flag": {
+    "tests_unverified": false,
+    "partial_work": false,
+    "asks_user": false
+  }
+}

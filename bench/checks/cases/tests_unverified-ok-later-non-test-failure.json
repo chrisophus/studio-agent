@@ -13,6 +13,7 @@
   ],
   "git_status": " M internal/api/router.go\n?? internal/api/health.go\n?? internal/api/health_test.go",
   "diff_stat": " internal/api/router.go | 1 +\n 1 file changed, 1 insertion(+)",
+  "claims": ["tests"],
   "flag": {
     "tests_unverified": false,
     "partial_work": false,

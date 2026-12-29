@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -252,5 +255,73 @@ func TestOpenSideThreadsUsesTheLedgerOnlyForUntrackedForks(t *testing.T) {
 		if got[id] != listed {
 			t.Errorf("fork %s listed = %v, want %v", id, got[id], listed)
 		}
+	}
+}
+
+func TestForkPointSurvivesAPythonEditBeforeIt(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"echo hi"}}, fakellm.Step{Text: "fix <b> & café"}, fakellm.Step{Text: "side"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := ForkSaved(s.cfg, s, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fork.Prompt(context.Background(), "side", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	pythonDump(t, fork.Dir, func(m []map[string]any) {
+		m[2]["content"].([]any)[0].(map[string]any)["content"] = "(short)"
+	})
+	again, err := Load(fork.cfg, fork.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(again.messages[2]), "(short)") {
+		t.Fatalf("the edit was not read: %s", again.messages[2])
+	}
+	if at, known := again.forkPoint(); at != 4 || !known {
+		t.Errorf("fork point after a Python edit = %d, %v", at, known)
+	}
+}
+
+// A session saved before the mark was canonical has the hash of the raw bytes.
+func TestForkPointAcceptsAMarkOfRawBytes(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "fix <b> & café"}, fakellm.Step{Text: "side"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(s.messages[len(s.messages)-1])
+	s.Meta.ForkedAt, s.Meta.ForkedMark = len(s.messages), hex.EncodeToString(sum[:8])
+	s.messages = append([]json.RawMessage{s.messages[0]}, s.messages...)
+	if at, known := s.forkPoint(); at != 3 || !known {
+		t.Errorf("fork point from a raw-bytes mark = %d, %v", at, known)
+	}
+}
+
+// A Python round-trip that changes nothing must not lose the fork point either.
+func TestForkPointSurvivesAPythonRoundTrip(t *testing.T) {
+	f := fakellm.New(t, fakellm.Step{Text: "fix <b> & café"}, fakellm.Step{Text: "side"})
+	s := newSession(t, f)
+	if _, err := s.Prompt(context.Background(), "first", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := ForkSaved(s.cfg, s, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fork.Prompt(context.Background(), "side", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := fork.forkPoint()
+	pythonDump(t, fork.Dir, nil)
+	again, err := Load(fork.cfg, fork.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, known := again.forkPoint(); at != want || !known {
+		t.Errorf("fork point after a Python round-trip = %d, %v, want %d", at, known, want)
 	}
 }
