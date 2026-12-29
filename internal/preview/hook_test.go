@@ -134,6 +134,55 @@ func (s *slot) agentPIDs() []int {
 	return pids
 }
 
+// leftover lists the processes whose first argument is under the slot's preview/bin, found through
+// /proc (not through the names of the logs).
+func (s *slot) leftover() []string {
+	var left []string
+	dirs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	prefix := filepath.Join(s.dir, "preview/bin") + "/"
+	for _, f := range dirs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if arg0, _, _ := strings.Cut(string(b), "\x00"); strings.HasPrefix(arg0, prefix) {
+			left = append(left, filepath.Base(filepath.Dir(f))+" "+arg0)
+		}
+	}
+	return left
+}
+
+// noneLeft fails when a process of the slot's preview/bin is still running a moment after the hook stopped.
+func (s *slot) noneLeft() {
+	s.t.Helper()
+	var left []string
+	for i := 0; i < 40; i++ {
+		if left = s.leftover(); len(left) == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.t.Errorf("processes left after the hook was stopped: %v", left)
+}
+
+// streamOnly opens the page's stream and holds no session, then closes it.
+func (s *slot) streamOnly() {
+	t := s.t
+	resp, err := http.Get(s.url("/api/info"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct{ Token string }
+	_ = json.NewDecoder(resp.Body).Decode(&info)
+	resp.Body.Close()
+	sresp, err := http.Get(s.url("/api/stream?token=" + info.Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bufio.NewReader(sresp.Body).ReadString('\n')
+	sresp.Body.Close()
+}
+
 // page is a browser's side of the web server: one stream to an agent, and what it says.
 type page struct {
 	t     *testing.T
@@ -402,9 +451,12 @@ func TestTwoPreviewsShareNothing(t *testing.T) {
 		t.Errorf("preview 1 lists %d sessions, preview 2 %d: one new session should be the difference", after, before)
 	}
 	a.stop()
+	a.noneLeft()
 	if resp, err := http.Get(b.url("/")); err != nil || resp.StatusCode >= 400 {
 		t.Errorf("preview 2 went down with preview 1: %v", err)
 	}
+	b.stop()
+	b.noneLeft()
 }
 
 // open2 is open with the connection initialized.
@@ -424,4 +476,28 @@ func shortDir(t *testing.T) string {
 		t.Cleanup(func() { os.RemoveAll(dir) })
 	}
 	return dir
+}
+
+func TestStopLeavesNoAgentWithoutSession(t *testing.T) {
+	s := startSlot(t, 1)
+	s.streamOnly()
+	time.Sleep(time.Second)
+	s.stop()
+	s.noneLeft()
+}
+
+func TestStopSparesAnUnrelatedProcess(t *testing.T) {
+	s := startSlot(t, 1)
+	other := exec.Command("sleep", "300")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	if err := os.WriteFile(filepath.Join(s.dir, "preview/agent-home/agents", fmt.Sprintf("%d.log", other.Process.Pid)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.stop()
+	if err := syscall.Kill(other.Process.Pid, 0); err != nil {
+		t.Errorf("an unrelated process was ended: %v", err)
+	}
 }

@@ -62,15 +62,14 @@ reap() {
     [ -e "$f" ] || continue
     pid="$(basename "$f" .log)"
     case "$pid" in *[!0-9]*) continue ;; esac
-    # A pid in a stale log may have been reused: only this preview's own binary counts. (A binary
-    # that was rebuilt since reads "... (deleted)".)
-    exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
-    exe="${exe% (deleted)}"
+    # A pid in a stale log may have been reused: only this preview's own binary counts. The agent hides
+    # /proc/<pid>/exe from its user (it is not dumpable), so its first argument is read instead.
+    exe="$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/cmdline" | head -n 1 || true)"
     case "$exe" in "$bin"/studio-agent) kill "-$sig" "$pid" 2>/dev/null || true ;; esac
   done
   for p in /proc/[0-9]*; do
     [ -r "$p/environ" ] || continue
-    if tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qxF "STUDIO_AGENT_HOME=$agent_home"; then
+    if tr '\0' '\n' 2>/dev/null < "$p/environ" | grep -qxF "STUDIO_AGENT_HOME=$agent_home"; then
       kill "-$sig" "${p#/proc/}" 2>/dev/null || true
     fi
   done
