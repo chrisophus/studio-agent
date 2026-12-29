@@ -186,7 +186,7 @@ func TestNoticesGoOutOnlyWhenNobodyLooks(t *testing.T) {
 // The page's outbox keeps messages across a lost connection and posts them
 // in order. Its tests are JavaScript, run here when node is installed.
 func TestOutbox(t *testing.T) {
-	nodeJS(t, "testdata/outbox.test.js")
+	nodeJS(t, "testdata/outbox.test.mjs")
 }
 
 // nodeJS runs a page script's tests with node, when node is installed.
@@ -205,17 +205,19 @@ func nodeJS(t *testing.T, file string) {
 // A command's card shows a multi-line command as one line while it is shut,
 // and the whole command when it is opened.
 func TestCommandCollapsed(t *testing.T) {
-	nodeJS(t, "testdata/command.test.js")
+	nodeJS(t, "testdata/command.test.mjs")
 }
 
-// Finished commands and reasoning fold into a line that counts them.
-func TestFinishedWorkFolds(t *testing.T) {
-	nodeJS(t, "testdata/fold.test.js")
+// The part of the page that needs no browser (web/core) follows the hub's log:
+// it opens sessions, folds finished work, and handles steers, questions, forks
+// and commands.
+func TestSharedClient(t *testing.T) {
+	nodeJS(t, "testdata/client.test.mjs")
 }
 
 // The sessions picker lists running sessions and folds saved sessions away.
 func TestSessionPicker(t *testing.T) {
-	nodeJS(t, "testdata/sessions.test.js")
+	nodeJS(t, "testdata/sessions.test.mjs")
 }
 
 // A message posted twice with one key reaches the agent once: the page posts

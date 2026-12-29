@@ -1,8 +1,7 @@
 // Run by TestOutbox (go test) with node, when there is one.
-'use strict';
-const assert = require('node:assert');
-const { test } = require('node:test');
-const { makeOutbox } = require('../web/outbox.js');
+import assert from 'node:assert';
+import { test } from 'node:test';
+import { makeOutbox } from '../web/outbox.js';
 
 // rig is an outbox whose posts the test settles by hand.
 function rig() {
