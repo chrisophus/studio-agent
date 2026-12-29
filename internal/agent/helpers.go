@@ -256,6 +256,11 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		Instructions: "You were started by another agent to do one task. Your final reply is all it will see of your work."}
 	if parent != nil {
 		opts.Parent = parent.Meta.ID
+		// A session whose gate was turned off (the TUI's -yolo) turns it off
+		// for its sub-agents too, whatever the config says.
+		if parent.Meta.Confirm == ConfirmOff {
+			opts.Confirm = ConfirmOff
+		}
 	}
 	s, err := New(cfg, opts)
 	if err != nil {
