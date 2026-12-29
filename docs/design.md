@@ -591,6 +591,22 @@ out as `errorClass` in the ACP error's data and `error_class` in `run -json`'s
 result event. The decision model's client (internal/decide) has its own retry
 loop and uses the same classification.
 
+## Requirement: the web client's header acts on main
+
+Settings and actions in the page's shared header (the model button under the title, the menu's model and
+effort) are scoped to the main session (`st.sid`). A side-thread view (a fork or sub-agent) shows them as
+read-only text, never as a control: a control must show only when the shown session is the one it acts on.
+`cmd/studio-agent-web/testdata/header.test.js` checks this in a browser at 390x844 against the demo preview:
+in a fork there is no `.modelbtn` and the model is text; on main the button is there, its middle is hit by
+`document.elementFromPoint` over at least 32 px of height, the header is as high in both views, and a tap
+opens the model choice. The test is skipped without the preview's port and the host's playwright-core.
+
+## Review rule: merging
+
+Do not merge a pull request while its review is still running or has open findings, unless a waiver is
+recorded on the pull request. (#398 merged with its review open; the review then found a model button that
+changed main's model from a side thread's view.)
+
 ## The demo preview
 
 A sandbox's demo page is `studio-agent-web` with a model that needs no key (`.sandbox/start.sh`,

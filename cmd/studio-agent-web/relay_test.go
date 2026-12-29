@@ -297,3 +297,9 @@ func TestPagesOpeningOneSessionTogetherShareAnAgent(t *testing.T) {
 		t.Errorf("studio-agent share was run %d times, want once", h.starts)
 	}
 }
+
+// The model button in the header belongs to main: in a side thread the model is
+// text. Runs in a browser against the demo preview, when both are there.
+func TestHeaderControlsAtPhoneSize(t *testing.T) {
+	nodeJS(t, "testdata/header.test.js")
+}
