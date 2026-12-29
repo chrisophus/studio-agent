@@ -105,7 +105,8 @@ differ:
 
 - The agent is a `studio-agent share` child, the hub's own protocol, not
   `studio-agent share-acp`.
-- A `/fork` is always a sub-agent of the session; there are no side threads.
+- A fork is a view beside main, as on the web page; main is not held back
+  while it is on screen, and `/join` does not wait for a working fork.
 - An image over 3.75 MB is not attached to a message; the note says so.
 - `version` prints `studio-agent-tui <version> (typescript)`, the version
   of `package.json`.
