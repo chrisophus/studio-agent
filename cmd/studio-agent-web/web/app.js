@@ -1330,6 +1330,7 @@ function refresh() {
   drawChips();
 }
 
+let statusParts = null;
 function setStatus(text) {
   const s = $('status'), v = cur(), main = views.get(st.sid);
   const waits = [...perms.values()].some((q) => q.sid === shown);
@@ -1349,13 +1350,24 @@ function setStatus(text) {
       if (u && u.cost) after.push(money(u.cost.amount));
       if (m && main && main.opts.length) {
         // The model name is a button: a tap opens the menu on the model choice.
-        s.textContent = parts.length ? parts.join(' · ') + ' · ' : '';
-        const mb = h('button', 'modelbtn', m);
-        mb.type = 'button';
-        mb.setAttribute('aria-label', 'Change model and effort: ' + m);
-        mb.onclick = async () => { await openSheet(); const sel = $('model'); if (!sel.hidden && !$('settings').hidden) sel.focus(); };
-        s.appendChild(mb);
-        if (after.length) s.appendChild(document.createTextNode(' · ' + after.join(' · ')));
+        // The button node is kept between calls and only updated in place, so a
+        // status refresh in the middle of a tap or with focus on it loses neither.
+        if (!statusParts) {
+          const mb = h('button', 'modelbtn', '');
+          mb.type = 'button';
+          mb.onclick = async () => { await openSheet(); const sel = $('model'); if (!sel.hidden && !$('settings').hidden) sel.focus(); };
+          statusParts = { pre: document.createTextNode(''), btn: mb, post: document.createTextNode('') };
+        }
+        const sp = statusParts;
+        const pre = parts.length ? parts.join(' · ') + ' · ' : '';
+        if (sp.pre.data !== pre) sp.pre.data = pre;
+        if (sp.btn.textContent !== m) {
+          sp.btn.textContent = m;
+          sp.btn.setAttribute('aria-label', 'Change model and effort: ' + m);
+        }
+        const post = after.length ? ' · ' + after.join(' · ') : '';
+        if (sp.post.data !== post) sp.post.data = post;
+        if (sp.btn.parentNode !== s) s.replaceChildren(sp.pre, sp.btn, sp.post);
         s.classList.toggle('working', st.connected && live && (isBusy(v) || !!(v && v.phase)) && !waits);
         return;
       }
