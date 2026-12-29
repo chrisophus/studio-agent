@@ -1,8 +1,8 @@
+// @ts-check
 // A card's header shows a multi-line command as one line, as the TUI does:
 // its first line, the first line of the body when the first line only starts
 // a script (a heredoc, `python3 -`), and "(N lines)". A one-line command is
 // itself. A tap on the card shows the command as it was run.
-'use strict';
 
 // scriptStart matches a first line that only starts a script: a heredoc, or
 // an interpreter reading its program from stdin or an argument.
@@ -10,6 +10,7 @@ const scriptStart = /<<|\b(python3?|node|ruby|perl)\s+(-\S+\s+)*-(\s|$)|\b(ba|z)
 
 // bodyLine is the first line of a script that says what it does: not blank,
 // a comment, an import or the heredoc's end. '' when there is none.
+/** @param {string[]} lines */
 function bodyLine(lines) {
   for (let l of lines) {
     l = l.trim();
@@ -23,6 +24,7 @@ function bodyLine(lines) {
 
 // firstLine is the command's first line, cut to 120 characters with an
 // ellipsis, as the agent cuts a call's title.
+/** @param {string} command */
 function firstLine(command) {
   const lines = command.split('\n');
   const runes = Array.from(lines[0]);
@@ -31,7 +33,8 @@ function firstLine(command) {
   return { line, lines };
 }
 
-function collapsedCommand(command) {
+/** @param {string} command */
+export function collapsedCommand(command) {
   const { line, lines } = firstLine(command);
   if (lines.length < 2) return line;
   let out = line;
@@ -47,4 +50,3 @@ function collapsedCommand(command) {
   return out + ' (' + lines.length + ' lines)';
 }
 
-if (typeof module !== 'undefined') module.exports = { collapsedCommand };

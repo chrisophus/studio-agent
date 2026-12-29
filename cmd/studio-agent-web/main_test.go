@@ -532,7 +532,7 @@ func TestTailscaleIPsChildHoldsPipe(t *testing.T) {
 // The page and its files are served.
 func TestPageIsServed(t *testing.T) {
 	srv, _ := rig(t)
-	for _, path := range []string{"/", "/app.js", "/style.css"} {
+	for _, path := range []string{"/", "/app.js", "/core/client.js", "/style.css"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -613,16 +613,16 @@ func TestRestartedServerHasNewToken(t *testing.T) {
 // again at every connection. (There is no browser in the tests.)
 func TestPageUsesToken(t *testing.T) {
 	srv, _ := rig(t)
-	resp, err := http.Get(srv.URL + "/app.js")
+	resp, err := http.Get(srv.URL + "/link.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	js := string(b)
-	for _, want := range []string{"/api/info", "info.token", "/api/stream?token=", "path + '?token=' + encodeURIComponent(token)"} {
+	for _, want := range []string{"/api/info", "info.token", "/api/stream?token=", "/api/send?token=", "/api/call?token="} {
 		if !strings.Contains(js, want) {
-			t.Errorf("app.js lacks %q", want)
+			t.Errorf("link.js lacks %q", want)
 		}
 	}
 }
