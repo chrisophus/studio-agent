@@ -299,6 +299,9 @@ type Session struct {
 	// has started it.
 	browserMu sync.Mutex
 	browser   *sessionBrowser
+	// browserExited is how the last dead browser ended, kept (under browserMu)
+	// until a launch succeeds so a failed restart does not lose it.
+	browserExited string
 	// jobs are the background jobs `studio-agent job start` started, and
 	// what their watchers have to say.
 	jobsOnce sync.Once
@@ -1207,7 +1210,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 	if limit < 1 {
 		limit = config.DefaultMaxParallel
 	}
-	s.browserFor(ctx, calls, ev)
+	browserNote := s.browserFor(ctx, calls, ev)
 	env := s.env()
 	first := agentDir()
 	var started []int
@@ -1276,6 +1279,9 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					if note != "" {
 						out = note + "\n" + out
 					}
+				}
+				if browserNote != "" && i == started[0] {
+					out = browserNote + "\n" + out
 				}
 				outputs[i] = out
 				if ev.ToolEnd != nil {

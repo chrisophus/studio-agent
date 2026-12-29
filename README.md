@@ -1090,7 +1090,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `not_asked`, or `unattended`; `asked` with `asked_p` in sessions from before the second stage), `waited_seconds` (when the client was asked: from the question shown to the answer or cancel; not part of the command's `seconds`), for `model` the first stage's `p` and `threshold`, and, when the second stage ran, `ask_p`, `ask_threshold` and `facts` (also when the person was asked, so their answer can be compared with them), and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `mcp_signin` | an HTTP MCP server needs sign-in and the person was sent its address | `server` (never the address or a token) |
-| `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, and `error` when it did not start |
+| `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, `previous_exit` (how the browser it replaces ended, such as `signal: killed`, when one died) and `error` when it did not start |
 | `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
 
@@ -1300,6 +1300,18 @@ under `PLAYWRIGHT_BROWSERS_PATH`, then `/opt/ms-playwright`. When there is none
 (the error lists the paths looked in), or it does not start, the commands run
 as they would have, and the failure is a thought and a `browser` event. Its
 profile is `browser/` in the session directory and its output `browser.log`.
+
+If the browser dies, the next command that needs it starts another on the same
+profile, so a sign-in survives; only `DevToolsActivePort` and `Singleton*`, which
+a dead browser leaves, are removed first, and the new address is read from the
+new browser's own file. The agent is told in that command's output (or in
+`studio-agent browser`'s) that the browser started again and its page is gone.
+What is kept, checked with a real Chromium: a cookie with an expiry date
+(`Max-Age`/`Expires`) survives when the browser exits cleanly and when it is
+killed, if Chromium had saved it (it writes cookies in batches, so one set a
+few seconds before a kill can be lost). A cookie without an expiry date (a
+session cookie) is dropped by a clean exit and kept after a kill once saved,
+so do not rely on it.
 
 agent-browser works this way across commands. chrome-devtools-axi keeps its
 own state in the home directory, which the box empties after each command, so

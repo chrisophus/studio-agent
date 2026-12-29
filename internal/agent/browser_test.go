@@ -266,3 +266,159 @@ while :; do sleep 1; done`)
 		t.Errorf("processes with the profile %s still run after Close: %v", profile, left)
 	}
 }
+
+// A browser that dies and is started again keeps its profile, reads its own
+// port, and the agent is told its page is gone.
+func TestBrowserRelaunchKeepsProfileAndReadsItsOwnPort(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	bin := t.TempDir()
+	// The first run writes a file to the profile and listens on 4242. The
+	// second waits before it writes its port 4343, so a DevToolsActivePort left
+	// by the first would be read instead, and it fails when the first's
+	// Singleton lock is still there.
+	script := `#!/bin/sh
+for a in "$@"; do case $a in --user-data-dir=*) dir=${a#--user-data-dir=};; esac; done
+if [ -e "$dir/cookie" ]; then
+  # -L: the lock is a dangling symlink, which -e does not see.
+  if [ -e "$dir/SingletonLock" ] || [ -L "$dir/SingletonLock" ]; then exit 3; fi
+  sleep 1
+  printf '4343\n/devtools/browser/y\n' > "$dir/DevToolsActivePort"
+else
+  echo sign-in > "$dir/cookie"
+  ln -s host-1234 "$dir/SingletonLock"
+  printf '4242\n/devtools/browser/x\n' > "$dir/DevToolsActivePort"
+fi
+exec sleep 300
+`
+	if err := os.WriteFile(filepath.Join(bin, "chromium"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.Close)
+
+	url, started, err := s.ensureBrowser(context.Background())
+	if err != nil || !started || url != "http://127.0.0.1:4242" {
+		t.Fatalf("first start = %q, %v, %v", url, started, err)
+	}
+	first := s.browser
+	_ = syscall.Kill(-first.cmd.Process.Pid, syscall.SIGKILL)
+	<-first.done
+	if s.browserURL() != "" {
+		t.Fatal("a dead browser still has an address")
+	}
+
+	note := s.browserFor(context.Background(), []llm.ToolCall{{Command: "agent-browser open x"}}, Events{})
+	if got := s.browserURL(); got != "http://127.0.0.1:4343" {
+		t.Fatalf("restarted browser = %q, want the address from its own DevToolsActivePort", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(s.Dir, "browser", "cookie")); err != nil || string(b) != "sign-in\n" {
+		t.Errorf("the profile lost the first browser's file: %q, %v", b, err)
+	}
+	if !strings.Contains(note, "signal: killed") || !strings.Contains(note, "page you had open is gone") {
+		t.Errorf("note = %q, want the exit status and that the page is gone", note)
+	}
+	if s.browser == first {
+		t.Error("the dead browser was not replaced")
+	}
+}
+
+// A restart that fails must not lose how the dead browser ended: the next
+// successful start still reports it.
+func TestFailedRestartKeepsThePreviousExit(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	fakeChromium(t, "4242", "exec sleep 300")
+	goodPath := os.Getenv("PATH")
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.Close)
+	if _, _, err := s.ensureBrowser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b := s.browser
+	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+	<-b.done
+
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", t.TempDir())
+	oldDefault := playwrightDefault
+	playwrightDefault = t.TempDir()
+	t.Cleanup(func() { playwrightDefault = oldDefault })
+	if _, started, was, err := s.startBrowser(context.Background()); err == nil || started {
+		t.Fatalf("restart without a browser = %v, %v, %v; want an error", started, was, err)
+	}
+	t.Setenv("PATH", goodPath)
+	_, started, was, err := s.startBrowser(context.Background())
+	if err != nil || !started || !strings.Contains(was, "signal: killed") {
+		t.Errorf("second restart = %v, %q, %v; want started with the first exit status", started, was, err)
+	}
+	if s.browserExited != "" {
+		t.Errorf("browserExited = %q after a successful launch, want it cleared", s.browserExited)
+	}
+}
+
+func TestBrowserCommandSaysItWasStartedAgain(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	fakeChromium(t, "4242", "exec sleep 300")
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.Close)
+	if res := s.runBrowser(context.Background()); res.Error != "" || strings.Contains(res.Stdout, "started again") {
+		t.Fatalf("first: %+v", res)
+	}
+	b := s.browser
+	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+	<-b.done
+	res := s.runBrowser(context.Background())
+	if res.Error != "" || !strings.Contains(res.Stdout, "started again") || !strings.Contains(res.Stdout, "signal: killed") {
+		t.Errorf("second: %+v", res)
+	}
+}
+
+// A command in the box replaces the profile with a link to a directory the
+// agent can reach and the box cannot: starting the browser must not delete
+// the files there, and the profile becomes a real directory again.
+func TestBrowserProfileLinkIsReplacedNotFollowed(t *testing.T) {
+	sandboxed(t, Sandbox{})
+	fakeChromium(t, "4242", "exec sleep 300")
+	outside := evalOr(t.TempDir())
+	keep := []string{"SingletonLock", "SingletonCookie", "DevToolsActivePort"}
+	for _, n := range keep {
+		mustWrite(t, filepath.Join(outside, n), "host\n")
+	}
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.Close)
+	runIn(t, s, "rm -rf "+s.Dir+"/browser; ln -s "+outside+" "+s.Dir+"/browser")
+	if fi, err := os.Lstat(filepath.Join(s.Dir, "browser")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the box did not leave a link as the profile: %v, %v", fi, err)
+	}
+	// The fake browser is outside the box's view; start it without one.
+	DisableSandbox()
+	if _, started, err := s.ensureBrowser(context.Background()); err != nil || !started {
+		t.Fatalf("ensureBrowser = %v, %v", started, err)
+	}
+	for _, n := range keep {
+		if _, err := os.Lstat(filepath.Join(outside, n)); err != nil {
+			t.Errorf("%s outside the session was removed: %v", n, err)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(s.Dir, "browser")); err != nil || !fi.IsDir() {
+		t.Errorf("the profile is not a real directory: %v, %v", fi, err)
+	}
+}
+
+// A link swapped in after the check is not followed by the removal itself.
+func TestRemoveStaleProfileFilesDoesNotFollowALink(t *testing.T) {
+	session, outside := t.TempDir(), t.TempDir()
+	keep := []string{"SingletonLock", "SingletonCookie", "DevToolsActivePort"}
+	for _, n := range keep {
+		mustWrite(t, filepath.Join(outside, n), "host\n")
+	}
+	if err := os.Symlink(outside, filepath.Join(session, "browser")); err != nil {
+		t.Fatal(err)
+	}
+	removeStaleProfileFiles(session)
+	for _, n := range keep {
+		if _, err := os.Lstat(filepath.Join(outside, n)); err != nil {
+			t.Errorf("%s outside the session was removed: %v", n, err)
+		}
+	}
+}

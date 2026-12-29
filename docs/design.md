@@ -279,6 +279,14 @@ and left for when a second kind of background tool is needed: it brings back
 leftover processes, files changed between commands, and state carried between
 commands.
 
+If the browser dies, the next browser command starts another on the same
+profile, so what Chromium saved there (a sign-in) is kept. Only what a dead
+browser leaves that stops a new one or gives its old address
+(`DevToolsActivePort`, `Singleton*`) is removed, so the new address is always
+read from the new browser's own file. The model is told the browser started
+again, because the page it had open is gone, and the `browser` event records
+how the old one ended (`previous_exit`). Why it dies is not known yet.
+
 ## Background jobs, read by the decision model
 
 Background jobs are that second kind, built the browser's way rather than as a
