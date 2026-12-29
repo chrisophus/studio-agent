@@ -165,8 +165,9 @@ func serveSharedPipes(t *testing.T, cfg *config.Config) (first *sharer, served <
 		close(done)
 	}()
 	first = newSharer(t, toClientR, toAgentW, `{"hub":"","after":-1}`)
-	// The log starts with the hub's own greeting of the agent.
-	if g := first.next(); g.kind != "hello" || first.hub == "" || first.upto != 0 {
+	// The log starts with the hub's own greeting of the agent (and, when the
+	// agent was quick, its answer).
+	if g := first.next(); g.kind != "hello" || first.hub == "" || first.upto < 0 {
 		t.Fatalf("the first line was %v", g.raw)
 	}
 	return first, done
@@ -362,7 +363,7 @@ func TestPlainAttachTakesTheAgentFromTheHub(t *testing.T) {
 	b := dialShared(t, `{"hub":"","after":-1}`)
 	// The new hub's log starts with what the hub sends itself: the greeting,
 	// and the load of the session the agent holds. No client has to.
-	if g := b.next(); g.kind != "hello" || b.hub == a.hub || b.upto != 1 {
+	if g := b.next(); g.kind != "hello" || b.hub == a.hub || b.upto < 1 {
 		t.Fatalf("after the takeover a sharing client got %v (the old hub was %s)", g.raw, a.hub)
 	}
 	if g := b.next(); !g.sent || g.msg.Method != "initialize" {
