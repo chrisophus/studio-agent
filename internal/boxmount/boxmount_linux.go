@@ -15,9 +15,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// stage is where the helper mounts its tmpfs, in its own mount namespace. No
-// box has it, and nothing bwrap is given by name lies below it.
-const stage = "/sys"
+// stages are where the helper may mount its tmpfs, in its own mount namespace;
+// the first that exists is used, since inside another sandbox /sys may be
+// missing. Nothing bwrap is given by name lies below any of them.
+var stages = []string{"/sys", "/dev/shm", "/mnt", "/media", "/srv"}
+
+func findStage() (string, error) {
+	for _, d := range stages {
+		if fi, err := os.Lstat(d); err == nil && fi.IsDir() {
+			return d, nil
+		}
+	}
+	return "", fmt.Errorf("none of %s exists to build the mounts on", strings.Join(stages, ", "))
+}
 
 // Attach starts cmd, whose arguments begin with Argv's, in the namespaces the
 // helper needs. It keeps what cmd.SysProcAttr already holds.
@@ -54,7 +64,11 @@ func run(planJSON string, command []string) error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
 		return fmt.Errorf("making mounts private: %w", err)
 	}
-	if err := build(p.Ops); err != nil {
+	stage, err := findStage()
+	if err != nil {
+		return err
+	}
+	if err := build(stage, p.Ops); err != nil {
 		return err
 	}
 	argv := append([]string{"bwrap"}, p.Before...)
@@ -74,7 +88,7 @@ func run(planJSON string, command []string) error {
 }
 
 // build makes the mount tree of ops below stage.
-func build(ops []Op) error {
+func build(stage string, ops []Op) error {
 	// Every source is opened first, by its name on the host.
 	trees := make([]int, len(ops))
 	files := make([]bool, len(ops))

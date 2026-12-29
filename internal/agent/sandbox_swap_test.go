@@ -228,3 +228,25 @@ func TestSandboxToolsNotFoundThroughTheProject(t *testing.T) {
 		t.Error("the directory a project link leads to is in the box")
 	}
 }
+
+// The sandbox works inside another one, which may have no /sys: the test
+// binary runs one of the tests above there.
+func TestSandboxInsideAnotherSandbox(t *testing.T) {
+	if err := bwrapProbe(); err != nil {
+		t.Skip(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append(baseArgs(), "--ro-bind", exe, "/tmp/agent.test", "--ro-bind", dir, dir, "--chdir", dir, "--",
+		"/tmp/agent.test", "-test.run=^TestSandboxRefusesALinkedComponent$", "-test.v")
+	out, err := exec.Command("bwrap", args...).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestSandboxRefusesALinkedComponent") {
+		t.Errorf("%v: %s", err, out)
+	}
+}
