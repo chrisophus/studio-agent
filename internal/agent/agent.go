@@ -296,6 +296,9 @@ type Session struct {
 	// has started it.
 	browserMu sync.Mutex
 	browser   *sessionBrowser
+	// browserExited is how the last dead browser ended, kept (under browserMu)
+	// until a launch succeeds so a failed restart does not lose it.
+	browserExited string
 	// jobs are the background jobs `studio-agent job start` started, and
 	// what their watchers have to say.
 	jobsOnce sync.Once

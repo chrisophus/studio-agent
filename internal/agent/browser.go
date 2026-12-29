@@ -215,14 +215,18 @@ func (s *Session) startBrowser(ctx context.Context) (url string, started bool, w
 		case <-b.done:
 			// It died: start another. Anything it left running may hold the
 			// profile, so end that first.
-			was = b.exit
+			s.browserExited = b.exit
 			s.browser = nil
 			stopBrowser(b)
 		default:
 			return b.url, false, "", nil
 		}
 	}
+	was = s.browserExited
 	url, started, err = s.launchBrowser(ctx, env)
+	if err == nil {
+		s.browserExited = ""
+	}
 	return url, started, was, err
 }
 

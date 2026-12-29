@@ -321,6 +321,39 @@ exec sleep 300
 	}
 }
 
+// A restart that fails must not lose how the dead browser ended: the next
+// successful start still reports it.
+func TestFailedRestartKeepsThePreviousExit(t *testing.T) {
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	fakeChromium(t, "4242", "exec sleep 300")
+	goodPath := os.Getenv("PATH")
+	s := sandboxSession(t, t.TempDir())
+	t.Cleanup(s.Close)
+	if _, _, err := s.ensureBrowser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b := s.browser
+	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+	<-b.done
+
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", t.TempDir())
+	oldDefault := playwrightDefault
+	playwrightDefault = t.TempDir()
+	t.Cleanup(func() { playwrightDefault = oldDefault })
+	if _, started, was, err := s.startBrowser(context.Background()); err == nil || started {
+		t.Fatalf("restart without a browser = %v, %v, %v; want an error", started, was, err)
+	}
+	t.Setenv("PATH", goodPath)
+	_, started, was, err := s.startBrowser(context.Background())
+	if err != nil || !started || !strings.Contains(was, "signal: killed") {
+		t.Errorf("second restart = %v, %q, %v; want started with the first exit status", started, was, err)
+	}
+	if s.browserExited != "" {
+		t.Errorf("browserExited = %q after a successful launch, want it cleared", s.browserExited)
+	}
+}
+
 func TestBrowserCommandSaysItWasStartedAgain(t *testing.T) {
 	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
 	fakeChromium(t, "4242", "exec sleep 300")
