@@ -40,10 +40,8 @@ export function parseFlags(argv: string[]): Flags {
       f.rest = argv.slice(i + 1)
       break
     }
-    if (!a.startsWith("-") || a === "-") {
-      f.rest = argv.slice(i)
-      break
-    }
+    // The agent would read a bare word as the session to open; its flags come after --.
+    if (!a.startsWith("-") || a === "-") throw new Error(`unexpected argument ${JSON.stringify(a)}: the agent's flags go after --`)
     let name = a.replace(/^--?/, "")
     let value: string | undefined
     const eq = name.indexOf("=")

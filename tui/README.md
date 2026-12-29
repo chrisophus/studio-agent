@@ -1,7 +1,7 @@
-# studio-agent-tui, in TypeScript
+# studio-agent-tui
 
-A terminal client for studio-agent that is to replace the Go one in
-`cmd/studio-agent-tui`. It draws with OpenTUI and React, and shares its client
+The terminal client for studio-agent ("A terminal client" in the repository's
+README says what it does). It draws with OpenTUI and React, and shares its client
 rules (what the hub's log means, what a client sends) with the web client: the
 code in `../cmd/studio-agent-web/web/core` is imported as it is. It starts
 `studio-agent share [session] [agent flags...]` as a child and speaks the
@@ -16,7 +16,7 @@ through `--experimental-ffi`) and the packages:
 
 ```sh
 cd tui
-npm install
+npm ci
 src/main.ts [flags]          # or: npm start -- [flags]
 src/main.ts -hot             # loads the UI's code again when a file of it changes
 ```
@@ -86,7 +86,7 @@ One dash or two work for each flag. A wrong flag or `-mcp` value prints the
 usage and exits 2; an error after that prints `studio-agent-tui: <error>` and
 exits 1.
 
-As the Go client, it
+As the Go client did, it
 
 - keeps the last run's agent stderr in `<config dir>/studio-agent/tui-agent.log`
   (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support`
@@ -99,6 +99,9 @@ As the Go client, it
 - prints at exit what became of the session and how to continue it.
 
 ## What differs from the Go client
+
+It replaced a client in Go (Bubble Tea), `cmd/studio-agent-tui`. Where they
+differ:
 
 - The agent is a `studio-agent share` child, the hub's own protocol, not
   `studio-agent share-acp`.

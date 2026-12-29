@@ -1,6 +1,6 @@
 // The -mcp flag: MCP servers for the sessions this program starts, as JSON in
 // the shape of the config file's mcp_servers (one server, or a list). The
-// checks and the error texts are the Go client's (cmd/studio-agent-tui/mcp.go),
+// checks and the error texts are those of the Go client this one replaced,
 // so a mistake is told here and not by the agent later.
 
 type NameValue = { name: string; value: string }

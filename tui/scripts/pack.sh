@@ -9,13 +9,14 @@
 #                                         darwin-arm64, darwin-x64; its OpenTUI library is
 #                                         fetched with npm pack when it is not installed,
 #                                         and Bun fetches its runtime
+#   VERSION=1.2.3                         the version it reports (default: package.json's)
 #   BUN=/path/to/bun                      the bun to use (default: bun on PATH)
 set -eu
 cd "$(dirname "$0")/.."
 here=$(node -p 'process.platform + "-" + process.arch')
 target=${TARGET:-$here}
 out=${1:-dist/studio-agent-tui}
-version=$(node -p 'require("./package.json").version')
+version=${VERSION:-$(node -p 'require("./package.json").version')}
 lib=node_modules/@opentui/core-$target
 if [ ! -d "$lib" ]; then
   # npm installs only this platform's library; another's is unpacked beside it.

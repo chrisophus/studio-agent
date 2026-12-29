@@ -15,3 +15,20 @@ export function shortDir(dir: string, home = process.env.HOME ?? ""): string {
   if (runes.length > 40) d = "…" + runes.slice(-39).join("")
   return d
 }
+
+/**
+ * A command that starts with "cd <dir> && " (or "; ") split into the
+ * directory and the rest; dir is "" when it does not.
+ */
+export function splitCd(command: string): { dir: string; rest: string } {
+  if (!command.startsWith("cd ")) return { dir: "", rest: command }
+  const t = command.slice(3)
+  for (const sep of [" && ", "; "]) {
+    const at = t.indexOf(sep)
+    if (at < 0) continue
+    const d = t.slice(0, at)
+    const r = t.slice(at + sep.length)
+    if (d !== "" && !/[&;|]/.test(d) && r.trim() !== "") return { dir: d.replace(/^["']+|["']+$/g, ""), rest: r }
+  }
+  return { dir: "", rest: command }
+}

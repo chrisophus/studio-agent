@@ -424,14 +424,16 @@ it through a Unix socket that it opens at the detach.
 - `studio-agent attach <session>` bridges bytes between stdin/stdout and the
   socket, so the client needs no idea of homes or sockets. When no agent holds
   the session, it is plain `acp`.
-- The terminal client does not attach: it runs `studio-agent share-acp`,
-  `share`'s protocol behind an adapter (`internal/share/adapter.go`) that
-  speaks plain ACP on stdio, so a page and the TUI can have one session open
-  together (the hub is the agent's one client, and both read its log). The
-  adapter was chosen over teaching the TUI the protocol: the TUI's ACP
-  client is unchanged. It answers a `session/load` of a session the log shows
+- The terminal client does not attach: it runs `studio-agent share` and
+  speaks its protocol, as the web client's server does, so a page and the
+  terminal client can have one session open together (the hub is the agent's
+  one client, and both read its log). `studio-agent share-acp` is the same
+  behind an adapter (`internal/share/adapter.go`) that speaks plain ACP on
+  stdio, for a client that only knows ACP; the Go terminal client used it
+  until the TypeScript one (`tui/`) replaced it. The adapter answers a
+  `session/load` of a session the log shows
   open from the log, not by the agent, which would replay the history to
-  every client. It sends `bye` when the TUI quits without `k`: the agent
+  every client. A client sends `bye` when it quits without `k`: the agent
   then ends at once if no other client is joined (jobs and its own turns
   are stopped); if a prompt a client sent is unanswered it finishes that and
   then ends, jobs notwithstanding, unless a client joins first
@@ -468,15 +470,13 @@ See `docs/plans/detach.md` for the steps it was built in.
 
 ## Testing the TUI end to end
 
-Screen text depends on width and environment: the footer shortens a long
-directory to its last 40 characters, lines wrap, and `~` stands for home. An e2e
-test therefore waits for a stable fragment, such as `filepath.Base(dir)` of a
-`t.TempDir()`, and checks exact values (the full path) in the model's state
-(`m.sessionCwd`). `TestWaitForTakesNoFullTempPath` fails a test that waits for a
-full temporary path, and pre-push and CI run `./cmd/studio-agent-tui/` with a
-`TMPDIR` of 60 or more characters so a test that depends on a short one fails.
-When a change truncates, wraps or elides displayed text, search the tests for
-assertions on the untruncated value and fix them in the same change.
+The terminal client's tests are in `tui/test` and run with `npm test` there
+(CI's `tui` job). Most draw the real screen into a test renderer against a
+stand-in for `studio-agent share` whose log the test writes (`test/fake.ts`,
+`test/rig.ts`); `test/e2e.test.ts` runs the client's link against the agent
+built from this checkout and a scripted model. Screen text depends on width
+and environment: the status line shortens a long directory, lines wrap, and
+`~` stands for home, so a test waits for a stable fragment, not a full path.
 
 ## Principle: transcript messages are compared through sameJSON
 

@@ -218,3 +218,8 @@ test("the exit lines are the Go client's", () => {
   assert.equal(exitLine("s", { pid: 9, viewers: 2 }, { kept: false, died: false }), "session: s, still running for 2 other client(s) (pid 9), which keeps it: -resume s joins it, `studio-agent stop s` ends it")
   assert.equal(exitLine("s", { stopped: true }, { kept: false, died: false }), "session: s (continue with -resume s)")
 })
+
+test("a bare word among the flags is refused: the agent would take it for a session", () => {
+  assert.throws(() => parseFlags(["-C", "/x", "version"]), /unexpected argument "version"/)
+  assert.deepEqual(parseFlags(["--", "--sandbox"]).rest, ["--sandbox"])
+})

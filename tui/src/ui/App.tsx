@@ -4,7 +4,7 @@ import { useKeyboard, useRenderer } from "@opentui/react"
 import type { Link } from "../link.ts"
 import { foldRows, type Entry } from "../core.ts"
 import { shortDir } from "../text.ts"
-import { EntryView, FoldLine } from "./Entry.tsx"
+import { callDirs, EntryView, FoldLine } from "./Entry.tsx"
 import { Question } from "./Question.tsx"
 import { Activity } from "./Activity.tsx"
 import { QuitBox, quitStops } from "./QuitBox.tsx"
@@ -38,6 +38,7 @@ export function App({ link, quit }: AppProps) {
   const v = client.cur
   const entries: readonly Entry[] = v ? v.entries : []
   const rows = useMemo(() => foldRows(entries), [entries])
+  const dirs = useMemo(() => callDirs(entries), [entries])
   const questions = entries.filter((e): e is Extract<Entry, { kind: "perm" }> => e.kind === "perm" && e.answer === undefined)
   const question = questions[0]
   const status = client.status
@@ -74,7 +75,8 @@ export function App({ link, quit }: AppProps) {
     } else if (k.ctrl && k.name === "o") setExpanded((x) => !x)
     else if (k.ctrl && k.name === "b") {
       k.preventDefault() // not also the input's cursor left
-      if (busy) void client.background()
+      // The jobs are main's: in a sub-agent's view it only pages up.
+      if (busy && client.shown === client.sid) void client.background()
       else scroll.current?.scrollBy(-0.9, "viewport")
     } else if (k.name === "pageup") scroll.current?.scrollBy(-0.9, "viewport")
     else if (k.name === "pagedown" || (k.ctrl && k.name === "f")) {
@@ -90,9 +92,9 @@ export function App({ link, quit }: AppProps) {
       <scrollbox ref={scroll} stickyScroll stickyStart="bottom" style={{ flexGrow: 1, flexShrink: 1, contentOptions: { paddingLeft: 1, paddingRight: 1 } }}>
         {rows.map((r) =>
           r.entry ? (
-            <EntryView key={r.entry.id} entry={r.entry} open={expanded} style={style} cwd={client.cwd} live={r.entry === last && !!v?.busy} />
+            <EntryView key={r.entry.id} entry={r.entry} open={expanded} style={style} cwd={client.cwd} live={r.entry === last && !!v?.busy} where={dirs.get(r.entry.id)} main={!v || v.sid === client.sid} />
           ) : expanded ? (
-            r.fold.map((e) => <EntryView key={e.id} entry={e} open style={style} cwd={client.cwd} />)
+            r.fold.map((e) => <EntryView key={e.id} entry={e} open style={style} cwd={client.cwd} where={dirs.get(e.id)} main={!v || v.sid === client.sid} />)
           ) : (
             <FoldLine key={"f" + r.fold[0]!.id} line={r.line} />
           ),

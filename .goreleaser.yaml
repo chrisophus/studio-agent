@@ -13,14 +13,6 @@ builds:
     goos: [linux, darwin]
     goarch: [amd64, arm64]
 
-  - id: studio-agent-tui
-    main: ./cmd/studio-agent-tui
-    binary: studio-agent-tui
-    env:
-      - CGO_ENABLED=0
-    goos: [linux, darwin]
-    goarch: [amd64, arm64]
-
   - id: studio-agent-web
     main: ./cmd/studio-agent-web
     binary: studio-agent-web
@@ -37,14 +29,6 @@ archives:
     files:
       - README.md
 
-  # The terminal client has its own archive, which install.sh also fetches.
-  - id: studio-agent-tui
-    ids: [studio-agent-tui]
-    formats: [tar.gz]
-    name_template: "studio-agent-tui_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files:
-      - README.md
-
   # The web client has its own archive too; install.sh does not fetch it.
   - id: studio-agent-web
     ids: [studio-agent-web]
@@ -53,8 +37,17 @@ archives:
     files:
       - README.md
 
+# The terminal client is TypeScript, packed with Bun before GoReleaser runs
+# (tui/scripts/release.sh, in release.yml): its archives, which install.sh
+# also fetches, are added to the release and to checksums.txt here.
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: ./tui/dist/release/studio-agent-tui_*.tar.gz
+
+release:
+  extra_files:
+    - glob: ./tui/dist/release/studio-agent-tui_*.tar.gz
 
 changelog:
   sort: asc

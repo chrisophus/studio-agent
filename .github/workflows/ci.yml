@@ -55,19 +55,6 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Test
         run: go test -race -count=1 ./...
-      # Screen text depends on width and environment: the footer shortens a long
-      # directory, so a test that waits for a full t.TempDir() path passes only
-      # where the temporary directory is short. Run the TUI tests with a long one.
-      - name: TUI tests with a long TMPDIR
-        run: |
-          # Pad to 60 characters, no more: a unix socket path under it must
-          # stay within 108 bytes.
-          long="$RUNNER_TEMP"
-          pad=$((59 - ${#long}))
-          if [ "$pad" -ge 1 ]; then long="$long/$(printf '%*s' "$pad" '' | tr ' ' x)"; fi
-          mkdir -p "$long"
-          [ "${#long}" -ge 60 ]
-          TMPDIR="$long" go test -count=1 ./cmd/studio-agent-tui/
       - name: GoReleaser config
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
@@ -103,3 +90,14 @@ jobs:
         run: npm run check
       - name: Test
         run: npm test
+      # What a release does with it: packed into one file with Bun, which must start.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - name: Pack
+        run: |
+          VERSION=1.2.3 scripts/pack.sh
+          [ "$(dist/studio-agent-tui version)" = "studio-agent-tui 1.2.3 (typescript)" ]
+          # Another platform's file: its OpenTUI library and Bun's runtime are fetched.
+          TARGET=darwin-arm64 scripts/pack.sh dist/darwin
+          file dist/darwin | grep -q 'Mach-O 64-bit.*arm64'

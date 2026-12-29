@@ -86,7 +86,7 @@ func TestCommand(t *testing.T) {
 // do not know to studio-agent, so without the command they would start.
 func TestEveryProgramHasTheCommand(t *testing.T) {
 	dir := t.TempDir()
-	for _, p := range []string{"studio-agent", "studio-agent-tui", "studio-agent-web"} {
+	for _, p := range []string{"studio-agent", "studio-agent-web"} {
 		bin := filepath.Join(dir, p)
 		if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/"+p).CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", p, err, out)
