@@ -95,6 +95,12 @@ export class Client extends Read {
     this.connected = false;
     this.opening = false;
     this.detachedElsewhere = false;
+    // What a session this client starts is given. Someone is typing: the
+    // agent may ask before a destructive command.
+    /** @type {Record<string, any>} */
+    this.newMeta = { confirm: 'destructive', mode: 'interactive' };
+    /** The MCP servers of the sessions it starts and forks. @type {any[]} */
+    this.mcpServers = [];
     /** Set by the shell from the hub's hello: it does not do the shared steps itself. */
     this.oldHub = false;
     this.epoch = 0; // counts logs; what was asked under an older one is dropped
@@ -202,11 +208,7 @@ export class Client extends Read {
   newSession(cwd) {
     this.opening = true;
     this.want.newCwd = '';
-    this.request('session/new', {
-      cwd, mcpServers: [],
-      // Someone is typing: the agent may ask before a destructive command.
-      _meta: { confirm: 'destructive', mode: 'interactive' },
-    });
+    this.request('session/new', { cwd, mcpServers: this.mcpServers, _meta: this.newMeta });
     this.opening = false;
   }
 
@@ -408,7 +410,7 @@ export class Client extends Read {
   fork(message) {
     if (!this.canFork) { this.main.note('this agent cannot fork a session'); return; }
     this.request('session/fork', {
-      sessionId: this.sid, cwd: this.cwd, mcpServers: [],
+      sessionId: this.sid, cwd: this.cwd, mcpServers: this.mcpServers,
       // then: the hub sends the fork its first prompt, the task, when it is made.
       _meta: { sideThread: true, asSub: !!this.caps.subs, task: message, then: message ? 'prompt' : undefined },
     });

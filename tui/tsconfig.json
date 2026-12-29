@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ESNext", "module": "NodeNext", "moduleResolution": "NodeNext", "lib": ["ESNext", "DOM"], "types": ["node"],
+    "jsx": "react-jsx", "jsxImportSource": "@opentui/react",
+    "strict": true, "skipLibCheck": true, "noEmit": true,
+    "allowJs": true, "checkJs": false,
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true
+  },
+  "include": ["src", "test"]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "studio-agent-tui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "src/main.ts",
+    "check": "tsc",
+    "test": "node --experimental-ffi --disable-warning=ExperimentalWarning --test --test-force-exit test/*.test.ts",
+    "pack": "scripts/pack.sh"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.9.19",
+    "@opentui/react": "^0.9.19",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "typescript": "^5.9.3"
+  }
+}
