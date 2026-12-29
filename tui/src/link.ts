@@ -198,6 +198,24 @@ export function connect(o: Options): Link {
     changed()
   }
 
+  /** Cancels the turns of main and its forks that run, and waits a while for their answers. */
+  function cancelTurns(wait = 3000): Promise<void> {
+    const running = () => [...client.views.values()].filter((v) => !v.over && v.pending > 0 && (v.sid === client.sid || v.fork))
+    const turns = running()
+    if (!turns.length) return Promise.resolve()
+    for (const v of turns) client.notify("session/cancel", { sessionId: v.sid })
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        listeners.delete(look)
+        resolve()
+      }
+      const look = () => void (!running().length || over ? done() : 0)
+      const timer = setTimeout(done, wait)
+      listeners.add(look)
+    })
+  }
+
   client.want.newCwd = o.resume ? "" : o.cwd
   start(o.resume ?? "")
 
@@ -223,10 +241,14 @@ export function connect(o: Options): Link {
     started,
     stderr: () => stderr.trim(),
     pid: () => child?.pid,
-    leave(stop) {
+    async leave(stop) {
+      // Quitting to stop it all ends the turns of main and of its forks
+      // first: the agent answers a prompt before it ends, so a turn left to
+      // run would keep it going.
+      if (stop && !over && child?.exitCode === null) await cancelTurns()
       const kid = child
       gen++ // what it says from here on is not shown
-      if (!kid || kid.exitCode !== null || over) return Promise.resolve(undefined)
+      if (!kid || kid.exitCode !== null || over) return undefined
       return new Promise<Left | undefined>((resolve) => {
         const done = (l: Left | undefined) => {
           clearTimeout(timer)

@@ -150,7 +150,6 @@ func TestGitCallsUseTheHelper(t *testing.T) {
 	checkNoDirectGit(t, ".", skip)
 	checkNoDirectGit(t, filepath.Join("..", "acpserver"), nil)
 	// The clients work in the same directory, outside the box.
-	checkNoDirectGit(t, filepath.Join("..", "..", "cmd", "studio-agent-tui"), nil)
 	checkNoDirectGit(t, filepath.Join("..", "..", "cmd", "studio-agent-web"), nil)
 }
 

@@ -451,8 +451,8 @@ studio-agent stats -autosub [-autosub-calls 4] [-autosub-model claude-haiku-5-5]
 studio-agent edit <file> [-all] [-sep M]      # replace an exact text; old, =======, new on stdin
 studio-agent acp --sandbox                    # run the model's commands inside bubblewrap (also on run; see "Using it outside the studio")
 studio-agent attach <session>                 # acp, through the agent kept running for the session if there is one (see "Keeping the agent running")
-studio-agent share [session]                  # an agent several clients use together (see "Sharing one agent")
-studio-agent share-acp [session]              # acp, on an agent shared with others: what the terminal client uses
+studio-agent share [session]                  # an agent several clients use together (see "Sharing one agent"): what the terminal client uses
+studio-agent share-acp [session]              # acp, on an agent shared with others, for a client that only speaks acp
 studio-agent stop <session>                   # end the agent kept running for the session
 ```
 
@@ -1893,99 +1893,130 @@ files like `/etc/sandbox-studio/env` or `/etc/redline/env`. Name them with
 ## A terminal client
 
 `studio-agent-tui` is a terminal client for people. It is a separate program
-(`cmd/studio-agent-tui`, Bubble Tea) that starts `studio-agent share-acp` and
-talks to it over the Agent Client Protocol, as Sandbox Studio does. The agent
-is shared (see "Sharing one agent"): a page of the web client can open the
-same session while the TUI is on it, and the other way round, and neither
-ends the other. A prompt sent from either shows in both, and so does the
-reply; a permission question answered in one goes away in the other. It finds `studio-agent` beside itself, else on `PATH` (`-agent`
-names one).
+in TypeScript (`tui/`) that draws with OpenTUI and React. It shares its rules
+with the web client: what the agent's log means and what a client sends are
+the code in `cmd/studio-agent-web/web/core`, imported as it is. It starts
+`studio-agent share [session]` as a child and speaks the hub's protocol over
+its stdin and stdout (see "Sharing one agent"). So the agent is shared: a page
+of the web client can open the same session while the TUI is on it, and the
+other way round, and neither ends the other. A prompt sent from either shows
+in both, and so does the reply; a permission question answered in one goes
+away in the other.
+
+A release has it packed with Bun into one file per platform: the runtime, the
+code and OpenTUI's native library, so it needs neither Node nor the source.
+That file looks for `studio-agent` beside itself, then on `PATH`. From a clone
+it runs from source with Node 26, which runs the `.ts` files as they are and
+OpenTUI's native library through `--experimental-ffi`; it then takes
+`studio-agent` from `PATH`. `-agent` names one either way. `tui/README.md`
+says how to test it, pack it, and reload its UI's code while it runs (`-hot`).
 
 ```sh
-go build -o bin/studio-agent-tui ./cmd/studio-agent-tui
+cd tui && npm ci && npm start -- [flags]     # from source
 studio-agent-tui [-C dir] [-tier tier] [-yolo] [-mcp json] [-resume id|dir] [-agent path] [-- acp flags]
 studio-agent-tui -list
+studio-agent-tui version [-json]
 ```
 
-Flags after `--` go to `studio-agent share-acp` (the agent's acp flags), so `studio-agent-tui -- --sandbox`
-boxes the commands. On leaving it prints the session id; `-resume <id>`
-continues that session and shows its conversation again. It works for a
-session started by any driver (`studio-agent run`, `studio-agent` interactive,
-Sandbox Studio), not only the TUI's own. `-resume` takes the id (the name of
-the session's directory) or that directory's path, as `run` prints it.
-The session keeps the directory it started in: the status bar shows it, and a
-`-C` that differs is ignored with a note.
+Flags after `--` go to `studio-agent share`, which takes the agent's acp
+flags, so `studio-agent-tui -- --sandbox` boxes the commands. `-mcp json` adds
+an MCP server, in the config file's `mcp_servers` shape (an object or a list),
+to the sessions the program starts; it may be repeated, and a later server of
+the same name wins. One dash or two work for each flag. A wrong flag or `-mcp`
+value prints the usage and exits 2.
+
+On leaving it prints the session id and how to continue it
+(`session: <id> (continue with -resume <id>)`); `-resume <id>` continues that
+session and shows its conversation again. It works for a session started by any driver (`studio-agent run`,
+`studio-agent` interactive, Sandbox Studio), not only the TUI's own.
+`-resume` takes the id (the name of the session's directory) or that
+directory's path, as `run` prints it. The session keeps the directory it
+started in: the status line shows it, and a `-C` that differs is not taken,
+with a note.
 
 `-yolo` turns the confirm gate off for the sessions the program starts (the
 first one and those of `/clear`): every command runs without asking,
 destructive ones too, those of sub-agents included, and no decision model is
-asked about them. A note at the
-start says so. The setting is saved with the session, so a session started
-with `-yolo` still asks nothing when it is resumed without it, and `-yolo` with
-`-resume` is refused. A session opened with `/resume` keeps its own setting.
-`studio-agent-tui -yolo -- --sandbox` keeps the commands in a box.
+asked about them. A note in each such session says so. The setting is saved
+with the session, so a session started with `-yolo` still asks nothing when it
+is resumed without it, and `-yolo` with `-resume` is refused. A session opened
+with `/resume` keeps its own setting. `studio-agent-tui -yolo -- --sandbox`
+keeps the commands in a box.
 
 To find an id: the `session:` line `run` and the TUI print at exit;
 `studio-agent-tui -list`, which prints each session's id, last change and
-title, newest first, and exits; or `$STUDIO_AGENT_SESSION` inside a command the
-agent runs (the path of its session directory; its last part is the id).
+title, newest first, with `(running, pid N)` when an agent holds it, and exits
+(it asks an agent of its own, a plain `studio-agent acp`); or
+`$STUDIO_AGENT_SESSION` inside a command the agent runs (the path of its
+session directory; its last part is the id).
 
 It shows the reply as it streams, reasoning dimmed, each command with its
 output as it comes (the last 8 lines; `ctrl+o` for all), the files the command
-changed as a colored diff (the first 20 lines; `ctrl+o` for all), and a status line with
-the context size and the cost. Finished commands and reasoning fold into
-one dim line each run, such as
-`▸ 6 commands (1 failed), 9 thoughts (ctrl+o shows them)`, as soon as the next
-command, thought or reply starts, so your prompts, the replies and the command
-that runs stand out. A command you run with `!` shows until your next message. A command that starts with
-`cd <dir> && ` shows without it, and the directory is named after the
-command, dim (`in <dir>`), only when it is not where the command before ran;
-A multi-line command is one line: its first line, the first line of the body when that only starts a script (a heredoc, `python3 -`), and `(N lines)`; `ctrl+o` shows commands as they were run, in full. The "Allow this command?" box shows 10 lines of a long command and says how many more; `ctrl+o` shows more, up to the height of the terminal. It starts sessions with `confirm: destructive`
-and `mode: interactive`, so a command that looks destructive is put to you in a
-box: `y` or `enter` allows it once, `a` allows that command for the session,
-`n` or `esc` rejects it (or press the option's number). `enter` answers only
-once the box has been up for 0.7 seconds with no other key pressed, so an
-enter meant to send the message you were typing does not allow a command you
-did not read.
+changed as a colored diff (the first 20 lines of a command's diffs; `ctrl+o`
+for all), and a status line with the context size and the cost. Finished
+commands and reasoning fold into one dim line each run, such as
+`▸ 6 commands (1 failed), 9 thoughts (ctrl+o shows them)`, as soon as
+something comes after them, so your prompts, the replies and the command that
+runs stand out. A command you run with `!` is not folded, like your messages.
+A command that starts with `cd <dir> && ` (or `cd <dir>; `) shows without it,
+and the directory is named after the command, dim (`in <dir>`), only when it
+is not where the command before ran. A multi-line command is one line: its
+first line, the first line of the body when that only starts a script (a
+heredoc, `python3 -`), and `(N lines)`; `ctrl+o` shows commands as they were
+run, in full. Under the conversation one line says what goes on: `Working…`
+with the time and the tokens written so far while a turn runs, `? Waiting for
+your answer` while a question waits, and `Worked for 1m 05s · done 3:04 PM`
+after.
+
+It starts sessions with `confirm: destructive` and `mode: interactive`, so a
+command that looks destructive is put to you in a box. The box shows 10 lines
+of a long question and says how many more; `ctrl+o` shows up to 200. `y` or
+`enter` allows it once, `a` allows that command for the session, `n` or `esc`
+rejects it (or press the option's number), and `ctrl+c` stops the turn.
+`enter` answers only once the box has been up for 0.7 seconds with no other
+key pressed, so an enter meant to send the message you were typing does not
+allow a command you did not read.
 
 | key | does |
 | --- | --- |
-| `enter` | send; while the agent works, the message steers it: it waits above the input on a dim `queued:` line of its own (the newest four show; older ones are counted) until the model reads it, then shows in the conversation marked `(steer)` |
+| `enter` | send; while the agent works, the message steers it: it shows in the conversation with a dim line `queued: the agent reads it at its next step (↑ takes it back)` until the model reads it, then moves to where the model read it, marked `(steer)`. One the turn ended before the model read it is marked `runs next` |
 | `shift+enter` | a new line, in a terminal that reports the key (the kitty keyboard protocol: Ghostty, kitty, WezTerm, iTerm2 and others). Elsewhere, and often through a terminal multiplexer, the terminal sends the same byte as for `enter`, which sends |
 | `alt+enter`, `ctrl+j` | a new line in any terminal |
 | `ctrl+u` / `ctrl+k` | delete to the start / end of the line, as in a shell and Claude Code; at the start / end of a line, the line break, so holding the key clears a pasted block |
-| `esc` | stop the turn (`ctrl+c` does too, and leaves when idle) |
-| `ctrl+b` | while the agent on screen works (main, or the fork or sub-agent being viewed): move the commands it is waiting on to background jobs (idle: page up) |
-| `ctrl+o` | show everything: finished commands and reasoning, and all of each command's output and diffs, whole multi-line commands, and a long "Allow this command?" in full (again: back to folded work and the last 8 lines) |
-| `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when you have been away 3 minutes after a turn ended (the terminal lost focus, or, if it does not report focus, no key pressed), while the prompt cache is still warm, and shown as a `recap:` note when you come back |
-| `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a turn ends with a reply; typing hides it and emptying the input brings it back; sending something else drops it, and after 5 unused in a row it is asked every other turn until one is used) |
+| `esc` | stop the turn of the conversation on screen (`ctrl+c` does too, and leaves when idle) |
+| `ctrl+b` | while main works and is on screen: move the commands it is waiting on to background jobs. Otherwise, and in a sub-agent's view, page up |
+| `ctrl+o` | show everything: finished commands and reasoning, all of each command's output and diffs, whole commands with their `cd`, and up to 200 lines of a question (again: back to folded work and the last 8 lines) |
+| `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when no key has been pressed for 3 minutes after a main turn ended (not one that ended in an error), while the prompt cache is still warm (it stops looking 4.5 minutes after the turn ended). It shows as a `recap:` note, or at your next key if it came while you were away |
+| `tab` / `→` | in an empty input: take the suggested next message shown there (`_studio-agent/suggest`, asked when a main turn ends with a reply; typing hides it and emptying the input brings it back; sending something else drops it, and after 5 unused in a row it is asked every other turn until one is used) |
 | `pgup` / `pgdn` | scroll (`ctrl+f` pages down too) |
-| `up` / `down` | with something queued here, `up` on the input's first row takes it back, as in Claude Code: every message the model has not read yet comes back into the input together, one a line, above what is typed there, to edit and send again as one message, or clear (a message the model has read already is too late, and a note says so); with no message waiting, a `/join` waiting for a fork's turn or a `/fork` waiting for the turn to end comes back instead. esc (or `ctrl+c`) stopping a turn also brings its queued messages back into the input. Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list below the input (enter switches to an agent or opens a job, up from the top or esc closes); elsewhere they scroll |
-| `/agents` | list the sub-agents and switch to one (below) |
-| `/jobs` | open the agents and jobs list; `/jobs all` includes the finished jobs |
+| `up` / `down` | with a message queued here, `up` on the input's first row takes back every message the model has not read yet: they come back into the input, one a line, the oldest on top, above what is typed there, to edit and send again as one message, or clear (a message the model has read already is too late, and a note says so). Otherwise, in an empty or one-row input: walk the messages you sent (the unsent draft comes back past the newest; kept in `tui-history` in the user config directory, last 500). `down` from an empty input opens the agents and jobs list when there is something in it (enter switches to an agent or opens a job, up from the top or esc closes). Arrows the input has no use for scroll the conversation by a line |
+| `/agents [n\|main]` | list the sub-agents and jobs and switch to one (below) |
+| `/jobs [all]` | open the agents and jobs list; `all` includes the finished jobs. With no jobs it says so |
 | `/model [tier] [keep]` | no argument: a list of the `model` option's values (current one marked; up/down, enter sets and trims the context, `k` sets and keeps it, esc closes). With a tier: set it; `keep` sends `_meta.trim: false`. The note shows the trim result. Values complete after a space |
-| `/effort [value]` | the same for the `effort` option |
+| `/effort [value]` | the same for the `effort` option, without `k` |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
 | `/mcp [server]` | the session's MCP servers, one line each: transport, `started` with its tool count, `failed` with why, or `not started yet` (they start with the first prompt; a failure also shows then as a thought). With a server, its tools and their descriptions (`_studio-agent/mcp`) |
 | `!<command>` | run a shell command yourself, with no model call, like `!` in Claude Code (`_studio-agent/run`). It runs in the session's directory the way the model's commands do (`--sandbox`, the environment, the output cap, the timeout and `ctrl+b` apply; esc stops it), is shown as a command in the transcript, and skips the confirm gate, since you wrote it. The model reads the command and its output with your next message. A bare `!` says what to type. While a turn runs (or another `!` command, or a compaction) the line is refused with a note and stays in the input; send it when the work is done. Not available in a sub-agent's view |
-| `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting`, then a note gives the sizes and cost |
+| `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting context…`, then a note gives the sizes and cost |
 | (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
-| `@<name>` | complete the path of a file in the session's directory (git's files and untracked ones, without the ignored). `up`/`down` choose, `tab` or `enter` takes it, and the plain path goes into the message |
+| `@<name>` | complete the path of a file in the session's directory (git's files and untracked ones, without the ignored, from `_studio-agent/files`; with an agent that has no list, the files under the directory, hidden ones left out). `up`/`down` choose, `tab` or `enter` takes it, and the plain path goes into the message, quoted when it has a space |
 | `/undo` | put back the files the last turn changed; again, the turn before it (see "Undo") |
-| `/resume [all\|id]` | go to another session: a list of this directory's sessions, newest first (`all`: of every directory), or the one named. The session on screen is closed and stays on disk, and a note says how to return to it. Refused while a turn or a sub-agent works and with a fork open; background jobs of the session left are stopped. A session another running agent holds is not opened; the note gives the command that joins it. Old commands show without their diffs, which are not kept |
-| `/clear` | new session in the same directory with the same model and effort; the old one stays on disk and the note gives its id. Refused while the agent works, and in a side thread |
-| `/fork [message]` | follow a side thought: copies the session (`session/fork`) and shows the copy, a side thread, from then on (the status line says `side thread`, a note gives both ids); a message is sent to the copy. The session it came from stays open as it was. While that one works it goes on, its updates stay with it, a note says when its turn ends, and the side thread starts from its last completed step (see "Forking a session that is working") |
-| (sub-agents on) | `/fork [message]` is then a sub-agent: the copy (`session/fork` with `_meta.asSub`, `_meta.task`) is listed with `/agents` as `fork: <message>` (between turns `idle, /join brings it back, /quit drops it`, with no turn count, since its turns would include its parent's), the message starts its turn, and the session on screen stays where it is. A fork refused because the session is waiting on a running command is queued and runs when the turn ends. In the fork (`/agents <n>`), or in main when it is the only open fork, `/join [what to bring]` adds its note to the main conversation, ends the fork (`session/close`; it leaves the agents list at once, keeping the other agents' numbers, and `/agents <n>` then only says it has ended and how to `-resume` it) and returns to main. `/join` while the fork works waits for its turn to end (`up` takes it back; esc stopping the fork puts it back in the input instead of running it). `/quit` in a fork ends the fork without a note, takes it off the list the same way and returns to main (in another sub-agent it only says `/main` goes back); `/quit` in main quits |
-| `/join [what to bring]` | only in a side thread made with `/fork` (or in a session with one open fork among its agents), when it is idle: the agent writes a short note of the side thread and adds it to the conversation it came from (`_studio-agent/join`), which is shown again with the note; its next message reads it, or its running turn takes it as a steer. A side thread that did nothing returns without a model call. The side thread's session then ends (`session/close`); its files stay on disk, so `-resume <id>` continues it. Anywhere else `/join` says there is no fork to join; if the agent refuses (the original was deleted), the note says why and the side thread stays on screen |
+| `/resume [all\|id]` | go to another session: a list of this directory's sessions, the running ones first, then the others, newest first (`all`: of every directory), or the one named. Each session has an agent of its own: the TUI starts `studio-agent share <id>`, which joins the agent that holds the session (marked `(running)` in the list) or starts one, and tells the old agent bye, so it ends unless another client has it open. The old session stays on disk, and a line above the input gives the `/resume` that returns to it. Refused, with a list, while main's turn or a sub-agent works, a fork is open or a job runs |
+| `/clear` | a new session in the same directory with the same model and effort, in another agent, as `/resume` does; the old one stays on disk and a line above the input gives its `/resume`. Refused while the agent works or something runs, as `/resume` is |
+| `/fork [message]` | follow a side thought: copies the session (`session/fork` with `_meta.asSub`, `_meta.task`) into a sub-agent and switches to it. A note in main says `agent 3 started: forked from this conversation`, with `(from its last completed step)` when main was working. The message, if any, starts the fork's turn. `/agents` lists it as `agent 3 · idle, /join brings it back, /quit drops it · $0.00 · fork: <message>` between turns (no turn count, since its turns would include its parent's). With an agent that cannot fork, it says so |
+| `/join [what to bring]` | in a fork when it is idle, or in main when it has only one open fork: the agent writes a short note of the fork (`_studio-agent/join`) and adds it to main as `agent 3 joined ($0.02):` and the note; main's next message reads it, or its running turn takes it as a steer. A fork that did nothing returns without a model call (`agent 3 added nothing; it has ended`). The fork then ends (`session/close`): it leaves the agents list, the other agents keep their numbers, and the TUI returns to main. Its files stay on disk, and `/agents 3` says it has ended and gives the `-resume` that continues it. While the fork works `/join` is refused with a note; with no fork it says there is none to join, and with several, to switch to one. If the agent refuses, the note says why and the fork stays |
+| `/quit`, `/exit` | in main: leave (below). In a fork: stop its turn and end it without a note, as `/join` does. In another sub-agent's view it says `/main` goes back |
+| `/help` | the keys and the TUI's own commands in a box, plus one line with the number of skills. `/help` and `/quit` work even while connecting or with no session |
+| `/<skill>` | loads a skill. Typing `/` shows up to 8 of the TUI's commands and the agent's skills (from its `available_commands_update`) above the input box; one matches when what follows `/` is contained anywhere in its name (case ignored), names that start with it first. The list is a window that follows the choice, with a last line `… N more`. `tab` completes the one match, or the longest prefix the matches share when it adds to what is typed; up and down choose, and enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
 
-The status line shows the model (without `claude-`) and the effort (not when
-`default`) after the state: `ready · opus-5-5 high · context 42k/300k · $0.31`,
-kept current from `config_option_update`. With an agent that offers no config
-options or does not declare the context methods, the matching command says so.
-| `/help`, `/quit` | show this list and the TUI's own commands in a box (plus one line with the number of skills); leave. Both work even while connecting or with no session |
-| `/<skill>` | loads a skill. The agent sends its skills (manual-only ones too) as an `available_commands_update` (after the `session/new` response, again with the session's first prompt, and before the `session/load` response); typing `/` shows up to 8 matching commands above the input box; a command matches when what follows `/` is contained anywhere in its name (case ignored), names that start with it first. The list sits above the input box (a window that follows the choice, with a last line "… N more"). Tab completes the first match or the longest common prefix, up and down choose, enter on a chosen entry completes it without sending. The agent turns a prompt starting with `/<skill>` into "Follow the skill <name>: read <SKILL.md> first. <rest>"; a `/word` that is no skill is sent as typed |
+The status line shows the state, the model (without `claude-`, with the effort
+when it is not `default`), the session's directory, the context and the cost:
+`ready · opus-5-5 high · ~/src/app · context 42k/300k · $0.31`, kept current
+from `config_option_update` and `usage_update`. With an agent that offers no
+config options or does not report its context, the matching command says so.
 
-A message typed while the session is still starting, or after it failed to start, stays in the input box and a note says why it was not sent.
+A message typed while the agent is still starting, or after it ended, stays in
+the input box and a line above it says why it was not sent.
 
 `ctrl+b` sends the agent the ACP extension request `_studio-agent/background`
 (`{"sessionId": ...}`, answered with `{"count": n}`). Each command the session
@@ -1994,92 +2025,90 @@ started with `studio-agent job start`: it is not killed when the turn ends or
 its timeout passes, the model gets the output so far and the job's id, and is
 told when it exits. With no free job slot the command stays in the foreground.
 
-While background jobs run, a dim line under the input box names them
-(`job 1: sleep 120`, or `jobs: 1: sleep 120 · 2: make test` for several); it is gone when none run. The
-TUI asks the agent every 2 seconds (`_studio-agent/jobs`, below).
+The hub asks the agent for the session's sub-agents and jobs every 2 seconds
+and tells its clients when they change. A dim line under the status line
+names what can be switched to or opened: `main` and each sub-agent while the
+session has any, `job 1` for each running job, and `jobs` when some have
+finished. The one on screen is highlighted, and those at work are marked `●`.
 
-The agents and jobs list (`down` from an empty input) also lists the session's jobs:
-`job 1 · running · 1m5s · make test`. Enter
-on one opens its details: state, runtime, command, watch, log path and the
-end of its output in a box (as many lines as fit, up to 20; the whole output
-is in the log), refreshed each second. `x` stops a running job, `←` goes back
-to the list, and `esc`, `enter` or `space` close both. A job leaves the list
-once it has ended, the agent has been given its end (no notice of it waits) and
-the turn that got the news has ended, as a finished sub-agent does; a job the
-user stops leaves as soon as it stops. A running job, and one whose end the
-agent has not heard, stay. A line `… 2 finished jobs (/jobs all)` counts the
-others, and `/jobs all` lists them again (`/jobs` hides them). Nothing is lost:
-the log stays, and `studio-agent job wait <id>` works. A job the user stops
-does not start a turn; the agent is told with the next message
-(`job 1 ...: stopped by the user`). The TUI gets the jobs from
-`_studio-agent/jobs` with `"details": true` (and `"output": true` for the open
-job), which adds `"details"`: a list of `{id, name, command, watch, state`
-(`running`, `exited` or `stopped`)`, exit, seconds, draining, done, log, output}`, `done` being what the
-list above hides (every client gets the agent's answer; the web client keeps
-such jobs behind its `jobs` chip);
-it stops one with `_studio-agent/job_stop` `{"sessionId", "id"}`. With an
-agent that has no details, jobs are listed but cannot be opened.
+The agents and jobs list (`/agents`, `/jobs`, or `down` from an empty input)
+has a line for main, one for each sub-agent and fork
+(`agent 1 · done · 4 turns · $0.03 · <task>`), and one for each running job
+(`job 1 · running · 65s · make test`). Enter or `→` on a job opens its
+details: state, runtime, command, watch, log path and the end of its output
+in a box (as many lines as fit, up to 20; the whole output is in the log),
+asked for again each second. `x` stops a running job, `←` goes back to the
+list, and `esc`, `enter` or `space` close it. A line
+`… 2 finished jobs (/jobs all)` counts the others, and `/jobs all` lists them
+too. Nothing is lost: the log stays, and `studio-agent job wait <id>` works. A
+job the user stops does not start a turn; the agent is told with the next
+message (`job 1 ...: stopped by the user`). The TUI gets a job's details from
+`_studio-agent/jobs` with `"details": true` and `"output": true`, and stops one
+with `_studio-agent/job_stop` `{"sessionId", "id"}`.
 
-Sub-agents. The TUI sends `clientCapabilities._meta.subSessions: true` in
-`initialize`; when the agent names `_studio-agent/subs` in its reply's `_meta`
-(see "Sub-agents as sessions"), the TUI polls it on the jobs tick and:
+Sub-agents (see "Sub-agents as sessions"):
 
-- shows a dim line under the input box while sub-agents run:
-  `agent 1: <task> · agent 2: <task>`. Numbers are the order they started in
-  the session and never change;
-- keeps a transcript for each sub-agent, routing updates by session id, and
-  marks each start and end in the main transcript (`agent 1 started: <task>`,
-  `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`);
-- The TUI keeps the agent's stderr of the last run in `tui-agent.log` next to `tui-history`, and names it when the agent fails. When the agent process ends, the error on screen includes the last lines of its stderr (and the log path if they are cut). A kept or shared agent's stderr moves to `<home>/agents/<pid>.log` at its start; the error names that file when it holds something, and an agent that ends removes it when it is empty. Each helper request writes `helper_start` and `helper_end` (with why it ended) to `events.jsonl`.
-- `/agents` lists `main` and each sub-agent (number, state, turns, cost, task)
-  above the input box: up and down choose, enter switches, esc closes.
-  `/agents <n>` switches straight to sub-agent n; `/agents main` or `/main`
-  goes back. With no sub-agents it says so. A sub-agent that has finished
-  leaves the list when main's turn ends (main has its result by then), and so
-  does a finished one reported while main is idle (from an agent kept from an
-  earlier client); it keeps its number, `/agents <n>` still opens it, and it is
-  listed again if it runs again. Forks, sub-agents you have messaged and the
-  one on screen stay;
-- in a sub-agent's view the status line starts with `agent 2 ·`, the input
-  placeholder names who the message goes to, and the context and cost are that
-  session's. Enter steers the sub-agent while it runs and starts a new turn once
-  it has ended; `esc` (and `ctrl+c`) stop that sub-agent, not the main turn.
-  `ctrl+b` and the jobs line concern the main session only, and `ctrl+b` is
-  ignored here;
-- switches to main when the main session asks for permission, and when the main
-  turn ends while a sub-agent is on screen the status line says `main is ready`.
+- numbers are the order they started in the session and never change. Main's
+  conversation marks each start and end (`agent 1 started: <task>`,
+  `agent 1 done · 4 turns · $0.03`, or `failed`, `stopped`), and the TUI keeps
+  a conversation for each sub-agent, routing updates by session id;
+- `/agents` lists `main`, each sub-agent (number, state, turns, cost, task)
+  and the jobs above the input box: up and down choose, enter switches, esc
+  (or up from the top) closes. `/agents <n>` switches straight to sub-agent n;
+  `/agents main` or `/main` goes back. With none it says so. A finished
+  sub-agent stays on the list, with its state, for as long as the agent
+  reports it; a fork leaves it once it is joined or dropped;
+- in a sub-agent's view the status line starts with `agent 2 ·`, the working
+  line names it, the input's placeholder names it when it is idle, and the
+  context and cost are that session's. Enter steers the sub-agent while it
+  runs and starts a new turn once it has ended; `esc` (and `ctrl+c`) stop that
+  sub-agent, not the main turn. `ctrl+b` only pages up, and the commands that
+  concern the session (`/compact`, `/model`, `/undo` and the like) say they
+  apply to main;
+- when a session asks for permission, the TUI switches to it.
 
-Without the method none of this is shown, and the TUI behaves as before.
+The agent's stderr of the last run is kept in `tui-agent.log` next to
+`tui-history` (`-list` does not touch it). When the agent ends, the error on
+screen includes the last 8 lines of its stderr, and so do the lines printed at
+exit, which name the log when they are cut. A kept or shared agent's stderr
+moves to `<home>/agents/<pid>.log` at its start; the lines printed at exit name
+that file when it holds something, and an agent that ends removes it when it
+is empty. Each helper request writes `helper_start` and `helper_end` (with why
+it ended) to `events.jsonl`.
+
+It tells the terminal what the agent is doing with OSC 7501 (`idle`,
+`working`, `done`, `blocked` on a permission question, `error`), unless
+`STUDIO_AGENT_STATUS=0` or stdout is not a terminal, and how to resume the
+session with OSC 7577 when `OSC7577_TOKEN` is set; both are taken back at
+exit.
 
 Quitting (`/quit` in main, `ctrl+c` when idle, `ctrl+d` in an empty input)
 stops whatever still runs: main's turn, sub-agents at work, forks not joined
-(with the `-resume` that continues each), and the session's jobs (the TUI asks
-the agent which are running: `_studio-agent/jobs`, answered with
-`{"jobs": ["job 1: make test", ...]}`). If any of these are there, a box lists
-them first: `y` quits and stops it all, `k` keeps it running, `n` or `esc`
-stays. With `k` the agent goes on without the TUI (`_studio-agent/detach`; see
-"Keeping the agent running"), and the TUI prints the session's id and the
-agent's pid on its way out. `-resume <session>` attaches to that agent again:
-the conversation so far, then the rest of the turn as it runs.
-`studio-agent stop <session>` ends it. `-list` marks such sessions
-`(running, pid N)`. The agent is shared, so quitting with `y` ends it only if
-no other client (a page, another TUI) has the session open; otherwise it goes
-on for them, and the TUI says so on its way out with the pid. `-list` still
-starts a plain `acp`.
+(with the `-resume` that continues each), and the session's running jobs. If
+any of these are there, a box lists them first: `y` quits and stops it all, `k`
+keeps it running, `n` or `esc` stays. With `k` the TUI leaves without a word to
+the hub, so the agent goes on (see "Keeping the agent running"), and the TUI
+prints the session's id and the agent's pid on its way out. `ctrl+q` leaves the
+same way at once, even when the UI has failed. `-resume <session>` attaches to
+that agent again: the conversation so far, then the rest of the turn as it
+runs. `studio-agent stop <session>` ends it. `-list` marks such sessions
+`(running, pid N)`.
 
-Quitting with `y` first sends `session/cancel` for main and for each fork with
-a turn running, then closes the agent's input, so the turn ends at once and
-the agent does not wait for it. A message queued behind that turn (a steer
-the model had not read) is not lost: it is saved with the session
-(`meta.json`, `queued`), and when the session is resumed the agent runs a turn
-for it. The resumed TUI shows the message as a user message when that turn
-reads it, once, before the answer.
+Quitting with `y`, or with nothing running, first sends `session/cancel` for
+main and for each fork with a turn running and waits up to 3 seconds for those
+turns to end. Then it tells the hub bye: the agent ends, stopping its jobs and
+sub-agents, unless another client (a page, another TUI) has the session open;
+then it goes on for them, and the TUI says so on its way out with the pid. A
+turn still not ended by then is finished first, and then the agent ends; the
+TUI says that too. A message queued behind a turn (a steer the model had not
+read) is not lost: it is saved with the session (`meta.json`, `queued`) and
+queued again when the session is loaded.
 
-`install.sh` installs it. Each release also has it in its own archive,
-`studio-agent-tui_<version>_<os>_<arch>.tar.gz`; or build it from a clone, or
-`go install github.com/chrisophus/studio-agent/cmd/studio-agent-tui@latest`. Its
-tests (`cmd/studio-agent-tui`) run the real agent in process behind the real
-program, against the scripted model.
+`install.sh` installs it (`STUDIO_AGENT_TUI=0` leaves it out). Each release
+also has it in its own archive, `studio-agent-tui_<version>_<os>_<arch>.tar.gz`.
+Its tests (`tui/test`) run the screen against a fake hub, and one builds the
+real agent and runs a session through the program's link against the scripted
+model.
 
 ### Undo
 
@@ -2109,16 +2138,6 @@ The last 20 turns that changed files can be undone, newest first, also after
 - A turn is not recorded when the repository has more than 50 MB of untracked files,
   when git takes over 15 seconds, or with `STUDIO_AGENT_NO_DIFF` set; `/undo`
   then says why if there is no earlier turn to undo.
-
-### The TypeScript client
-
-`tui/` holds a TypeScript rewrite of this client, meant to replace it: OpenTUI
-and React on Node 26, packed into one file with Bun. It shares the web
-client's rules (`cmd/studio-agent-web/web/core`), starts `studio-agent share`
-and speaks the hub's protocol, and takes the same flags. The differences: a
-`/fork` is always a sub-agent, an image over 3.75 MB is not attached, and
-`version` says `(typescript)`. `tui/README.md` says how to run it from
-source, test it and pack it.
 
 ## A web client
 
@@ -2295,6 +2314,8 @@ From a clone:
 ```sh
 go build -o bin/studio-agent ./cmd/studio-agent
 go test -race ./...
+(cd tui && npm ci && npm run check && npm test)   # the terminal client, Node 26
+scripts/dev.sh                                    # both from this checkout, run
 ```
 
 Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
@@ -2304,7 +2325,9 @@ CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build` and
 `go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
 hosted `ubuntu-24.04` runner. It installs bubblewrap and allows unprivileged
 user namespaces, then fails if any `--sandbox` test skipped. It also runs
-`goreleaser check`, so a broken `.goreleaser.yaml` fails a pull request.
+`goreleaser check`, so a broken `.goreleaser.yaml` fails a pull request. A
+second job, `tui`, checks the terminal client's types, runs its tests, packs
+it with Bun as a release does, and starts the packed file.
 
 ### Releases
 
@@ -2318,6 +2341,14 @@ needed: Go stamps the tag into the build info of a build from a clean checkout
 at the tag, so `studio-agent version` prints it (see "Version"). To try it
 locally: `goreleaser release --snapshot --clean` (the snapshot version is a
 pseudo-version, and `modified` while the tree has uncommitted changes).
+
+The terminal client is TypeScript, so GoReleaser does not build it. Before
+GoReleaser runs, the workflow checks and tests it and runs
+`tui/scripts/release.sh <version>`, which packs it with Bun into one file per
+platform (the runtime, the code and OpenTUI's native library; about 150 to 180 MB,
+75 to 85 MB as an archive) and makes `studio-agent-tui_<version>_<os>_<arch>.tar.gz`
+of each. GoReleaser adds those to the release and to `checksums.txt`
+(`extra_files`). `studio-agent-tui version` prints the tag's version.
 
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a

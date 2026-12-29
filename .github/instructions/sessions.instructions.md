@@ -1,6 +1,6 @@
 ---
 description: Opening, resuming, loading and holding a session
-applyTo: "internal/agent/held.go,internal/agent/agent.go,internal/acpserver/**,cmd/studio-agent/**,cmd/studio-agent-tui/resume.go"
+applyTo: "internal/agent/held.go,internal/agent/agent.go,internal/acpserver/**,cmd/studio-agent/**"
 ---
 A session that a live agent holds is refused by every entry point that opens
 it to write, through `agent.LoadForWrite`. The error names the holder's pid and
