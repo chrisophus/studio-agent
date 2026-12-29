@@ -41,8 +41,16 @@ export const commands = [
   { name: 'context', description: 'What the context holds' },
   { name: 'recap', description: 'A sentence or two on what the session is doing' },
   { name: 'background', description: 'Move the running commands to background jobs' },
-  { name: 'clear', description: 'A new session in the same directory' },
+  { name: 'clear', description: 'A new session in the same directory, with the same model and effort' },
+  { name: 'model', hint: '[value] [keep]', description: 'Show or set the model; keep keeps the context as it is' },
+  { name: 'effort', hint: '[value]', description: 'Show or set the effort' },
+  { name: 'mcp', hint: '[server]', description: "The session's MCP servers, or the tools of one" },
+  { name: 'undo', description: 'Put back the files the last turn changed (again: the turn before it)' },
 ];
+
+// The commands that act on the main session, refused in a sub-agent's view.
+const mainOnly = ['model', 'effort', 'context', 'mcp', 'compact', 'recap', 'undo', 'clear', 'fork', 'background'];
+const onMain = 'this applies to the main session; /main switches back';
 
 /** @param {any} id */
 const keyOf = (id) => JSON.stringify(id);
@@ -68,6 +76,8 @@ class Read {
   skills = [];
   /** The requests in the log the agent has not answered yet. @type {Map<string, any>} */
   reqs = new Map();
+  /** A setting's value when a change of it was sent, by the request's key. @type {Map<string, string>} */
+  before = new Map();
   /** @type {Map<string, Conversation>} */
   views = new Map();
   shown = '';
@@ -91,7 +101,8 @@ export class Client extends Read {
     this.defaultCwd = '';
     // What this client is after once the agent answers: a session to open, or
     // a directory to start one in; and the session to show then.
-    this.want = { session: '', newCwd: '', show: '' };
+    // settings: the model and effort a new session is given once it opens.
+    this.want = { session: '', newCwd: '', show: '', settings: /** @type {Record<string, string> | null} */ (null) };
     this.connected = false;
     this.opening = false;
     this.detachedElsewhere = false;
@@ -173,8 +184,17 @@ export class Client extends Read {
   /** Answers a permission question. @param {string} key @param {string} optionId */
   answer(key, optionId) { this.send({ jsonrpc: '2.0', id: JSON.parse(key), result: { outcome: { outcome: 'selected', optionId } } }); }
 
-  /** @param {string} configId 'model' or 'effort' @param {string} value */
-  setOption(configId, value) { this.request('session/set_config_option', { sessionId: this.sid, configId, value }); }
+  /**
+   * Sets the main session's model or effort. A model change trims the
+   * context to suit the new model unless keep.
+   * @param {string} configId 'model' or 'effort' @param {string} value @param {boolean} [keep]
+   */
+  setOption(configId, value, keep = false) {
+    /** @type {any} */
+    const params = { sessionId: this.sid, configId, value };
+    if (keep && configId === 'model') params._meta = { trim: false };
+    this.request('session/set_config_option', params);
+  }
 
   // ---- opening a session ---
 
@@ -269,6 +289,24 @@ export class Client extends Read {
       case '_studio-agent/join':
         this.view(p.sessionId).phase = 'writing a note for main';
         break;
+      case '_studio-agent/undo':
+        this.view(p.sessionId).phase = 'undoing';
+        break;
+      case '_studio-agent/run': {
+        // A command the person runs is a turn of theirs: it shows as their
+        // line, then as a command, and the session works until it ends.
+        const v = this.view(p.sessionId);
+        v.endStream();
+        v.add({ kind: 'user', parts: [{ type: 'text', text: '!' + (p.command || '') }] });
+        v.pending++;
+        if (this.mine(msg.id)) this.hooks.jump();
+        break;
+      }
+      case 'session/set_config_option': {
+        const o = option(this.view(p.sessionId).options, p.configId);
+        this.before.set(keyOf(msg.id), o ? String(o.currentValue ?? '') : '');
+        break;
+      }
     }
     this.hooks.changed();
   }
@@ -280,7 +318,7 @@ export class Client extends Read {
       const req = this.reqs.get(keyOf(msg.id));
       if (!req) return;
       this.reqs.delete(keyOf(msg.id));
-      const err = msg.error ? Object.assign(new Error(msg.error.message), { data: msg.error.data }) : null;
+      const err = msg.error ? Object.assign(new Error(msg.error.message), { code: msg.error.code, data: msg.error.data }) : null;
       this.reply(req, msg.result || {}, err);
       this.hooks.changed();
       return;
@@ -346,6 +384,7 @@ export class Client extends Read {
         if (err) { this.hooks.alert('Could not start a session:\n' + errText(err)); this.hooks.pick(); return; }
         this.cwd = p.cwd || '';
         this.opened(r.sessionId, r);
+        if (own) this.keepSettings();
         break;
       case 'session/prompt': {
         const v = this.view(p.sessionId);
@@ -355,14 +394,26 @@ export class Client extends Read {
         break;
       }
       case 'session/set_config_option': {
-        const v = this.view(p.sessionId);
+        const v = this.view(p.sessionId), from = this.before.get(keyOf(req.id)) || '';
+        this.before.delete(keyOf(req.id));
         if (err) { v.note(errText(err), true); break; }
         v.options = r.configOptions || v.options;
-        let text = p.configId + ': ' + (p.configId === 'model' ? modelLabel(v.options) : p.value);
-        const t = r._meta && r._meta.trim;
-        if (t && t.before) text += ' · context ' + kTokens(t.before) + ' → ' + kTokens(t.after);
-        v.note(text);
+        v.note(settingText(p, from, v.options, r._meta && r._meta.trim));
         this.hooks.settings();
+        break;
+      }
+      case '_studio-agent/undo': {
+        const v = this.view(p.sessionId);
+        v.phase = '';
+        v.note(err ? errText(err) : undoText(r), !!err);
+        break;
+      }
+      case '_studio-agent/run': {
+        const v = this.view(p.sessionId);
+        v.pending = Math.max(0, v.pending - 1);
+        v.turnEnded();
+        if (err && err.code === -32601) v.note('this agent cannot run commands for you');
+        else if (err) v.note(errText(err), true);
         break;
       }
       case '_studio-agent/compact': {
@@ -503,11 +554,29 @@ export class Client extends Read {
 
   // ---- the client's own commands ---
 
-  /** Runs one of the client's own commands; false for any other text. @param {string} text */
+  /**
+   * Runs one of the client's own commands, or a "!" line; false for any
+   * other text.
+   * @param {string} text
+   */
   command(text) {
+    const v = this.cur, main = this.main;
+    const away = !!v && v.sid !== this.sid; // a sub-agent or a fork is on screen
+    if (text.startsWith('!')) {
+      if (away) v.note(onMain);
+      else this.shellLine(text.slice(1).trim());
+      this.hooks.changed();
+      return true;
+    }
     const m = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(text);
     if (!m || !commands.some((c) => c.name === m[1])) return false;
-    const rest = (m[2] || '').trim(), v = this.cur, main = this.main;
+    const rest = (m[2] || '').trim();
+    // A fork is joined from its own view; a sub-agent's view has none of these.
+    if (away && (mainOnly.includes(m[1]) || (m[1] === 'join' && !v.fork))) {
+      v.note(onMain);
+      this.hooks.changed();
+      return true;
+    }
     switch (m[1]) {
       case 'fork': this.fork(rest); break;
       case 'join': this.join(rest); break;
@@ -529,11 +598,91 @@ export class Client extends Read {
       case 'background': this.background(); break;
       case 'clear':
         if (main.busy) main.note('the session is working; /clear when the turn ends');
-        else this.startNew(this.cwd);
+        else {
+          const o = main.options, model = option(o, 'model'), effort = option(o, 'effort');
+          /** @type {Record<string, string>} */
+          const keep = {};
+          if (model && model.currentValue) keep.model = String(model.currentValue);
+          if (effort && effort.currentValue) keep.effort = String(effort.currentValue);
+          this.want.settings = keep;
+          this.startNew(this.cwd);
+        }
+        break;
+      case 'model': case 'effort': this.setting(m[1], rest); break;
+      case 'mcp': this.mcp(rest); break;
+      case 'undo':
+        if (!this.caps.undo) main.note('this agent cannot undo');
+        else if (main.busy || main.phase) main.note('the session is working; undo when the turn ends');
+        else this.request('_studio-agent/undo', { sessionId: this.sid });
         break;
     }
     this.hooks.changed();
     return true;
+  }
+
+  /** Why the model or the effort cannot be changed now; '' when it can. @param {string} kind */
+  settingRefusal(kind) {
+    const main = this.main, o = option(main.options, kind);
+    if (!o || !(o.options || []).length) return 'this agent has no ' + kind + ' option';
+    if (main.busy) return 'the session is working; change the ' + kind + ' when the turn ends';
+    return '';
+  }
+
+  /**
+   * /model and /effort: with a value, sets it; without one, says what it is.
+   * A model is named by its value, its id or the end of its name; "keep" after
+   * it keeps the context as it is.
+   * @param {string} kind @param {string} rest
+   */
+  setting(kind, rest) {
+    const main = this.main, why = this.settingRefusal(kind);
+    if (why) { main.note(why); return; }
+    const o = /** @type {Option} */ (option(main.options, kind)), vals = o.options || [];
+    const have = vals.map((x) => x.value).join(', ');
+    if (!rest) { main.note(kind + ': ' + (kind === 'model' ? modelId(vals, String(o.currentValue)) : o.currentValue) + ' (have ' + have + ')'); return; }
+    let arg = rest, keep = false;
+    if (kind === 'model' && / keep$/.test(rest)) { arg = rest.slice(0, -5).trim(); keep = true; }
+    const val = vals.find((x) => x.value === arg) ||
+      (kind === 'model' ? vals.find((x) => modelId(vals, x.value) === arg || x.name.endsWith(': ' + arg)) : undefined);
+    if (!val) { main.note('no ' + kind + ' "' + arg + '" (have ' + have + ')'); return; }
+    this.setOption(kind, val.value, keep);
+  }
+
+  // keepSettings gives a session started by /clear the model and effort of
+  // the one before, keeping its (empty) context.
+  keepSettings() {
+    const keep = this.want.settings;
+    this.want.settings = null;
+    if (!keep) return;
+    for (const [kind, value] of Object.entries(keep)) {
+      const o = option(this.main.options, kind);
+      if (o && o.currentValue !== value && (o.options || []).some((x) => x.value === value)) this.setOption(kind, value, true);
+    }
+  }
+
+  /**
+   * A command the person types after "!", run by the agent in the session's
+   * directory with no model call. Its output shows as a command; the model
+   * reads it with the next message.
+   * @param {string} command
+   */
+  shellLine(command) {
+    const main = this.main;
+    if (!command) main.note('type a command after !, for example !ls');
+    else if (main.busy || main.phase) main.note('the session is working; run the command when it is done');
+    else this.request('_studio-agent/run', { sessionId: this.sid, command });
+  }
+
+  /** The session's MCP servers, or with a name the tools of that one. @param {string} server */
+  async mcp(server) {
+    const v = this.main;
+    try {
+      const r = await this.hooks.call('_studio-agent/mcp', server ? { sessionId: this.sid, server } : { sessionId: this.sid });
+      v.note(mcpText(r.servers || []));
+    } catch (err) {
+      v.note(errText(err), true);
+    }
+    this.hooks.changed();
   }
 
   async recap() {
@@ -542,9 +691,11 @@ export class Client extends Read {
     const wait = v.note('asking for a recap…');
     try {
       const r = await this.hooks.call('_studio-agent/recap', { sessionId: this.sid, force: true });
-      v.renote(wait, r.text ? 'recap: ' + r.text : 'no recap' + (r.skipped ? ' (' + r.skipped + ')' : ''));
+      if (r.text) v.renote(wait, 'recap: ' + r.text);
+      else if (r.skipped === 'busy') v.renote(wait, 'no recap while the agent works; /recap again when the turn ends');
+      else v.renote(wait, r.skipped ? 'no recap: ' + r.skipped : 'nothing to recap yet');
     } catch (err) {
-      v.renote(wait, errText(err), true);
+      v.renote(wait, 'recap failed: ' + errText(err), true);
     }
     this.hooks.changed();
   }
@@ -633,9 +784,9 @@ export class Client extends Read {
     return { model: option(main.options, 'model'), effort: option(main.options, 'effort'), locked: main.busy };
   }
 
-  /** The sessions to pick from, the running ones first. */
-  async sessions() {
-    const l = await this.hooks.call('session/list', {});
+  /** The sessions to pick from, the running ones first; with cwd, only those of that directory. @param {string} [cwd] */
+  async sessions(cwd) {
+    const l = await this.hooks.call('session/list', cwd ? { cwd } : {});
     /** @type {any[]} */
     const all = l.sessions || [];
     /** @param {any} s */
@@ -643,14 +794,14 @@ export class Client extends Read {
     return { running: all.filter(runs), saved: all.filter((s) => !runs(s)) };
   }
 
-  /** One job with its output; undefined when it is gone. @param {string} id */
+  /** One job with its output; undefined when it is gone. @param {string | number} id */
   async job(id) {
     const r = await this.hooks.call('_studio-agent/jobs', { sessionId: this.sid, details: true, output: true });
-    return (r.details || []).find((/** @type {any} */ x) => x.id === id);
+    return (r.details || []).find((/** @type {any} */ x) => String(x.id) === String(id));
   }
 
-  /** @param {string} id */
-  stopJob(id) { return this.hooks.call('_studio-agent/job_stop', { sessionId: this.sid, id }); }
+  /** The agent numbers its jobs. @param {string | number} id */
+  stopJob(id) { return this.hooks.call('_studio-agent/job_stop', { sessionId: this.sid, id: /^\d+$/.test(String(id)) ? Number(id) : id }); }
 
   /** What the context holds: lines of a name and a value, the parts with their share of what is used. */
   async contextReport() {
@@ -670,3 +821,61 @@ export class Client extends Read {
     return rows;
   }
 }
+
+/** A model's id: its name after the tier, without "claude-". @param {{ value: string, name: string }[]} vals @param {string} value */
+function modelId(vals, value) {
+  const v = vals.find((x) => x.value === value);
+  if (!v) return value;
+  const at = v.name.indexOf(': ');
+  return (at < 0 ? v.name : v.name.slice(at + 2)).replace(/^claude-/, '');
+}
+
+/**
+ * The note for a setting changed: from what to what, and what became of the
+ * context.
+ * @param {any} p the request's params @param {string} from @param {Option[]} options @param {any} trim
+ */
+function settingText(p, from, options, trim) {
+  if (p.configId !== 'model') return p.configId + ': ' + (from ? from + ' → ' : '') + p.value;
+  const vals = (option(options, 'model') || {}).options || [];
+  let text = 'model: ' + (from ? modelId(vals, from) + ' → ' : '') + modelId(vals, p.value);
+  if (p._meta && p._meta.trim === false) text += ' · context kept';
+  else if (trim && trim.error) text += ' · trim failed: ' + trim.error;
+  else if (trim && trim.skipped) text += ' · context kept';
+  else if (trim && trim.before) text += ' · context ' + kTokens(trim.before) + ' → ' + kTokens(trim.after) + ' · ' + money(trim.costUSD || 0);
+  return text;
+}
+
+/** @param {{ files?: string[], request?: string, committed?: boolean, left?: number }} r */
+function undoText(r) {
+  const files = r.files || [], n = files.length;
+  let text = 'undid the changes of “' + oneLine(r.request || '') + '” to ' + n + ' file' + (n === 1 ? '' : 's') + ':';
+  for (const f of files.slice(0, 20)) text += '\n  ' + oneLine(f);
+  if (n > 20) text += '\n  … ' + (n - 20) + ' more';
+  if (r.committed) text += '\nThe commits of that turn are still in the history: the files now differ from them.';
+  if (r.left) text += '\n/undo again goes back one more turn (' + r.left + ' left).';
+  return text;
+}
+
+/** @param {any[]} servers */
+function mcpText(servers) {
+  if (!servers.length) return "this session has no MCP servers (the config's mcp_servers, or -mcp, give them)";
+  let pending = false;
+  const lines = [];
+  for (const s of servers) {
+    let line = s.name + ' · ' + s.transport + ' · ';
+    if (s.state === 'started') line += 'started · ' + (s.tools || 0) + ' tool' + (s.tools === 1 ? '' : 's') + (s.error ? ' (' + s.error + ')' : '');
+    else if (s.state === 'failed') line += 'failed: ' + s.error;
+    else { line += 'not started yet'; pending = true; }
+    lines.push(line);
+    for (const t of s.toolList || []) {
+      const d = oneLine(t.description || '');
+      lines.push('  ' + t.name + (d ? ': ' + d : ''));
+    }
+  }
+  if (pending) lines.push("servers start with the session's first prompt");
+  return lines.join('\n');
+}
+
+/** @param {string} s */
+const oneLine = (s) => s.split('\n')[0].trim();

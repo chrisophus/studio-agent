@@ -1,5 +1,5 @@
 #!/usr/bin/env -S node --experimental-ffi --disable-warning=ExperimentalWarning
-import { existsSync, statSync, watch } from "node:fs"
+import { existsSync, readFileSync, statSync, watch } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { format } from "node:util"
 import { createCliRenderer } from "@opentui/core"
@@ -7,14 +7,21 @@ import { createRoot } from "@opentui/react"
 import { Component, createElement, type ComponentType, type ReactNode } from "react"
 import { connect } from "./link.ts"
 import { errText } from "./core.ts"
-import { parseFlags, sessionId, usage, type Flags } from "./flags.ts"
+import { flagNotes, parseFlags, resumeFlags, sessionId, usage, type Flags } from "./flags.ts"
+import { acpMCP, mcpFlags, mcpJSON, type MCPServer } from "./mcp.ts"
+import { listSessions } from "./list.ts"
+import { agentLog, exitLine } from "./agentlog.ts"
+import { newReporter, watch as watchStatus } from "./status.ts"
 import type { AppProps } from "./ui/App.tsx"
 
 // A packed build (scripts/pack.sh) has the UI compiled in: it needs no loader,
 // and cannot reload.
 declare const PACKED: boolean | undefined
+// The version is put in by the packer; from source it is package.json's.
+declare const VERSION: string | undefined
 const packed = typeof PACKED !== "undefined"
 if (typeof PACKED === "undefined") await import("./loader.ts")
+const appVersion = typeof VERSION !== "undefined" ? VERSION : (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version as string)
 
 const say = console.log.bind(console)
 const sayError = console.error.bind(console)
@@ -24,13 +31,30 @@ const fail = (why: string): never => {
 }
 
 const argv = process.argv.slice(2)
+// Before the flags, as in the Go client: `version [-json]`.
 if (argv[0] === "version") {
-  say("studio-agent-tui (typescript) dev")
+  const use = "usage: studio-agent-tui version [-json]"
+  let json = false
+  for (const a of argv.slice(1)) {
+    const name = a.replace(/^--?/, "")
+    if (a === "--") continue
+    if (name === "h" || name === "help") {
+      say(use)
+      process.exit(0)
+    }
+    if (name === "json" || name === "json=true") json = true
+    else if (name === "json=false") json = false
+    else fail(a.startsWith("-") ? `flag provided but not defined: -${name}\n${use}` : use)
+  }
+  const engine = process.versions.bun ? "bun " + process.versions.bun : "node " + process.version
+  say(json ? JSON.stringify({ version: appVersion, runtime: "typescript", engine }) : `studio-agent-tui ${appVersion} (typescript)`)
   process.exit(0)
 }
 let flags: Flags
+let servers: MCPServer[]
 try {
   flags = parseFlags(argv)
+  servers = mcpFlags(flags.mcp)
 } catch (e) {
   sayError(errText(e) + "\n" + usage)
   process.exit(2)
@@ -49,16 +73,50 @@ function findAgent(): string {
 }
 
 const cwd = resolve(flags.cwd)
+if (flags.list) {
+  // Its own agent, whose stderr is not kept: the last run's log stays.
+  const log = agentLog({ file: false })
+  try {
+    for (const line of await listSessions({ agent: findAgent(), args: flags.rest, cwd, spawn: log.spawn, detail: log.detail })) say(line)
+  } catch (e) {
+    fail(errText(e))
+  }
+  process.exit(0)
+}
+
+const log = agentLog({ file: true })
 const link = connect({
   agent: findAgent(),
   args: flags.rest,
   cwd,
   resume: flags.resume ? sessionId(flags.resume) : undefined,
   newMeta: { ...(flags.tier ? { tier: flags.tier } : {}), confirm: flags.yolo ? "off" : "destructive", mode: "interactive" },
+  mcpServers: acpMCP(servers),
+  version: appVersion,
+  spawn: log.spawn,
 })
+// Before the agent answers: the session it opens first is noted too.
+flagNotes(link, flags, cwd)
 // Only take the screen for an agent that started.
 const failed = await link.started
 if (failed) fail(`studio-agent was not found: ${failed} (install it, or name it with -agent)`)
+// An agent that ends at once (a flag it does not know, a broken config) is
+// told here, with what it wrote, and not on a screen that then goes away.
+await new Promise<void>((resolve) => {
+  const ready = () => link.client.connected || !!link.over()
+  if (ready()) return resolve()
+  const done = () => {
+    clearTimeout(timer)
+    stop()
+    resolve()
+  }
+  const timer = setTimeout(done, 2000)
+  const stop = link.subscribe(() => void (ready() && done()))
+})
+if (link.over()) {
+  const more = await log.detail(true)
+  fail(link.over() + (more ? "\n" + more : ""))
+}
 
 // What libraries print (React logs a component's error) would paint over the
 // screen: it is kept, and shown when the program fails.
@@ -70,6 +128,12 @@ for (const k of ["log", "info", "warn", "error", "debug"] as const)
   }
 
 const renderer = await createCliRenderer({ exitOnCtrlC: false, useKittyKeyboard: {}, consoleMode: "disabled" })
+// The terminal is told what the agent does, and how to resume the session.
+// self is how this program is started again: the packed file, or the runtime
+// with its flags and this script.
+const self = packed ? [process.execPath] : [process.execPath, ...process.execArgv, resolve(process.argv[1] ?? "")]
+const reporter = newReporter({ self, flags: resumeFlags(flags, cwd, servers.map(mcpJSON)), cwd })
+const unwatch = reporter ? watchStatus(link, reporter) : () => {}
 const root = createRoot(renderer)
 let done = false
 async function quit(stop: boolean, why = "") {
@@ -78,18 +142,19 @@ async function quit(stop: boolean, why = "") {
   root.unmount()
   renderer.destroy()
   await renderer.closed.catch(() => {}) // what is printed before it has left full-screen mode is lost
+  // However it ended: else the terminal goes on showing the agent, idle, in what is a plain shell.
+  unwatch()
+  reporter?.leave()
   const sid = link.session()
-  const died = link.over()
+  const died = !!link.over()
+  const more = died || why ? await log.detail(died) : ""
   const left = await link.leave(stop)
-  if (why) sayError([...logged, why].join("\n"))
-  if (died && link.stderr()) sayError(link.stderr())
-  if (sid) {
-    const stopIt = "`studio-agent stop " + sid + "`"
-    if (!left || left.stopped || died) sayError(`session: ${sid} (continue with -resume ${sid})`)
-    else if (!stop) sayError(`session: ${sid}, still running (pid ${left.pid}): -resume ${sid} joins it, ${stopIt} ends it`)
-    else if (left.running) sayError(`session: ${sid}, the agent (pid ${left.pid}) finishes what still runs and then ends: -resume ${sid} joins it until then, ${stopIt} ends it now`)
-    else sayError(`session: ${sid}, still running for ${left.viewers} other client(s) (pid ${left.pid}), which keeps it: -resume ${sid} joins it, ${stopIt} ends it`)
-  }
+  const line = exitLine(sid, left, { kept: !stop, died })
+  if (line) sayError(line)
+  if (more) sayError(more)
+  if (why && log.path) sayError("agent log: " + log.path)
+  log.close()
+  if (why) sayError([...logged, "studio-agent-tui: " + why].join("\n"))
   process.exit(why ? 1 : 0)
 }
 for (const s of ["SIGTERM", "SIGHUP"] as const) process.on(s, () => void quit(false))
