@@ -16,6 +16,13 @@ import { color, markdownStyles } from "./theme.ts"
 
 export type AppProps = { link: Link; quit: (stop: boolean) => void }
 
+/** How much text the model has written in this conversation: the working line counts what a turn adds. */
+function streamed(v: { entries: readonly { kind: string; text?: string }[] } | undefined): number {
+  let n = 0
+  for (const e of v?.entries ?? []) if (e.kind === "agent" || e.kind === "thought") n += (e.text ?? "").length
+  return n
+}
+
 export function App({ link, quit }: AppProps) {
   useSyncExternalStore(link.subscribe, link.version)
   const client = link.client
@@ -92,7 +99,7 @@ export function App({ link, quit }: AppProps) {
         )}
         {over !== "" && <text fg={color.bad} style={{ marginTop: 1 }}>{"error: " + over + (link.stderr() ? "\n" + link.stderr().split("\n").slice(-8).join("\n") : "")}</text>}
       </scrollbox>
-      <Activity key={client.sid} working={status.working} waits={!!question} label={status.now[status.now.length - 1] ?? ""} name={v && v.sid !== client.sid ? v.name : ""} />
+      <Activity key={client.sid} working={status.working} waits={!!question} label={status.now[status.now.length - 1] ?? ""} chars={streamed(v)} name={v && v.sid !== client.sid ? v.name : ""} />
       {flash !== "" && <text fg={color.warn} style={{ paddingLeft: 1, flexShrink: 0 }}>{flash}</text>}
       {quitting ? (
         <QuitBox client={client} quit={quit} close={() => setQuitting(false)} />
@@ -101,7 +108,7 @@ export function App({ link, quit }: AppProps) {
       ) : overlay.kind !== "none" ? (
         <Overlay ctx={ctx} state={overlay} close={() => setOverlay({ kind: "none" })} />
       ) : null}
-      <Composer ctx={ctx} focused={!boxed} handle={input} sent={toEnd} />
+      <Composer ctx={ctx} focused={!boxed} handle={input} sent={toEnd} scroll={(n) => scroll.current?.scrollBy(n)} />
       <text fg={color.dim} style={{ paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
         {[...status.now, status.model, shortDir(client.cwd), status.numbers.length ? "context " + status.numbers.join(" · ") : ""].filter(Boolean).join(" · ")}
       </text>

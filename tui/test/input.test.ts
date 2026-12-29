@@ -260,3 +260,32 @@ test("without the agent's list, files are found by walking the directory, hidden
   for (const f of ["a.txt", ".env", "src/b.ts", ".git/HEAD", "src/.cache/x"]) writeFileSync(join(dir, f), "")
   assert.deepEqual((await walkFiles(dir)).sort(), ["a.txt", "src/b.ts"])
 })
+
+test("the values of /model are offered and tab completes one; a ! line that names an image is run, not sent", async () => {
+  const r = await opened()
+  await r.t.mockInput.typeText("/model f")
+  await r.frame((f) => f.includes("model fast") && !f.includes("model strong"))
+  r.t.mockInput.pressTab()
+  await inputIs(r, "/model fast")
+  r.t.mockInput.pressEnter()
+  await r.frame(() => r.agent.got.some((o) => o.send?.method === "session/set_config_option"))
+  assert.equal(r.agent.got.findLast((o) => o.send?.method === "session/set_config_option").send.params.value, "fast")
+
+  const png = join(home, "shot.png")
+  writeFileSync(png, Buffer.from("89504e470d0a1a0a", "hex"))
+  await r.type("!ls " + png)
+  await r.frame(() => r.agent.got.some((o) => o.send?.method === "_studio-agent/run"))
+  assert.equal(r.agent.got.some((o) => o.send?.method === "session/prompt"), false)
+  await r.close()
+})
+
+test("while the context is compacted a message waits in the input", async () => {
+  const r = await opened()
+  await r.type("/compact")
+  await r.frame(() => r.agent.got.some((o) => o.send?.method === "_studio-agent/compact"))
+  await r.type("next thing")
+  await r.frame((f) => f.includes("wait for compacting context to finish"))
+  await inputIs(r, "next thing")
+  assert.equal(r.agent.got.some((o) => o.send?.method === "session/prompt"), false)
+  await r.close()
+})

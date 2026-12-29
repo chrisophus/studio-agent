@@ -9,12 +9,22 @@ export function took(ms: number): string {
   return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s"
 }
 
+/** What the model has written this turn, about four characters to a token: "" for none. */
+export function tokens(chars: number): string {
+  const n = Math.floor(chars / 4)
+  return n <= 0 ? "" : ` · ↓ ${n < 1000 ? n : (n / 1000).toFixed(1) + "k"} tokens`
+}
+
 /** One line on what goes on now: the turn under way and how long it has run, or how long the last one took. */
-export function Activity({ working, waits, label, name }: { working: boolean; waits: boolean; label: string; name: string }) {
+export function Activity({ working, waits, label, name, chars = 0 }: { working: boolean; waits: boolean; label: string; name: string; chars?: number }) {
   const [now, setNow] = useState(Date.now())
   const since = useRef(0)
   const last = useRef("")
-  if (working && !since.current) since.current = Date.now()
+  const from = useRef(0)
+  if (working && !since.current) {
+    since.current = Date.now()
+    from.current = chars
+  }
   if (!working && since.current) {
     const at = new Date()
     last.current = `✻ Worked for ${took(Date.now() - since.current)} · done ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
@@ -33,7 +43,7 @@ export function Activity({ working, waits, label, name }: { working: boolean; wa
   } else if (working) {
     const ran = Math.max(now - since.current, 0)
     const verb = label && label !== "working…" ? label[0]!.toUpperCase() + label.slice(1) : "Working…"
-    text = `${frames[Math.floor(ran / 1000) % frames.length]} ${name ? name + " " : ""}${verb} (${took(ran)} · esc stops)`
+    text = `${frames[Math.floor(ran / 1000) % frames.length]} ${name ? name + " " : ""}${verb} (${took(ran)}${tokens(chars - from.current)} · esc stops)`
     fg = color.work
   }
   return <text fg={fg} style={{ paddingLeft: 1, height: 1, flexShrink: 0 }}>{text}</text>

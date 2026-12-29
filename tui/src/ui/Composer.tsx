@@ -30,7 +30,7 @@ export function slashItems(client: Client, typed: string): Item[] {
   return [...starts, ...all.filter((c) => !c.name.toLowerCase().startsWith(want) && c.name.toLowerCase().includes(want))]
 }
 
-export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: boolean; handle: { current: ComposerHandle | null }; sent: () => void }) {
+export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; focused: boolean; handle: { current: ComposerHandle | null }; sent: () => void; scroll?: (lines: number) => void }) {
   const { link, client } = ctx
   const input = useRef<TextareaRenderable>(null)
   const dims = useTerminalDimensions()
@@ -115,6 +115,18 @@ export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: bo
     const typed = fileTyped(text, atEnd)
     if (typed !== undefined) return { items: files.matches(client.cwd, typed).map((name) => ({ name })), mark: "@", typed }
     if (/^\/\S*$/.test(text)) return { items: slashItems(client, text.slice(1)), mark: "/" }
+    // The values of /model and /effort, by what is typed of one.
+    const arg = /^\/(model|effort) (\S*)$/.exec(text)
+    const main = client.sid ? client.views.get(client.sid) : undefined
+    const opt = arg && main?.options.find((o: { id: string }) => o.id === arg[1])
+    if (arg && opt) {
+      const items = (opt.options ?? [])
+        .filter((o: { value: string; name: string }) => (o.value + " " + o.name).toLowerCase().includes(arg[2]!.toLowerCase()))
+        .map((o: { value: string; name: string }) => ({ name: arg[1] + " " + o.value, description: o.name === o.value ? "" : o.name }))
+      // Nothing more to offer once the one value is typed out.
+      if (items.length === 1 && items[0]!.name === text.slice(1)) return { items: [], mark: "/" }
+      return { items, mark: "/" }
+    }
     return { items: [], mark: "/" }
   }
   const shown = menu(state.text, state.atEnd)
@@ -181,6 +193,8 @@ export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: bo
         if (next !== undefined) handle.current?.set(next)
         // Only with something to list: else each press would add a note that there is none.
         else if (k.name === "down" && !text && (client.jobs.length || client.subs.some((s) => !client.views.get(s.sessionId)?.over))) run(ctx, "/agents")
+        // Arrows the input has no use for move the conversation by a line.
+        else scroll?.(k.name === "up" ? -1 : 1)
         return
       }
     }
@@ -224,6 +238,9 @@ export function Composer({ ctx, focused, handle, sent }: { ctx: Ctx; focused: bo
     const did = run(ctx, text)
     if (did === "kept") return
     if (did === "send") {
+      // A step of the client's own (compacting, undoing) has the session: the message waits here.
+      const at = client.cur
+      if (client.takes && at && !at.busy && at.phase) return void ctx.flash("wait for " + at.phase + " to finish")
       if (!client.takes) {
         // The message is kept: enter again sends it.
         ctx.flash(link.over() ? "the agent has ended: your message was not sent" : client.cur?.over ? "this fork has ended; /main goes back" : "still connecting; your message is kept, press enter again in a moment")
