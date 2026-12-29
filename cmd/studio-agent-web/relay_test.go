@@ -301,6 +301,12 @@ func TestPagesOpeningOneSessionTogetherShareAnAgent(t *testing.T) {
 	}
 }
 
+// The model button in the header belongs to main: in a side thread the model is
+// text. Runs in a browser against the demo preview, when both are there.
+func TestHeaderControlsAtPhoneSize(t *testing.T) {
+	nodeJS(t, "testdata/header.test.js")
+}
+
 // What the hub reads for its clients (sub-agents, jobs) reaches the page as
 // a state event: when the page has read the log, and again when it changes.
 // It has no id, so the page does not read on from it.
