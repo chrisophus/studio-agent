@@ -23,6 +23,8 @@ export function errText(err) {
   if (!err) return 'unknown error';
   let t = err.message || String(err);
   if (err.data && typeof err.data === 'object' && err.data.detail) t += '\n' + err.data.detail;
+  // "Internal error" says nothing: what went wrong is beside it.
+  if (t === 'Internal error' && err.data && typeof err.data.error === 'string') t = err.data.error;
   return t;
 }
 

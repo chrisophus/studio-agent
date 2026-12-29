@@ -78,3 +78,28 @@ jobs:
         run: |
           go test -count=1 -v ./internal/agent ./cmd/studio-agent -run Sandbox | tee sandbox.txt
           ! grep -q -- '--- SKIP' sandbox.txt
+
+  # The TypeScript terminal client (tui/): its types and its tests, one of
+  # which runs it against the agent built here and a scripted model.
+  tui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tui/package-lock.json
+      - run: npm ci
+      - name: Types
+        run: npm run check
+      - name: Test
+        run: npm test
