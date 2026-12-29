@@ -248,7 +248,8 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	if cwd == "" {
 		cwd = "."
 	}
-	if err := checkSubCwd(dir, cwd); err != nil {
+	cwd, err := checkSubCwd(dir, cwd)
+	if err != nil {
 		return HelperResult{}, err
 	}
 	opts := Options{Cwd: cwd, Tier: tier, NoHelpers: true,
@@ -264,6 +265,10 @@ func helperSub(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	s, err := New(cfg, opts)
 	if err != nil {
 		return HelperResult{}, err
+	}
+	// A command may have put a link there since the check.
+	if currentSandbox() != nil && s.Meta.Box.Cwd != cwd {
+		return HelperResult{}, fmt.Errorf("--sandbox: %s changed while the sub-agent was started", cwd)
 	}
 	// A sub-agent has no one to ask: with the gate on in the config, a flagged
 	// command counts as declined, so `studio-agent sub` is no way round it.

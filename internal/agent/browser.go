@@ -202,7 +202,8 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", false, err
 	}
-	argv := append(slices.Clone(s.sandboxPrefix()), bin,
+	bx := s.sandboxBox()
+	argv := append(bx.prefix(), bin,
 		"--headless=new",
 		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=0",
@@ -223,6 +224,7 @@ func (s *Session) ensureBrowser(ctx context.Context) (string, bool, error) {
 	cmd.Stdout = log
 	cmd.Stderr = log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	bx.attach(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", false, fmt.Errorf("starting %s: %w", bin, err)
 	}

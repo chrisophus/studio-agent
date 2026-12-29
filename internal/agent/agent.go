@@ -155,6 +155,9 @@ type Meta struct {
 	// SkillDirs the skill directories that existed then.
 	Skills    []Skill  `json:"skills,omitempty"`
 	SkillDirs []string `json:"skill_dirs,omitempty"`
+	// Box is what the paths the sandbox opens led to when the session was
+	// created (see boxPaths).
+	Box *boxPaths `json:"box,omitempty"`
 	// Previous is the directory of the earlier session this one continues
 	// (Options.Previous), "" for a session that continues none.
 	Previous string `json:"previous,omitempty"`
@@ -493,6 +496,7 @@ func New(cfg *config.Config, o Options) (*Session, error) {
 	setup.Project, s.Meta.Instructions = instructionFiles(cwd)
 	var skillTotal int
 	s.Meta.Skills, skillTotal, s.Meta.SkillDirs = scanSkills(skillDirs(cfg, cwd))
+	s.Meta.Box = newBoxPaths(s.Meta, o.Parent == "" && !o.NoHelpers)
 	if sp := skillsPrompt(s.Meta.Skills, skillTotal); sp != "" {
 		if setup.Project != "" {
 			setup.Project += "\n\n"
@@ -741,7 +745,10 @@ func open(cfg *config.Config, dir string, data []byte, transcript func() ([]byte
 	if err := json.Unmarshal(data, &s.Meta); err != nil {
 		return nil, fmt.Errorf("meta.json: %w", err)
 	}
-	if err := checkSandboxCwd(s.Meta.Cwd); err != nil {
+	if s.Meta.Box == nil { // saved by an earlier version
+		s.Meta.Box = newBoxPaths(s.Meta, false)
+	}
+	if err := checkSandboxCwd(s.Meta.Box.Cwd); err != nil {
 		return nil, err
 	}
 	if s.Meta.Tier != config.Auto {
@@ -1257,8 +1264,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 					s.addFg(fg)
 					// Planned now, not once for the reply: an earlier call may
 					// have changed what the box's paths lead to.
-					prefix := s.sandboxPrefix()
-					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, prefix, s.timeout(call), env, log, progress, fg, s.adoptJob)
+					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.sandboxBox(), s.timeout(call), env, log, progress, fg, s.adoptJob)
 					s.delFg(fg)
 					s.settleMakes(madeP, movedP, exit)
 					took[i] = time.Since(t0)

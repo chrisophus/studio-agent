@@ -39,14 +39,16 @@ func (s *Session) boxCommand(ctx context.Context, argv []string) (*exec.Cmd, err
 	if err := bwrapProbe(); err != nil {
 		return nil, err
 	}
-	if err := checkSandboxCwd(s.Meta.Cwd); err != nil {
+	if err := checkSandboxCwd(s.boxPaths().Cwd); err != nil {
 		return nil, err
 	}
-	prefix := s.sandboxPrefix()
-	if len(prefix) == 0 {
+	bx := s.sandboxBox()
+	if bx == nil {
 		return nil, fmt.Errorf("--sandbox: the box for git could not be built")
 	}
-	return s.gitCmd(ctx, append(prefix, argv...)), nil
+	cmd := s.gitCmd(ctx, append(bx.prefix(), argv...))
+	bx.attach(cmd)
+	return cmd, nil
 }
 
 // gitEnv is the environment of the agent's own git: the agent's, without the
