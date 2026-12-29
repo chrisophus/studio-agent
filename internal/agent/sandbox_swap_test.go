@@ -243,7 +243,7 @@ func TestSandboxInsideAnotherSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(baseArgs(), "--ro-bind", exe, "/tmp/agent.test", "--ro-bind", dir, dir, "--chdir", dir, "--setenv", "TMPDIR", "/tmp", "--",
+	args := append(baseArgs(), "--ro-bind", exe, "/tmp/agent.test", "--ro-bind", dir, dir, "--chdir", dir, "--setenv", "TMPDIR", "/tmp", "--unsetenv", "GOTMPDIR", "--",
 		"/tmp/agent.test", "-test.run=^TestSandboxRefusesALinkedComponent$", "-test.v")
 	out, err := exec.Command("bwrap", args...).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--- PASS: TestSandboxRefusesALinkedComponent") {
