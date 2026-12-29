@@ -19,7 +19,7 @@ export function Menu({ items, pick, mark, width }: { items: Item[]; pick: number
       {shown.map((c, i) => {
         const line = cut(mark + c.name + " ".repeat(w - c.name.length + 2) + (c.description ?? "").split("\n")[0])
         return first + i === pick ? (
-          <text key={first + i} attributes={TextAttributes.BOLD | TextAttributes.INVERSE} style={{ height: 1 }}>{line}</text>
+          <text fg={color.text} key={first + i} attributes={TextAttributes.BOLD | TextAttributes.INVERSE} style={{ height: 1 }}>{line}</text>
         ) : (
           <text key={first + i} fg={color.dim} style={{ height: 1 }}>{line}</text>
         )

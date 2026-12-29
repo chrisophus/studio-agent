@@ -12,7 +12,7 @@ import { Composer, type ComposerHandle } from "./Composer.tsx"
 import { Overlay, type OverlayState } from "./Overlays.tsx"
 import { run, type Ctx } from "../commands.ts"
 import { useBackground } from "./hooks.ts"
-import { color, markdownStyles } from "./theme.ts"
+import { color, markdownStyles, setMode, type Mode } from "./theme.ts"
 
 export type AppProps = { link: Link; quit: (stop: boolean) => void }
 
@@ -27,7 +27,21 @@ export function App({ link, quit }: AppProps) {
   useSyncExternalStore(link.subscribe, link.version)
   const client = link.client
   const renderer = useRenderer()
-  const style = useMemo(() => SyntaxStyle.fromStyles(markdownStyles, renderer.nativeScene), [renderer])
+  // The terminal says when it goes light or dark. The colours change in place,
+  // and the new style makes every entry draw again with them.
+  const [mode, setModeNow] = useState<Mode>(() => {
+    setMode(renderer.themeMode)
+    return renderer.themeMode
+  })
+  useEffect(() => {
+    const on = (m: Mode) => {
+      setMode(m)
+      setModeNow(m)
+    }
+    renderer.on("theme_mode", on)
+    return () => void renderer.off("theme_mode", on)
+  }, [renderer])
+  const style = useMemo(() => SyntaxStyle.fromStyles(markdownStyles(), renderer.nativeScene), [renderer, mode])
   const scroll = useRef<ScrollBoxRenderable>(null)
   const input = useRef<ComposerHandle>(null)
   const [overlay, setOverlay] = useState<OverlayState>({ kind: "none" })

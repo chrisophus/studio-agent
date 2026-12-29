@@ -44,8 +44,8 @@ export function Question({ question, more, open, answer, stop }: { question: Per
   const body = lines.length > limit ? lines.slice(0, limit).join("\n") + `\n… ${lines.length - limit} more lines${open ? "" : " (ctrl+o shows all)"}` : what
   return (
     <box style={{ border: true, borderStyle: "rounded", borderColor: color.warn, paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
-      <text>{body}</text>
-      <text style={{ marginTop: 1 }}>
+      <text fg={color.text}>{body}</text>
+      <text fg={color.text} style={{ marginTop: 1 }}>
         {options.map((o, i) => (
           <span key={o.optionId} fg={o === allow ? color.warn : undefined}>{`${i + 1}) ${o.name}${o === allow ? " (enter)" : ""}   `}</span>
         ))}

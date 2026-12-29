@@ -33,7 +33,7 @@ export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, l
       const images = e.parts.filter((p) => p.type === "image").length
       return (
         <box style={{ marginTop: 1, backgroundColor: color.userBg }}>
-          <text>
+          <text fg={color.text}>
             <span fg={color.accent}>{"> "}</span>
             {clean(partsText(e)) + (images ? `  [${images} image${images === 1 ? "" : "s"}]` : "")}
           </text>
@@ -54,7 +54,7 @@ export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, l
   }
 })
 
-const dot = { running: color.warn, completed: color.ok, failed: color.bad }
+const dot = () => ({ running: color.warn, completed: color.ok, failed: color.bad })
 const tail = 8
 const diffLimit = 20
 
@@ -70,8 +70,8 @@ function Call({ call, open, cwd, where, main }: { call: Extract<Entry, { kind: "
   let left = open ? Infinity : diffLimit
   return (
     <box style={{ marginTop: 1 }}>
-      <text>
-        <span fg={dot[call.status ?? "running"]}>● </span>
+      <text fg={color.text}>
+        <span fg={dot()[call.status ?? "running"]}>● </span>
         <span fg={color.warn}>{"$ " + clean(line)}</span>
         {!open && where !== "" && <span fg={color.dim}>{"  in " + clean(where)}</span>}
       </text>
@@ -86,14 +86,14 @@ function Call({ call, open, cwd, where, main }: { call: Extract<Entry, { kind: "
         const path = d.path.startsWith(cwd + "/") ? d.path.slice(cwd.length + 1) : d.path
         return (
           <box key={d.path} style={{ marginLeft: 2 }}>
-            <text>
+            <text fg={color.text}>
               <b>{clean(path)}</b>
               <span fg={color.ok}>{" +" + adds}</span>
               <span fg={color.bad}>{" -" + dels}</span>
               {d.oldText == null && <span fg={color.dim}> new file</span>}
             </text>
             {take.map((l, i) => (
-              <text key={i} fg={diffColor[l.kind]}>{sign[l.kind] + clean(l.text)}</text>
+              <text key={i} fg={diffColor()[l.kind]}>{sign[l.kind] + clean(l.text)}</text>
             ))}
             {take.length < all.length && <text fg={color.dim}>{`… ${all.length - take.length} more lines of this diff (ctrl+o shows all)`}</text>}
           </box>
@@ -104,4 +104,4 @@ function Call({ call, open, cwd, where, main }: { call: Extract<Entry, { kind: "
 }
 
 const sign = { same: "  ", gap: "⋯ ", del: "- ", add: "+ " }
-const diffColor = { same: color.dim, gap: color.dim, del: color.bad, add: color.ok }
+const diffColor = () => ({ same: color.dim, gap: color.dim, del: color.bad, add: color.ok })

@@ -79,22 +79,22 @@ function Help({ client, close }: { client: Client; close: () => void }) {
   return (
     <box style={{ border: true, borderStyle: "rounded", borderColor: color.warn, paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
       <scrollbox ref={scroll} style={{ height: Math.max(5, Math.min(lines, height - 8)) }}>
-        <text><b>Keys</b></text>
+        <text fg={color.text}><b>Keys</b></text>
         {keys.map(([k, d]) => (
-          <text key={k}>
+          <text fg={color.text} key={k}>
             <b>{k.padEnd(kw)}</b>
             {d}
           </text>
         ))}
-        <text style={{ marginTop: 1 }}><b>Commands</b></text>
+        <text fg={color.text} style={{ marginTop: 1 }}><b>Commands</b></text>
         {cmds.map((c) => (
-          <text key={c.name}>
+          <text fg={color.text} key={c.name}>
             <b>{("/" + c.name + (c.hint ? " " + c.hint : "")).padEnd(cw)}</b>
             {c.description}
           </text>
         ))}
-        {n > 0 && <text>{`${n} skill${n === 1 ? "" : "s"}: type / to list them, keep typing to filter`}</text>}
-        <text style={{ marginTop: 1 }}>A message sent while the agent works steers it.</text>
+        {n > 0 && <text fg={color.text}>{`${n} skill${n === 1 ? "" : "s"}: type / to list them, keep typing to filter`}</text>}
+        <text fg={color.text} style={{ marginTop: 1 }}>A message sent while the agent works steers it.</text>
       </scrollbox>
       <text fg={color.dim}>up/down scroll · esc closes</text>
     </box>
@@ -238,7 +238,7 @@ function Context({ client, close }: { client: Client; close: () => void }) {
         <text fg={color.dim}>asking the agent…</text>
       ) : (
         rows.map((r) => (
-          <text key={r.name} wrapMode="none" truncate>
+          <text fg={color.text} key={r.name} wrapMode="none" truncate>
             <span fg={color.dim}>{r.name.padEnd(nw)}</span>
             {r.value.padEnd(vw)}
             {r.share !== undefined && <span fg={color.accent}>{"█".repeat(Math.max(r.share > 0 ? 1 : 0, Math.round(r.share * bar)))}</span>}
