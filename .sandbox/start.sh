@@ -32,6 +32,14 @@ bin="$dir/bin"
 home="$dir/home"                 # HOME of everything the preview runs
 agent_home="$dir/agent-home"     # STUDIO_AGENT_HOME: the sessions
 toy="$dir/toy"
+# The agents bind unix sockets at $agent_home/agents/<pid>.share.sock; the kernel allows about 108 bytes
+# in such a path. A deep slot directory gets a short, stable directory of its own instead (named by a
+# hash of the slot directory, so two slots never share one).
+if [ "${#agent_home}" -gt 60 ]; then
+  sum="$(printf %s "$SANDBOX_SLOT_DIR" | sha256sum | cut -c1-12)"
+  agent_home="/tmp/sa-$sum"
+  echo "start: slot directory is long; sessions go under $agent_home" >&2
+fi
 mkdir -p "$bin" "$home" "$agent_home" "$dir/state"
 
 # cleanenv runs a program with nothing of the host's environment but what it needs. An array, so that a
