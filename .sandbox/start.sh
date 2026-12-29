@@ -54,7 +54,7 @@ reap() {
     [ -e "$f" ] || continue
     pid="$(basename "$f" .log)"
     case "$pid" in *[!0-9]*) continue ;; esac
-    if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'studio-agent'; then
+    if { tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null | grep -q 'studio-agent'; then
       kill "-$sig" "$pid" 2>/dev/null || true
     fi
   done
