@@ -97,7 +97,10 @@ export function connect(o: Options): Link {
   }
 
   const client: Client = new Client({ name: "studio-agent-tui", version: o.version ?? "dev" }, {
-    send: (msg: unknown, key: string) => write(key ? { send: msg, key } : { send: msg }),
+    send: (msg: unknown, key: string) => {
+      asked(msg as Rpc)
+      write(key ? { send: msg, key } : { send: msg })
+    },
     call: (method: string, params: unknown) =>
       new Promise((resolve, reject) => {
         if (over) return reject(new Error("the agent ended"))
@@ -134,6 +137,8 @@ export function connect(o: Options): Link {
     // What was asked of the agent before is not answered any more.
     for (const c of waiting.values()) c.reject(new Error("the session changed"))
     waiting.clear()
+    ownTurns.clear()
+    ownForks.clear()
     if (old) {
       // The agent of the session before is not kept for this client.
       old.stdin?.write(JSON.stringify({ bye: true }) + "\n")
@@ -188,7 +193,10 @@ export function connect(o: Options): Link {
         end(client.detachedElsewhere ? "another client took this agent over; it goes on there" : "the agent ended")
       } else if (m.msg) {
         if (m.sent) client.sent(m.msg)
-        else client.received(m.msg)
+        else {
+          answered(m.msg)
+          client.received(m.msg)
+        }
         if (my !== gen) return // what it said made the client start another agent
         if (m.seq >= upto) client.caughtUp()
       }
@@ -198,12 +206,31 @@ export function connect(o: Options): Link {
     changed()
   }
 
-  /** Cancels the turns of main and its forks that run, and waits a while for their answers. */
+  // The turns this client started and the agent has not answered, by the
+  // request's id: the session each runs in. Another client's turn is not here.
+  type Rpc = { id?: unknown; method?: string; params?: { sessionId?: string; _meta?: { then?: string } }; result?: { sessionId?: string }; error?: unknown }
+  const ownTurns = new Map<string, string>()
+  const ownForks = new Set<string>()
+  function asked(m: Rpc) {
+    const sid = m.params?.sessionId
+    if (m.id === undefined || !sid) return
+    if (m.method === "session/prompt" || m.method === "_studio-agent/run") ownTurns.set(JSON.stringify(m.id), sid)
+    // The hub sends a fork's first prompt for the client that asked for the fork.
+    else if (m.method === "session/fork" && m.params?._meta?.then === "prompt") ownForks.add(JSON.stringify(m.id))
+  }
+  function answered(m: Rpc) {
+    if (m.id === undefined || m.method) return
+    const id = JSON.stringify(m.id)
+    ownTurns.delete(id)
+    if (ownForks.delete(id) && m.result?.sessionId) ownTurns.set(JSON.stringify("hub:task:" + m.result.sessionId), m.result.sessionId)
+  }
+
+  /** Cancels the turns this client started that still run, and waits a while for their answers. */
   function cancelTurns(wait = 3000): Promise<void> {
-    const running = () => [...client.views.values()].filter((v) => !v.over && v.pending > 0 && (v.sid === client.sid || v.fork))
+    const running = () => [...new Set(ownTurns.values())].map((sid) => client.views.get(sid)).filter((v) => v !== undefined && !v.over)
     const turns = running()
     if (!turns.length) return Promise.resolve()
-    for (const v of turns) client.notify("session/cancel", { sessionId: v.sid })
+    for (const v of turns) client.notify("session/cancel", { sessionId: v!.sid })
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer)

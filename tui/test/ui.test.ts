@@ -107,6 +107,20 @@ test("ctrl+b in a sub-agent's view does not move main's commands to the backgrou
   await r.close()
 })
 
+test("leaving to stop it all leaves another client's turn alone", async () => {
+  const r = await rig()
+  r.agent.open()
+  await r.frame((f) => f.includes("ready"))
+  r.agent.entry({ jsonrpc: "2.0", id: "page-1", method: "session/prompt", params: { sessionId: "s1", prompt: [{ type: "text", text: "from the page" }] } }, true)
+  await r.frame((f) => f.includes("from the page") && f.includes("Working…"))
+  const left = r.link.leave(true)
+  await r.frame(() => r.agent.got.some((o) => o.bye))
+  assert.equal(r.agent.got.some((o) => o.send?.method === "session/cancel"), false)
+  r.agent.line({ left: { stopped: false, viewers: 1, running: true } })
+  await left
+  await r.close()
+})
+
 test("leaving to stop it all cancels the turns that run, waits for them, then says bye", async () => {
   const r = await rig()
   r.agent.open()

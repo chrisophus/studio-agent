@@ -27,7 +27,7 @@ export function callDirs(entries: readonly Entry[]): Map<number, string> {
 }
 
 /** Drawn again only when its own entry changed: entries are never mutated. */
-export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, live, where = "" }: { entry: Entry; open: boolean; style: SyntaxStyle; cwd: string; live?: boolean; where?: string }) {
+export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, live, where = "", main = true }: { entry: Entry; open: boolean; style: SyntaxStyle; cwd: string; live?: boolean; where?: string; main?: boolean }) {
   switch (e.kind) {
     case "user": {
       const images = e.parts.filter((p) => p.type === "image").length
@@ -50,7 +50,7 @@ export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, l
     case "perm":
       return e.answer === undefined ? null : <text fg={color.dim} style={{ marginTop: 1 }}>{clean(e.what.split("\n")[0] ?? "") + "\n  " + e.answer[0]!.toLowerCase() + e.answer.slice(1)}</text>
     case "call":
-      return <Call call={e} open={open} cwd={cwd} where={where} />
+      return <Call call={e} open={open} cwd={cwd} where={where} main={main} />
   }
 })
 
@@ -58,7 +58,7 @@ const dot = { running: color.warn, completed: color.ok, failed: color.bad }
 const tail = 8
 const diffLimit = 20
 
-function Call({ call, open, cwd, where }: { call: Extract<Entry, { kind: "call" }>; open: boolean; cwd: string; where: string }) {
+function Call({ call, open, cwd, where, main }: { call: Extract<Entry, { kind: "call" }>; open: boolean; cwd: string; where: string; main: boolean }) {
   // A leading "cd <dir> && " is left out, and the directory named when it changes; ctrl+o shows the command as run.
   const full = call.command || call.line
   const cd = splitCd(full)
@@ -76,7 +76,7 @@ function Call({ call, open, cwd, where }: { call: Extract<Entry, { kind: "call" 
         {!open && where !== "" && <span fg={color.dim}>{"  in " + clean(where)}</span>}
       </text>
       {has && <text fg={color.dim} style={{ marginLeft: 2 }}>{(shown.length < lines.length ? `… ${lines.length - shown.length} earlier lines (ctrl+o shows all)\n` : "") + shown.join("\n")}</text>}
-      {running && <text fg={color.dim} style={{ marginLeft: 2 }}>{has ? "ctrl+b backgrounds it" : "no output yet · ctrl+b backgrounds it"}</text>}
+      {running && <text fg={color.dim} style={{ marginLeft: 2 }}>{[has ? "" : "no output yet", main ? "ctrl+b backgrounds it" : ""].filter(Boolean).join(" · ")}</text>}
       {call.diffs.map((d) => {
         const all = diffLines(d)
         const take = all.slice(0, Math.max(left, 0))

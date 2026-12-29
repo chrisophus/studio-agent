@@ -1,5 +1,5 @@
-// Reports to the terminal, byte for byte as the Go client writes them
-// (cmd/studio-agent-tui/status.go), so tools that watch the terminal keep
+// Reports to the terminal, byte for byte as the Go client this one replaced
+// wrote them, so tools that watch the terminal keep
 // working:
 //   - OSC 7501, the Program Status Protocol (Herdr reads it): what the agent
 //     is doing; working, blocked on a question, done, idle or in error.

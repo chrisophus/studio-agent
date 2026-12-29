@@ -92,9 +92,9 @@ export function App({ link, quit }: AppProps) {
       <scrollbox ref={scroll} stickyScroll stickyStart="bottom" style={{ flexGrow: 1, flexShrink: 1, contentOptions: { paddingLeft: 1, paddingRight: 1 } }}>
         {rows.map((r) =>
           r.entry ? (
-            <EntryView key={r.entry.id} entry={r.entry} open={expanded} style={style} cwd={client.cwd} live={r.entry === last && !!v?.busy} where={dirs.get(r.entry.id)} />
+            <EntryView key={r.entry.id} entry={r.entry} open={expanded} style={style} cwd={client.cwd} live={r.entry === last && !!v?.busy} where={dirs.get(r.entry.id)} main={!v || v.sid === client.sid} />
           ) : expanded ? (
-            r.fold.map((e) => <EntryView key={e.id} entry={e} open style={style} cwd={client.cwd} where={dirs.get(e.id)} />)
+            r.fold.map((e) => <EntryView key={e.id} entry={e} open style={style} cwd={client.cwd} where={dirs.get(e.id)} main={!v || v.sid === client.sid} />)
           ) : (
             <FoldLine key={"f" + r.fold[0]!.id} line={r.line} />
           ),

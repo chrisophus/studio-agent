@@ -98,3 +98,6 @@ jobs:
         run: |
           VERSION=1.2.3 scripts/pack.sh
           [ "$(dist/studio-agent-tui version)" = "studio-agent-tui 1.2.3 (typescript)" ]
+          # Another platform's file: its OpenTUI library and Bun's runtime are fetched.
+          TARGET=darwin-arm64 scripts/pack.sh dist/darwin
+          file dist/darwin | grep -q 'Mach-O 64-bit.*arm64'

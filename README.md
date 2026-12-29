@@ -2339,7 +2339,8 @@ architecture (`linux` and `darwin`, `amd64` and `arm64`), named
 previous tag. The binaries are static (`CGO_ENABLED=0`). No `-ldflags` are
 needed: Go stamps the tag into the build info of a build from a clean checkout
 at the tag, so `studio-agent version` prints it (see "Version"). To try it
-locally: `goreleaser release --snapshot --clean` (the snapshot version is a
+locally: `(cd tui && npm ci && scripts/release.sh 0.0.0)`, which needs Bun,
+then `goreleaser release --snapshot --clean` (the snapshot version is a
 pseudo-version, and `modified` while the tree has uncommitted changes).
 
 The terminal client is TypeScript, so GoReleaser does not build it. Before
