@@ -58,8 +58,8 @@ header {
 }
 #head { flex: 1; min-width: 0; text-align: center; }
 #title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#status { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#status .modelbtn { font: inherit; color: var(--accent); background: none; border: 0; padding: 6px 2px; margin: -6px 0; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+#status { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 8px 0; margin: -8px 0; }
+#status .modelbtn { font: inherit; color: var(--accent); background: none; border: 0; padding: 0 2px; min-height: 32px; margin: -8px 0; vertical-align: middle; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
 #status.working::before {
   content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px;
   border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite;
