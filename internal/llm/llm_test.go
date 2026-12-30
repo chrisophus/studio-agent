@@ -456,7 +456,7 @@ func TestRetriedStreamShowsTextOnce(t *testing.T) {
 
 	type wire struct {
 		api          string
-		dead, held   func(w http.ResponseWriter)
+		dead         func(w http.ResponseWriter)
 		afterRelease func(w http.ResponseWriter)
 		good         func(w http.ResponseWriter)
 	}

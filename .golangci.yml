@@ -1,0 +1,38 @@
+# golangci-lint v2 (scripts in CI and the pre-push hook run it; see README, "Tests").
+# The standard set: errcheck, govet, ineffassign, staticcheck, unused.
+version: "2"
+linters:
+  default: standard
+  settings:
+    errcheck:
+      # Errors that have nowhere to go. A Close or Remove here is a clean-up on a
+      # path that already failed or only read: where a write must have reached the
+      # disk, the code checks Close itself (writeInPlace, writeFileIn, the token
+      # file). Printing to a terminal or an HTTP reply cannot be retried.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*os.File).Close
+        - (*os.Root).Close
+        - (*os.Root).Remove
+        - os.Remove
+        - os.RemoveAll
+        - (io.Closer).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*io.PipeReader).Close
+        - (*io.PipeWriter).Close
+        - golang.org/x/sys/unix.Close
+    staticcheck:
+      # The default checks but QF1001, which rewrites "not (a or b)" as "not a and not b": the
+      # places it finds read better as they are.
+      checks: ["all", "-ST1000", "-ST1003", "-ST1016", "-ST1020", "-ST1021", "-ST1022", "-QF1001"]
+  exclusions:
+    rules:
+      # A test that drops an error fails on what it checks next.
+      - path: _test\.go
+        linters: [errcheck]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

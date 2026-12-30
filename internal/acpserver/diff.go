@@ -387,7 +387,8 @@ func readOld(sess *agent.Session, root, commit string, paths []string) map[strin
 		}
 		res[p] = oldFile{state: st}
 	}
-	cmd.Process.Kill()
-	cmd.Wait()
+	// It was read to the end or is no longer wanted; how it ends does not matter.
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
 	return res
 }

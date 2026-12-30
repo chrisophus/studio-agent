@@ -45,9 +45,9 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 		t.Errorf("the woken turn does not carry the notice:\n%s", last)
 	}
 	seen := func() bool {
-		a.recorder.mu.Lock()
-		defer a.recorder.mu.Unlock()
-		return strings.Contains(a.recorder.text.String(), "the job is done")
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return strings.Contains(a.text.String(), "the job is done")
 	}
 	for deadline := time.Now().Add(5 * time.Second); !seen(); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -55,9 +55,9 @@ func TestFinishedJobWakesAnIdleSession(t *testing.T) {
 		}
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		a.recorder.mu.Lock()
-		w := fmt.Sprint(a.recorder.woken)
-		a.recorder.mu.Unlock()
+		a.mu.Lock()
+		w := fmt.Sprint(a.woken)
+		a.mu.Unlock()
 		if w == "[true false]" {
 			break
 		}

@@ -277,14 +277,8 @@ func TestFactsCreatedOnlyWhatIsNew(t *testing.T) {
 	}
 }
 
-// run notes a command the way the loop does (when it is about to run, and
-// again when it is done) and gives the facts of a later command.
+// convoSet gives the facts of a later command.
 type convoSet struct{ s *Session }
-
-func (c convoSet) run(command, cwd string, exit int) {
-	m, mv := c.s.noteMakes(command, cwd)
-	c.s.settleMakes(m, mv, exit)
-}
 
 func (c convoSet) facts(command, cwd string) string {
 	c.s.confirmMu.Lock()

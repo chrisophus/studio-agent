@@ -272,13 +272,6 @@ func lockTokens(ctx context.Context, m config.MCPServer) (func(), error) {
 	}
 }
 
-// set replaces the tokens, after a sign-in.
-func (s *oauthSource) set(t *oauthTokens) {
-	s.mu.Lock()
-	s.tok = t
-	s.mu.Unlock()
-}
-
 // tokenRequest posts to a token endpoint. Its errors carry the server's
 // `error` and `error_description` only: never a body, which could hold a token.
 func tokenRequest(ctx context.Context, hc *http.Client, endpoint string, form url.Values) (*oauthTokens, error) {
