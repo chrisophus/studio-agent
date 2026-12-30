@@ -2323,8 +2323,8 @@ scripts/dev.sh                                    # both from this checkout, run
 Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
 
-CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build` and
-`go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
+CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build`,
+`scripts/dupl.sh` and `go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
 hosted `ubuntu-24.04` runner. It installs bubblewrap and allows unprivileged
 user namespaces, then fails if any `--sandbox` test skipped. It also runs
 `goreleaser check`, so a broken `.goreleaser.yaml` fails a pull request. A
@@ -2353,10 +2353,15 @@ platform (the runtime, the code and OpenTUI's native library; about 150 to 180 M
 of each. GoReleaser adds those to the release and to `checksums.txt`
 (`extra_files`). `studio-agent-tui version` prints the tag's version.
 
+`scripts/dupl.sh` fails when the agent's own Go code holds the same lines
+twice: two matching stretches of 50 tokens or more, about seven lines, found
+by `dupl`. Tests and `bench/` are left out. It does not see a short condition
+written in several places, nor the TypeScript and JavaScript of the clients.
+
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a
-second or two; `pre-push` runs gofmt, `go vet` and `go build` when the pushed
-commits change Go code or `bench/`, and plain `go test` of the packages with a
+second or two; `pre-push` runs gofmt, `go vet`, `go build` and
+`scripts/dupl.sh` when the pushed commits change Go code or `bench/`, and plain `go test` of the packages with a
 changed file. The hooks catch what is cheap to catch, so a push stays fast; CI
 runs the whole suite with `-race` on every pull request and catches the rest
 (`PRE_PUSH_FULL=1` makes `pre-push` run it too). Turn them on with

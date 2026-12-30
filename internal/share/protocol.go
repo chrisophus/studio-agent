@@ -96,6 +96,16 @@ type lineWriter struct {
 	w  io.Writer
 }
 
+// LineWriter writes the protocol's lines, one JSON value each, from several
+// goroutines: what a program that speaks to a hub writes with.
+type LineWriter = lineWriter
+
+// NewLineWriter is a LineWriter on w.
+func NewLineWriter(w io.Writer) *LineWriter { return &lineWriter{w: w} }
+
+// WriteLine writes v as one line.
+func (l *lineWriter) WriteLine(v any) error { return l.write(v) }
+
 func (l *lineWriter) write(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {

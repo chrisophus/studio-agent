@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/chrisophus/studio-agent/internal/share"
 )
 
 // The pages do not talk to an agent of their own. Each agent has a hub (see
@@ -32,8 +34,7 @@ import (
 // shareConn is one connection to a hub, speaking the sharing protocol: one
 // JSON object a line.
 type shareConn struct {
-	wmu sync.Mutex
-	in  io.Writer
+	in  *share.LineWriter
 	out *bufio.Reader
 	// close hangs up; stderr, if not nil, is the end of what a program
 	// started for the connection wrote there, once it has ended.
@@ -50,19 +51,10 @@ type shareConn struct {
 
 func newShareConn(in io.Writer, out io.Reader, hangUp func(), stderr func() string) *shareConn {
 	var once sync.Once
-	return &shareConn{in: in, out: bufio.NewReaderSize(out, 64<<10), close: func() { once.Do(hangUp) }, stderr: stderr, eof: make(chan struct{})}
+	return &shareConn{in: share.NewLineWriter(in), out: bufio.NewReaderSize(out, 64<<10), close: func() { once.Do(hangUp) }, stderr: stderr, eof: make(chan struct{})}
 }
 
-func (c *shareConn) write(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	_, err = c.in.Write(append(b, '\n'))
-	return err
-}
+func (c *shareConn) write(v any) error { return c.in.WriteLine(v) }
 
 // hubLine is a line a hub writes.
 type hubLine struct {

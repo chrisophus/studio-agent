@@ -49,6 +49,9 @@ jobs:
         run: go vet ./...
       - name: Build
         run: go build ./...
+      # The same lines in two places of the agent's own code (scripts/dupl.sh).
+      - name: No code twice
+        run: scripts/dupl.sh
       # Known vulnerabilities in the dependencies and the standard library that
       # this code reaches. The tool is pinned; its database is not.
       - name: Govulncheck

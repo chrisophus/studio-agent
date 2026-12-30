@@ -2,7 +2,7 @@
 # Before a push: the checks that are cheap for what the pushed commits change, so that a push stays
 # fast and nobody is tempted to skip it. CI (.github/workflows/ci.yml) runs the whole suite with
 # -race on every pull request and catches the rest; this hook does not try to. A push that changes
-# no Go code takes a second. One that does runs gofmt, go vet and go build over the module, and
+# no Go code takes a second. One that does runs gofmt, go vet, go build and scripts/dupl.sh over the module, and
 # plain `go test` of the packages with a changed file (a file under a package's testdata counts for
 # it; a file under bench/ for every bench package). Packages that only depend on a changed one are
 # left to CI. PRE_PUSH_FULL=1 runs `go test -race ./...` instead, as CI does.
@@ -162,6 +162,7 @@ if [ "$go" = 1 ]; then
   step gofmt gofmt_all
   step "go vet" go vet ./...
   step "go build" go build ./...
+  step "no code twice" env DUPL_OPTIONAL=1 scripts/dupl.sh
   if [ "$full" = 1 ]; then
     step "go test -race" go test -race ./...
   else
