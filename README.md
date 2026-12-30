@@ -2324,7 +2324,7 @@ Tests run the real loop against `internal/fakellm`, a scripted stand-in for the
 Messages API and for the decision model, so they need no key.
 
 CI (`.github/workflows/ci.yml`) runs gofmt, `go vet`, `go build`,
-`scripts/dupl.sh` and `go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
+`scripts/dupl.sh`, `golangci-lint` and `go test -race ./...` on pull requests and on pushes to `main`, on GitHub's
 hosted `ubuntu-24.04` runner. It installs bubblewrap and allows unprivileged
 user namespaces, then fails if any `--sandbox` test skipped. It also runs
 `goreleaser check`, so a broken `.goreleaser.yaml` fails a pull request. A
@@ -2357,6 +2357,11 @@ of each. GoReleaser adds those to the release and to `checksums.txt`
 twice: two matching stretches of 50 tokens or more, about seven lines, found
 by `dupl`. Tests and `bench/` are left out. It does not see a short condition
 written in several places, nor the TypeScript and JavaScript of the clients.
+
+`golangci-lint` (v2, `.golangci.yml`) runs its standard set: errcheck, govet,
+ineffassign, staticcheck and unused. Not reported: an unchecked error in a
+test, from a `Close` or a `Remove`, or from printing with `fmt.Fprint*`; and
+staticcheck's QF1001. `pre-push` runs it when the machine has it.
 
 The git hooks in `.githooks` run the same before a push: `pre-commit` checks
 that the staged Go files are gofmt-formatted and the staged scripts parse, in a

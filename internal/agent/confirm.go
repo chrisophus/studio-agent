@@ -580,7 +580,7 @@ func redirWritesFile(r *syntax.Redirect) (writes, truncates bool) {
 		return false, false
 	}
 	switch r.Op {
-	case syntax.RdrOut, syntax.ClbOut, syntax.RdrAll:
+	case syntax.RdrOut, syntax.RdrClob, syntax.RdrAll:
 		return true, true
 	case syntax.AppOut, syntax.AppAll:
 		return true, false

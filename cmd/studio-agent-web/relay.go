@@ -332,7 +332,7 @@ func (p *pageStream) closed(c *shareConn) {
 
 // gap tells the page to start over, on a new stream from the start.
 func (p *pageStream) gap() {
-	io.WriteString(p.w, "event: gap\ndata: {}\n\n")
+	_, _ = io.WriteString(p.w, "event: gap\ndata: {}\n\n") // a page that has gone reads nothing
 	p.fl.Flush()
 }
 

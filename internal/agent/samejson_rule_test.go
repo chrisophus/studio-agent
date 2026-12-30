@@ -70,8 +70,7 @@ func rawMessageByteUses(t *testing.T, name string, src []byte) []string {
 		s, ok := e.(*ast.CallExpr).Fun.(*ast.SelectorExpr)
 		return ok && s.Sel.Name == "RawMessage"
 	}
-	var mentions func(e ast.Expr) bool
-	mentions = func(e ast.Expr) bool {
+	mentions := func(e ast.Expr) bool {
 		found := false
 		ast.Inspect(e, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && raw[id.Name] {
