@@ -101,3 +101,10 @@ jobs:
           # Another platform's file: its OpenTUI library and Bun's runtime are fetched.
           TARGET=darwin-arm64 scripts/pack.sh dist/darwin
           file dist/darwin | grep -q 'Mach-O 64-bit.*arm64'
+      - name: Packed TUI detach and resume
+        run: |
+          if ! command -v tmux >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y tmux
+          fi
+          python3 scripts/smoke-packed.py dist/studio-agent-tui

@@ -3,8 +3,10 @@
 // no one client owns (the greeting, opening the session, sub-agents and
 // jobs), so this only passes lines along.
 import { spawn, type ChildProcess } from "node:child_process"
+import { basename } from "node:path"
 import { createInterface } from "node:readline"
 import { Client } from "./core.ts"
+import { hubLine, type Departure, type Rpc } from "./hub.ts"
 
 export type Options = {
   /** The studio-agent binary. */
@@ -22,7 +24,7 @@ export type Options = {
 }
 
 /** What the hub said became of the agent when this client left. */
-export type Left = { stopped?: boolean; viewers?: number; pid?: number; running?: boolean }
+export type Left = Partial<Departure> & { pid?: number }
 
 type Listener = () => void
 
@@ -44,6 +46,8 @@ export type Link = {
   started: Promise<string | undefined>
   /** Leaves. With stop the agent is told this client does not need it kept: it ends if no other client is there. */
   leave(stop: boolean): Promise<Left | undefined>
+  /** Release a failed startup, stopping only an agent we started, not one we joined. */
+  abortStartup(): Promise<Left | undefined>
   /** The end of what the agent wrote to stderr. */
   stderr(): string
   pid(): number | undefined
@@ -83,6 +87,7 @@ export function connect(o: Options): Link {
   let over = ""
   let stderr = ""
   let sid = ""
+  let ownsAgent = false
   let leaving: ((l: Left | undefined) => void) | undefined
   const waiting = new Map<string, { resolve(v: unknown): void; reject(e: Error): void }>()
   const write = (line: unknown) => {
@@ -145,6 +150,7 @@ export function connect(o: Options): Link {
       old.stdin?.end()
     }
     upto = -1
+    ownsAgent = !session
     stderr = ""
     client.connected = false
     client.reset()
@@ -167,31 +173,32 @@ export function connect(o: Options): Link {
     })
     createInterface({ input: kid.stdout! }).on("line", (line) => {
       if (my !== gen) return
-      let m: any
-      try {
-        m = JSON.parse(line)
-      } catch {
+      const m = hubLine(line)
+      if (!m) return
+      if (leaving) {
+        if ("left" in m) leaving({ pid: kid.pid, ...m.left })
         return
       }
-      if (m.hello) {
+      if ("hello" in m) {
+        // `share <session>` can be the agent or a bridge to a live one.
+        // The Go hub names its socket for the PID of the agent that owns it.
+        if (kid.pid && typeof m.hello.socket === "string") ownsAgent = basename(m.hello.socket) === `${kid.pid}.share.sock`
         upto = m.hello.upto
         client.oldHub = !m.hello.does
         client.connected = true
         if (upto < 0) client.caughtUp()
-      } else if (m.answer !== undefined) {
+      } else if ("answer" in m) {
         const c = waiting.get(m.answer)
         waiting.delete(m.answer)
         if (!c) return
         if (m.error) c.reject(new Error(m.error))
         else if (m.msg?.error) c.reject(Object.assign(new Error(m.msg.error.message), { data: m.msg.error.data }))
         else c.resolve(m.msg?.result ?? {})
-      } else if (m.state) {
+      } else if ("state" in m) {
         client.state(m.state)
-      } else if (m.left) {
-        leaving?.(m.left as Left)
-      } else if (m.closed || m.gone) {
+      } else if ("closed" in m || "gone" in m) {
         end(client.detachedElsewhere ? "another client took this agent over; it goes on there" : "the agent ended")
-      } else if (m.msg) {
+      } else if ("seq" in m) {
         if (m.sent) client.sent(m.msg)
         else {
           answered(m.msg)
@@ -208,7 +215,6 @@ export function connect(o: Options): Link {
 
   // The turns this client started and the agent has not answered, by the
   // request's id: the session each runs in. Another client's turn is not here.
-  type Rpc = { id?: unknown; method?: string; params?: { sessionId?: string; _meta?: { then?: string } }; result?: { sessionId?: string }; error?: unknown }
   const ownTurns = new Map<string, string>()
   const ownForks = new Set<string>()
   function asked(m: Rpc) {
@@ -243,6 +249,30 @@ export function connect(o: Options): Link {
     })
   }
 
+  async function leave(stop: boolean): Promise<Left | undefined> {
+    // End only our own turns before asking the hub to stop. Another client's
+    // turn is not ours to cancel.
+    if (stop && !over && child?.exitCode === null) await cancelTurns()
+    const kid = child
+    if (!kid?.pid || kid.exitCode !== null || kid.signalCode) return undefined
+    if (!stop) {
+      // EOF without a bye leaves the agent running.
+      kid.stdin?.end()
+      return { pid: kid.pid, viewers: 0 }
+    }
+    return new Promise<Left | undefined>((resolve) => {
+      const timer = setTimeout(() => done(undefined), 5000)
+      const done = (l: Left | undefined) => {
+        clearTimeout(timer)
+        leaving = undefined
+        kid.stdin?.end()
+        resolve(l)
+      }
+      leaving = done
+      kid.stdin?.write(JSON.stringify({ bye: true }) + "\n")
+    })
+  }
+
   client.want.newCwd = o.resume ? "" : o.cwd
   start(o.resume ?? "")
 
@@ -268,36 +298,7 @@ export function connect(o: Options): Link {
     started,
     stderr: () => stderr.trim(),
     pid: () => child?.pid,
-    async leave(stop) {
-      // Quitting to stop it all ends the turns of main and of its forks
-      // first: the agent answers a prompt before it ends, so a turn left to
-      // run would keep it going.
-      if (stop && !over && child?.exitCode === null) await cancelTurns()
-      const kid = child
-      gen++ // what it says from here on is not shown
-      if (!kid || kid.exitCode !== null || over) return undefined
-      return new Promise<Left | undefined>((resolve) => {
-        const done = (l: Left | undefined) => {
-          clearTimeout(timer)
-          resolve(l)
-        }
-        const timer = setTimeout(() => done(undefined), 5000)
-        if (!stop) {
-          // A client that just leaves leaves the agent running.
-          kid.stdin?.end()
-          return done({ pid: kid.pid, viewers: 0 })
-        }
-        createInterface({ input: kid.stdout! }).on("line", (line) => {
-          try {
-            const m = JSON.parse(line)
-            if (m.left) done({ pid: kid.pid, ...m.left })
-          } catch {
-            /* not a line of the hub's */
-          }
-        })
-        kid.on("close", () => done(undefined))
-        kid.stdin?.write(JSON.stringify({ bye: true }) + "\n")
-      })
-    },
+    leave,
+    abortStartup: () => leave(ownsAgent),
   }
 }
