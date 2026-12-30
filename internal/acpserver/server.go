@@ -243,10 +243,16 @@ func systemText(sp *acp.SystemPrompt) (string, error) {
 // NewSession makes a session, which is then the agent's main one (see main).
 func (s *server) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	r, err := s.newSession(ctx, p)
+	return r, s.mainUnless(err, r.SessionId)
+}
+
+// mainUnless makes id the agent's main session when the call that made or
+// opened it did not fail, and gives err back.
+func (s *server) mainUnless(err error, id acp.SessionId) error {
 	if err == nil {
-		s.setMain(r.SessionId)
+		s.setMain(id)
 	}
-	return r, err
+	return err
 }
 
 func (s *server) newSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
@@ -345,24 +351,27 @@ func expandSkill(text string, skills []agent.Skill) string {
 	return text
 }
 
+// nameValues is a list of the protocol's named values (a server's environment,
+// its headers) in the agent's own shape.
+func nameValues[T any](in []T, of func(T) (name, value string)) []config.NameValue {
+	var nv []config.NameValue
+	for _, v := range in {
+		name, value := of(v)
+		nv = append(nv, config.NameValue{Name: name, Value: value})
+	}
+	return nv
+}
+
 // mcpServers turns the servers a client sent into the agent's own shape. A
 // transport the agent does not speak (sse, acp) is kept with its type, so that
 // it is reported as not started instead of silently dropped.
 func mcpServers(in []acp.McpServer) []config.MCPServer {
 	var out []config.MCPServer
 	pairs := func(env []acp.EnvVariable) []config.NameValue {
-		var nv []config.NameValue
-		for _, e := range env {
-			nv = append(nv, config.NameValue{Name: e.Name, Value: e.Value})
-		}
-		return nv
+		return nameValues(env, func(e acp.EnvVariable) (string, string) { return e.Name, e.Value })
 	}
 	headers := func(hs []acp.HttpHeader) []config.NameValue {
-		var nv []config.NameValue
-		for _, h := range hs {
-			nv = append(nv, config.NameValue{Name: h.Name, Value: h.Value})
-		}
-		return nv
+		return nameValues(hs, func(h acp.HttpHeader) (string, string) { return h.Name, h.Value })
 	}
 	for _, m := range in {
 		switch {
@@ -464,10 +473,7 @@ func (s *server) get(id acp.SessionId) (*agent.Session, error) {
 // LoadSession opens a session, which is then the agent's main one (see main).
 func (s *server) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
 	r, err := s.loadSession(ctx, p)
-	if err == nil {
-		s.setMain(p.SessionId)
-	}
-	return r, err
+	return r, s.mainUnless(err, p.SessionId)
 }
 
 func (s *server) loadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {

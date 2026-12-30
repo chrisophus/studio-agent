@@ -38,12 +38,18 @@ import (
 // "." for base itself), making the ones that are missing. One that is a link or a
 // file is an error.
 func openRoot(base, dir string) (*os.Root, error) {
+	return walkRoot(base, dir, subRoot)
+}
+
+// walkRoot opens base and then each directory of dir below it, with step
+// opening one directory in the one above it. Only the last stays open.
+func walkRoot(base, dir string, step func(root *os.Root, name string) (*os.Root, error)) (*os.Root, error) {
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, err
 	}
 	for _, part := range splitPath(dir) {
-		next, err := subRoot(root, part)
+		next, err := step(root, part)
 		root.Close()
 		if err != nil {
 			return nil, err
@@ -190,19 +196,7 @@ func appendFileIn(base, rel string, data []byte) error {
 // openDir opens base and then each directory of dir below it, which must exist
 // and must not be a link.
 func openDir(base, dir string) (*os.Root, error) {
-	root, err := os.OpenRoot(base)
-	if err != nil {
-		return nil, err
-	}
-	for _, part := range splitPath(dir) {
-		next, err := subDir(root, part)
-		root.Close()
-		if err != nil {
-			return nil, err
-		}
-		root = next
-	}
-	return root, nil
+	return walkRoot(base, dir, subDir)
 }
 
 func subDir(root *os.Root, name string) (*os.Root, error) {
