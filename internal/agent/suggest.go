@@ -43,9 +43,10 @@ type SuggestCall struct {
 }
 
 // PrepareSuggest readies the request for the user's likely next message, or
-// says why there is none: suggestions off, not an Anthropic model, the prompt
-// cache possibly cold (the request would pay for the whole context), fewer
-// than two replies, or the last prompt did not end with the model's reply.
+// says why there is none: suggestions off, no prompt cache (non-Anthropic
+// tiers must have seen cached tokens on the last call), the prompt cache
+// possibly cold (the request would pay for the whole context), fewer than two
+// replies, or the last prompt did not end with the model's reply.
 // The caller must keep the session idle while it runs; the request itself
 // (SuggestCall.Run) need not.
 func (s *Session) PrepareSuggest() (*SuggestCall, string) {
@@ -83,6 +84,14 @@ func (s *Session) PrepareRecap(force bool) (*SuggestCall, string) {
 	return call, why
 }
 
+// hasPromptCache reports whether the session's model has a prompt cache we can
+// reuse: Anthropic tiers mark the cache explicitly, while OpenAI and Responses
+// tiers cache prefixes automatically and count only once the last call
+// actually read cached tokens.
+func (s *Session) hasPromptCache() bool {
+	return s.client != nil && (anthropicAPI(s.client.Model().API) || s.lastUsage.CacheRead > 0)
+}
+
 // prepareAside is a request in the conversation's own words with ask added:
 // a suggestion or a recap. minReplies is how many replies there must be,
 // needOK whether the last prompt must have ended with one, cold whether it
@@ -91,9 +100,10 @@ func (s *Session) prepareAside(kind, ask string, minReplies int, needOK, cold bo
 	if s.client == nil {
 		return nil, "no model"
 	}
-	warm := anthropicAPI(s.client.Model().API) && !s.Meta.LastCallAt.IsZero() && time.Since(s.Meta.LastCallAt) <= s.cacheTTL()-idleMargin
+	cached := s.hasPromptCache()
+	warm := cached && !s.Meta.LastCallAt.IsZero() && time.Since(s.Meta.LastCallAt) <= s.cacheTTL()-idleMargin
 	switch {
-	case !cold && !anthropicAPI(s.client.Model().API):
+	case !cold && !cached:
 		return nil, "no prompt cache"
 	case needOK && !s.lastPromptOK:
 		return nil, "last prompt did not end with a reply"
@@ -219,14 +229,13 @@ func suggestionText(reply string) string {
 }
 
 // warmPrefix says how many of the conversation's messages the prompt cache
-// holds, or why it may not: not an Anthropic model, the cache possibly cold,
-// or the conversation does not end with the model's reply (the cache holds
-// exactly the messages the last call sent, which is all but that reply). A
-// request that sends the conversation as it is, plus a message, reads them
-// from the cache.
+// holds, or why it may not: no prompt cache, the cache possibly cold, or the
+// conversation does not end with the model's reply (the cache holds exactly the
+// messages the last call sent, which is all but that reply). A request that
+// sends the conversation as it is, plus a message, reads them from the cache.
 func (s *Session) warmPrefix() (int, string) {
 	switch {
-	case s.client == nil || !anthropicAPI(s.client.Model().API):
+	case !s.hasPromptCache():
 		return 0, "no prompt cache"
 	case s.Meta.LastCallAt.IsZero() || time.Since(s.Meta.LastCallAt) > s.cacheTTL()-idleMargin:
 		return 0, "cache cold"
