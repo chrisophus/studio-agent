@@ -225,7 +225,7 @@ test("ctrl+u at the start of a line and ctrl+k at its end join it with the next;
 })
 
 test("suggestions: after five unused in a row only every other turn is asked; taking one asks every turn again", async () => {
-  const { Suggester } = await import("../src/suggest.ts")
+  const { Suggester } = await import("../src/core.ts")
   const s = new Suggester()
   let asks = 0
   const call = async () => (asks++, { text: "next" })

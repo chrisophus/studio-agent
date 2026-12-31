@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { Client } from '../web/core/client.js';
 import { diffLines } from '../web/core/diff.js';
 import { foldRows } from '../web/core/fold.js';
+import { Suggester } from '../web/core/suggest.js';
 
 // rig is a client with the session main open. The hub puts what it sends in
 // the log, as the real one does.
@@ -365,4 +366,34 @@ test('a diff shows what differs with three lines around it', () => {
   const lines = diffLines({ oldText: '1\n2\n3\n4\nold\n6', newText: '1\n2\n3\n4\nnew\n6' });
   assert.deepEqual(lines.map((l) => l.kind + ' ' + l.text), ['gap …', 'same 2', 'same 3', 'same 4', 'del old', 'add new', 'same 6']);
   assert.deepEqual(diffLines({ newText: 'a' }), [{ kind: 'add', text: 'a' }]);
+});
+
+test('a suggestion is asked for when a turn ends with a reply, and dropped by the next', async () => {
+  const r = rig({ answers: { '_studio-agent/suggest': { text: ' run the tests ' } } });
+  const s = new Suggester();
+  let typed = '';
+  const update = () => s.update(r.c, () => !typed, () => {});
+  r.c.caps.suggest = true;
+  update();
+  const turn = async (end = () => r.text('done', 'm' + r.sent.length)) => {
+    r.c.submit('go', []);
+    update();
+    end();
+    r.answer('session/prompt', { stopReason: 'end_turn' });
+    update();
+    await tick();
+  };
+  await turn();
+  assert.equal(s.for('main'), 'run the tests');
+  r.c.submit('more', []);
+  update();
+  assert.equal(s.for('main'), '', 'a new turn drops it');
+  r.answer('session/prompt', { stopReason: 'end_turn' });
+  typed = 'half a message';
+  update();
+  await tick();
+  assert.equal(s.for('main'), '', 'nothing is offered over typed text');
+  typed = '';
+  await turn(() => r.c.view('main').note('stopped'));
+  assert.equal(s.for('main'), '', 'nor after a stopped turn');
 });

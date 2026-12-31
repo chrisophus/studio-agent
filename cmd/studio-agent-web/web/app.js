@@ -3,6 +3,7 @@
 // connection; link.js connects the two, and draw.js draws the conversations.
 import { Client } from './core/client.js';
 import { errText, secs } from './core/format.js';
+import { Suggester } from './core/suggest.js';
 import { Drawing, h, sessionList } from './draw.js';
 import { Link } from './link.js';
 
@@ -11,6 +12,7 @@ const log = $('log'), input = $('input'), sendBtn = $('send'), stopBtn = $('stop
 
 let linkState = ''; // what the connection is doing, when the client is not connected
 let pushKey = '';
+const sugg = new Suggester(); // the guess at the next message
 
 const client = new Client({ name: 'studio-agent-web', version: 'dev' }, {
   send: (msg, key) => link.send(msg, key),
@@ -21,7 +23,11 @@ const client = new Client({ name: 'studio-agent-web', version: 'dev' }, {
   pick: () => openSheet(),
   settings: () => fillSettings(),
   context: () => openContext(),
-  changed: refresh,
+  changed() {
+    // Every change, not once a frame: a turn's start and end must both be seen.
+    sugg.update(client, () => !input.value, refresh);
+    refresh();
+  },
   jump() { jumping = true; refresh(); },
   opened(sid) {
     history.replaceState(null, '', '#' + sid);
@@ -31,7 +37,7 @@ const client = new Client({ name: 'studio-agent-web', version: 'dev' }, {
     try { localStorage.removeItem('studio-agent-session'); } catch { /* private mode */ }
     history.replaceState(null, '', location.pathname);
   },
-  restore(text) { input.value = text + (input.value ? '\n' + input.value : ''); grow(); refreshSend(); },
+  restore(text) { input.value = text + (input.value ? '\n' + input.value : ''); grow(); refreshSend(); drawGuess(); },
 });
 
 const link = new Link(client, {
@@ -79,6 +85,7 @@ function draw() {
   stopBtn.hidden = !(v && v.busy);
   input.placeholder = client.placeholder;
   refreshSend();
+  drawGuess();
   drawStatus();
   drawChips();
 }
@@ -169,11 +176,13 @@ function submit() {
   const text = input.value.trim(), im = images;
   input.value = '';
   images = [];
+  sugg.drop(!text.startsWith('/'));
   client.submit(text, im);
   drawThumbs();
   grow();
   refreshSend();
   drawSuggest();
+  drawGuess();
 }
 
 sendBtn.onclick = submit;
@@ -181,10 +190,27 @@ stopBtn.onclick = () => client.stop();
 
 const touch = matchMedia('(pointer: coarse)').matches;
 input.addEventListener('keydown', (e) => {
+  const plain = !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+  if (plain && (e.key === 'Tab' || e.key === 'ArrowRight') && !input.value && !$('guess').hidden) { e.preventDefault(); takeGuess(); return; }
   // On a phone the return key makes a new line and the button sends.
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) { e.preventDefault(); submit(); }
 });
-input.addEventListener('input', () => { grow(); refreshSend(); drawSuggest(); });
+input.addEventListener('input', () => { grow(); refreshSend(); drawSuggest(); drawGuess(); });
+
+// The suggested next message is offered above the input while that is empty.
+function drawGuess() {
+  const text = !input.value && client.takes && client.shown === client.sid ? sugg.for(client.sid) : '';
+  $('guess').hidden = !text;
+  setText($('guess'), text);
+}
+function takeGuess() {
+  input.value = sugg.accept();
+  grow();
+  refreshSend();
+  drawGuess();
+}
+// It is put in the input to be read over and sent, not sent.
+$('guess').onclick = () => { takeGuess(); if (!touch) input.focus(); };
 
 function grow() {
   input.style.height = 'auto';

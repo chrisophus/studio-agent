@@ -2206,6 +2206,9 @@ menu also starts a new session in a directory you name and sets the model
 and the effort.
 On a phone the return key makes a new line and the button sends; with a
 keyboard, enter sends and shift+enter makes a new line.
+After a reply, the message you would likely type next (see
+`_studio-agent/suggest`) is offered above the empty box: a tap, or tab or right
+arrow, puts it in the box, and nothing is sent until you send it.
 
 A message that starts with `/` is a command: `/fork [message]`, `/join [what
 to bring]`, `/quit` (in a fork), `/main`, `/compact [note]`, `/context`,

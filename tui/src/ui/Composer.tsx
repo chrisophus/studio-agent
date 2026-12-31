@@ -5,10 +5,10 @@ import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/react"
 import { ownCommands, run, type Ctx } from "../commands.ts"
 import type { Client } from "../core.ts"
+import { Suggester } from "../core.ts"
 import { history } from "../history.ts"
 import { completeFile, fileTyped, FileList } from "../files.ts"
 import { droppedImages, loadImages } from "../images.ts"
-import { Suggester } from "../suggest.ts"
 import { Menu, type Item } from "./Menu.tsx"
 import { color } from "./theme.ts"
 
@@ -73,42 +73,10 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
 
   // A main turn that ended with the model's reply may bring a suggestion of
   // what to type next. A turn that starts or another session drops it.
-  useEffect(() => {
-    let busy = false
-    let sid = ""
-    return link.subscribe(() => {
-      const c = link.client
-      const main = c.sid ? c.views.get(c.sid) : undefined
-      const now = !!main?.busy
-      const was = busy
-      busy = now
-      if (c.sid !== sid) {
-        sid = c.sid
-        sugg.drop(false)
-        redraw((n) => n + 1)
-        return
-      }
-      if (!c.live || !main) return // a log being read again holds old turns
-      if (now && !was) {
-        sugg.drop(false)
-        redraw((n) => n + 1)
-      } else if (!now && was) {
-        const last = main.entries[main.entries.length - 1]
-        const empty = () => !(input.current?.plainText ?? "")
-        // A note last says the turn was stopped or failed.
-        if (!c.caps.suggest || c.shown !== c.sid || !empty() || last?.kind === "note") {
-          sugg.gen++
-          return
-        }
-        sugg.ask(
-          c.sid,
-          c.hooks.call,
-          () => c.sid === sid && !main.busy && c.shown === c.sid && empty(),
-          () => redraw((n) => n + 1),
-        )
-      }
-    })
-  }, [link, sugg])
+  useEffect(
+    () => link.subscribe(() => sugg.update(link.client, () => !(input.current?.plainText ?? ""), () => redraw((n) => n + 1))),
+    [link, sugg],
+  )
 
   // The completion list for what is typed: files after "@", commands after "/".
   const menu = (text: string, atEnd: boolean): { items: Item[]; mark: string; typed?: string } => {
