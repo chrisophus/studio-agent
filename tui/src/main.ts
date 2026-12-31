@@ -95,29 +95,6 @@ const link = connect({
   version: appVersion,
   spawn: log.spawn,
 })
-// Before the agent answers: the session it opens first is noted too.
-flagNotes(link, flags, cwd)
-// Only take the screen for an agent that started.
-const failed = await link.started
-if (failed) fail(`studio-agent was not found: ${failed} (install it, or name it with -agent)`)
-// An agent that ends at once (a flag it does not know, a broken config) is
-// told here, with what it wrote, and not on a screen that then goes away.
-await new Promise<void>((resolve) => {
-  const ready = () => link.client.connected || !!link.over()
-  if (ready()) return resolve()
-  const done = () => {
-    clearTimeout(timer)
-    stop()
-    resolve()
-  }
-  const timer = setTimeout(done, 2000)
-  const stop = link.subscribe(() => void (ready() && done()))
-})
-if (link.over()) {
-  const more = await log.detail(true)
-  fail(link.over() + (more ? "\n" + more : ""))
-}
-
 // What libraries print (React logs a component's error) would paint over the
 // screen: it is kept, and shown when the program fails.
 const logged: string[] = []
@@ -127,45 +104,34 @@ for (const k of ["log", "info", "warn", "error", "debug"] as const)
     if (logged.length > 50) logged.shift()
   }
 
-const renderer = await createCliRenderer({
-  exitOnCtrlC: false,
-  useKittyKeyboard: {},
-  consoleMode: "disabled",
-  // The renderer would leave the screen on these and let the program run on
-  // unseen: leaving is this program's to do, below.
-  exitSignals: [],
-})
-// The terminal is told what the agent does, and how to resume the session.
-// self is how this program is started again: the packed file, or the runtime
-// with its flags and this script.
-const self = packed ? [process.execPath] : [process.execPath, ...process.execArgv, resolve(process.argv[1] ?? "")]
-const reporter = newReporter({ self, flags: resumeFlags(flags, cwd, servers.map(mcpJSON)), cwd })
-const unwatch = reporter ? watchStatus(link, reporter) : () => {}
-// Light or dark, when the terminal says: the screen reads it as it starts
-// (ui/theme.ts). It is asked once and not waited on for long.
-await renderer.waitForThemeMode(250)
-const root = createRoot(renderer)
+let renderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined
+let root: ReturnType<typeof createRoot> | undefined
+let reporter: ReturnType<typeof newReporter> | undefined
+let unwatch: (() => void) | undefined
+let creating: ReturnType<typeof createCliRenderer> | undefined
+let booted = false
 let done = false
-async function quit(stop: boolean, why = "") {
+async function quit(stop: boolean, why?: string) {
   if (done) return
   done = true
-  root.unmount()
-  renderer.destroy()
-  await renderer.closed.catch(() => {}) // what is printed before it has left full-screen mode is lost
+  await creating?.catch(() => {})
+  try { root?.unmount() } catch (e) { console.error(e) }
+  try { renderer?.destroy() } catch (e) { console.error(e) }
+  await renderer?.closed.catch(() => {}) // what is printed before it has left full-screen mode is lost
   // However it ended: else the terminal goes on showing the agent, idle, in what is a plain shell.
-  unwatch()
+  unwatch?.()
   reporter?.leave()
   const sid = link.session()
   const died = !!link.over()
+  const left = booted ? await link.leave(stop) : await link.abortStartup()
   const more = died || why ? await log.detail(died) : ""
-  const left = await link.leave(stop)
-  const line = exitLine(sid, left, { kept: !stop, died })
+  // On startup failure the PID may be a bridge, not the agent running sid.
+  const line = !booted && sid ? `session: ${sid} (continue with -resume ${sid})` : exitLine(sid, left, { kept: !stop, died })
   if (line) sayError(line)
   if (more) sayError(more)
-  if (why && log.path) sayError("agent log: " + log.path)
   log.close()
-  if (why) sayError([...logged, "studio-agent-tui: " + why].join("\n"))
-  process.exit(why ? 1 : 0)
+  if (why !== undefined) sayError([...logged, "studio-agent-tui: " + why, ...(log.path && link.pid() ? ["agent log: " + log.path] : [])].join("\n"))
+  process.exit(why === undefined ? 0 : 1)
 }
 for (const s of ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"] as const) process.on(s, () => void quit(false))
 // Writing to an agent that has gone must not end the program: its end is told on the screen.
@@ -181,10 +147,6 @@ class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
       : this.props.children
   }
 }
-renderer.keyInput.on("keypress", (k) => {
-  if (k.ctrl && k.name === "q") void quit(false) // works when the UI does not
-})
-
 type AppModule = { App: ComponentType<AppProps> }
 let version = 0
 async function draw() {
@@ -192,18 +154,73 @@ async function draw() {
   try {
     const { App } = (packed ? await import("./ui/App.tsx") : await import(`./ui/App.tsx?v=${v}`)) as AppModule
     if (v !== version || done) return
-    root.render(createElement(Boundary, { key: v, children: createElement(App, { link, quit: (stop: boolean) => void quit(stop) }) }))
+    root?.render(createElement(Boundary, { key: v, children: createElement(App, { link, quit: (stop: boolean) => void quit(stop) }) }))
   } catch (e) {
-    if (v === 1) return void quit(false, "the UI did not load: " + errText(e))
+    if (v === 1) return await quit(true, "the UI did not load: " + errText(e))
     link.client.cur?.note("not reloaded: " + errText(e), true)
   }
 }
-await draw()
-if (flags.hot && !packed) {
-  let timer: NodeJS.Timeout | undefined
-  for (const dir of ["./ui", "."])
-    watch(new URL(dir, import.meta.url), () => {
+async function startScreen() {
+  // Before the agent answers: the session it opens first is noted too.
+  flagNotes(link, flags, cwd)
+  // Only take the screen for an agent that started.
+  const failed = await link.started
+  if (failed) return await quit(true, `studio-agent was not found: ${failed} (install it, or name it with -agent)`)
+  // An agent that ends at once (a flag it does not know, a broken config) is
+  // told here, with what it wrote, and not on a screen that then goes away.
+  await new Promise<void>((resolve) => {
+    const ready = () => link.client.connected || !!link.over()
+    if (ready()) return resolve()
+    const done = () => {
       clearTimeout(timer)
-      timer = setTimeout(draw, 80)
-    })
+      stop()
+      resolve()
+    }
+    const timer = setTimeout(done, 2000)
+    const stop = link.subscribe(() => void (ready() && done()))
+  })
+  if (link.over()) return await quit(true, link.over())
+
+  if (done) return
+  creating = createCliRenderer({
+    exitOnCtrlC: false,
+    useKittyKeyboard: {},
+    consoleMode: "disabled",
+    // The renderer would leave the screen on these and let the program run on
+    // unseen: leaving is this program's to do, below.
+    exitSignals: [],
+  }).then((r) => (renderer = r))
+  await creating
+  if (done || !renderer) return
+  // The terminal is told what the agent does, and how to resume the session.
+  // self is how this program is started again: the packed file, or the runtime
+  // with its flags and this script.
+  const self = packed ? [process.execPath] : [process.execPath, ...process.execArgv, resolve(process.argv[1] ?? "")]
+  reporter = newReporter({ self, flags: resumeFlags(flags, cwd, servers.map(mcpJSON)), cwd })
+  unwatch = reporter && watchStatus(link, reporter)
+  // Light or dark, when the terminal says: the screen reads it as it starts
+  // (ui/theme.ts). It is asked once and not waited on for long.
+  await renderer.waitForThemeMode(250)
+  if (done) return
+  root = createRoot(renderer)
+  renderer.keyInput.on("keypress", (k) => {
+    if (k.ctrl && k.name === "q") void quit(false) // works when the UI does not
+  })
+
+  await draw()
+  if (done) return
+  booted = true
+  if (flags.hot && !packed) {
+    let timer: NodeJS.Timeout | undefined
+    for (const dir of ["./ui", "."])
+      watch(new URL(dir, import.meta.url), () => {
+        clearTimeout(timer)
+        timer = setTimeout(draw, 80)
+      })
+  }
+}
+try {
+  await startScreen()
+} catch (e) {
+  await quit(true, errText(e))
 }

@@ -3,11 +3,13 @@
 // the test is skipped where go is not. No screen: the test drives the shared
 // client as the UI would.
 import assert from "node:assert/strict"
-import { execFileSync, spawn, type ChildProcess } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 import { connect, type Link } from "../src/link.ts"
 import { agentLog, exitLine } from "../src/agentlog.ts"
 import { listSessions } from "../src/list.ts"
@@ -95,4 +97,64 @@ test("a new session on the real agent: a prompt, a permission question, the repl
   const mine = lines.find((l) => l.startsWith(sid + "  "))
   assert.ok(mine, lines.join("\n"))
   assert.doesNotMatch(mine, /running, pid/)
+})
+
+test("failed terminal setup stops a new Go agent but leaves a joined one running", { skip: !hasGo && "go is not on PATH", timeout: 25000 }, async () => {
+  const startup = join(dir, "startup")
+  mkdirSync(startup)
+  const pidFile = join(startup, "agent.pid")
+  const wrapper = join(startup, "agent")
+  writeFileSync(wrapper, '#!/bin/sh\nprintf "%s\\n" "$$" > "$TEST_AGENT_PID"\nexec "$TEST_AGENT" "$@"\n', { mode: 0o700 })
+  const preload = join(startup, "fail-terminal.mjs")
+  writeFileSync(preload, 'process.stdin.setRawMode = (raw) => { if (raw) throw new Error("test terminal setup failure") }\n')
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url))
+  async function failStartup(extra: string[] = []) {
+    await assert.rejects(promisify(execFile)(process.execPath, ["--experimental-ffi", "--disable-warning=ExperimentalWarning", "--import", preload, main, "-agent", wrapper, ...extra], {
+      cwd: startup,
+      env: { ...process.env, TEST_AGENT_PID: pidFile, TEST_AGENT: agent },
+      timeout: 10000,
+    }), { code: 1, stderr: /test terminal setup failure/ })
+  }
+  function alive(pid: number) {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ESRCH") return false
+      throw e
+    }
+  }
+  function spawnedPID() {
+    if (!existsSync(pidFile)) return undefined
+    const pid = Number(readFileSync(pidFile, "utf8"))
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+  }
+  try {
+    await failStartup()
+    const pid = spawnedPID()
+    assert.ok(pid)
+    for (const end = Date.now() + 3000; alive(pid) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(alive(pid), false, "the new agent must not outlive failed terminal setup")
+  } finally {
+    const pid = spawnedPID()
+    if (pid && alive(pid)) process.kill(pid, "SIGTERM")
+  }
+
+  // Create a kept agent, then fail while resuming it as the only viewer.
+  const original = connect({ agent, args: [], cwd: startup })
+  try {
+    await until(original, "the original session", () => original.client.isOpen)
+    const sid = original.session()
+    const pid = original.pid()
+    assert.ok(pid)
+    await original.leave(false)
+    await failStartup(["-resume", sid])
+    assert.equal(alive(pid), true, "failed terminal setup must not stop the agent it joined")
+    const lines = await listSessions({ agent, args: [], cwd: startup })
+    assert.match(lines.find((line) => line.startsWith(sid + "  ")) ?? "", /running, pid/)
+  } finally {
+    const sid = original.session()
+    if (sid) await promisify(execFile)(agent, ["stop", sid], { timeout: 10000 })
+    else await original.leave(true)
+  }
 })
