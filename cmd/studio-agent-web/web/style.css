@@ -195,6 +195,8 @@ footer {
   border-top: 1px solid var(--line); background: var(--bg);
   padding: 6px calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 6px);
 }
+#guess { display: block; max-width: 100%; margin: 0 2px 6px; min-height: 36px; padding: 6px 14px; text-align: left; border: 1px dashed var(--line); border-radius: 18px; background: var(--panel); color: var(--dim); }
+#guess[hidden] { display: none; }
 #composer { display: flex; align-items: flex-end; gap: 4px; }
 #input {
   flex: 1; min-width: 0; resize: none; max-height: 40vh;
