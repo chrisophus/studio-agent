@@ -345,7 +345,7 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 					finished = true
 				case "error":
 					apiErr := &APIError{Status: 529, Body: e.Error.Type + ": " + e.Error.Message}
-					if e.Error.Type == "invalid_request_error" {
+					if e.Error.Type == "invalid_request_error" || invalidHistory(e.Error.Message) {
 						apiErr.Status = 400
 						return reply, apiErr
 					}

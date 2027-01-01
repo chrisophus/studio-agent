@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -420,5 +421,72 @@ func TestResponsesSearch(t *testing.T) {
 		if reply.Usage != (Usage{In: 60, Out: 20, CacheRead: 40}) {
 			t.Errorf("stream %q: usage = %+v", stream, reply.Usage)
 		}
+	}
+}
+
+const missingCall = "No tool call found for function call output with call_id call_abc."
+
+// The API's refusal of the conversation's tool pairing is the same on every
+// try: it is sent once, whether it arrives as a stream error, a failed
+// response or a 5xx body, and the caller sees a 400.
+func TestResponsesMissingCallIsNotRetried(t *testing.T) {
+	Retries, RetryBase = 6, time.Millisecond
+	for name, reply := range map[string]func(w http.ResponseWriter){
+		"stream error": func(w http.ResponseWriter) {
+			sse(w, `{"type":"error","code":"invalid_request_error","message":"`+missingCall+`"}`)
+		},
+		"failed response": func(w http.ResponseWriter) {
+			sse(w, `{"type":"response.failed","response":{"status":"failed","error":{"code":"invalid_request_error","message":"`+missingCall+`"}}}`)
+		},
+		"5xx body": func(w http.ResponseWriter) {
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"error":{"message":"`+missingCall+`"}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n++; reply(w) }))
+			defer srv.Close()
+			t.Setenv("K", "secret")
+			c, _ := New(Model{API: "responses", BaseURL: srv.URL, KeyEnv: "K", Model: "m"})
+			_, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != 400 && apiErr.Status != 500 || !strings.Contains(apiErr.Body, "No tool call found") {
+				t.Fatalf("err = %v", err)
+			}
+			if n != 1 {
+				t.Errorf("sent %d times, want 1", n)
+			}
+		})
+	}
+}
+
+// Calls and results are paired on the wire after an edit broke them, and
+// nothing is dropped.
+func TestResponsesInputPairsCalls(t *testing.T) {
+	msgs := []json.RawMessage{
+		json.RawMessage(`{"role":"user","content":"hi"}`),
+		json.RawMessage(`{"role":"tool","tool_call_id":"gone","content":"kept text"}`),
+		json.RawMessage(`{"role":"assistant","output":[{"type":"function_call","call_id":"a","name":"bash","arguments":"{}"},{"type":"function_call","call_id":"b","name":"bash","arguments":"{}"}]}`),
+		json.RawMessage(`{"role":"tool","tool_call_id":"a","content":"ok"}`),
+	}
+	in := responsesInput(msgs)
+	var s []string
+	for _, it := range in {
+		s = append(s, string(it))
+	}
+	all := strings.Join(s, "\n")
+	for _, want := range []string{`"call_id":"a","output":"ok"`, `"call_id":"b","output":"(no result was recorded`, "kept text", "not in the conversation"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("input lacks %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, `"call_id":"gone"`) {
+		t.Errorf("orphan output sent as is:\n%s", all)
+	}
+	// A whole history is left as it was.
+	ok := []json.RawMessage{msgs[0], msgs[2], msgs[3], json.RawMessage(`{"role":"tool","tool_call_id":"b","content":"x"}`)}
+	if got := responsesInput(ok); len(got) != 5 {
+		t.Errorf("len = %d", len(got))
 	}
 }

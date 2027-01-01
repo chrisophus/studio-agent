@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -97,7 +98,7 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 			if resp.StatusCode < 200 || resp.StatusCode > 299 {
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 				apiErr := NewAPIError(resp.StatusCode, string(b), m.who())
-				if retryable(resp.StatusCode) && apiErr.Class() != ClassUsageLimit {
+				if retryable(resp.StatusCode) && apiErr.Class() != ClassUsageLimit && !invalidHistory(apiErr.Body) {
 					after, _ := strconv.Atoi(resp.Header.Get("retry-after"))
 					return &retryError{err: apiErr, after: time.Duration(after) * time.Second}
 				}
@@ -150,6 +151,29 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 		case <-time.After(d):
 		}
 	}
+}
+
+// failedReply is the error of a reply that failed after the API accepted the
+// request (an error event in the stream, a failed response). It is retried
+// unless the message says the conversation itself is invalid: the same
+// request would be refused the same way, so that becomes a 400 APIError,
+// which the loop treats like the API's own refusal.
+func failedReply(err error, msg string) error {
+	if invalidHistory(msg) {
+		return &APIError{Status: 400, Body: msg}
+	}
+	return &retryError{err: err}
+}
+
+// invalidHistory says whether an error message is the API refusing the
+// conversation's tool-call pairing, which no retry can change.
+func invalidHistory(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "no tool call found") ||
+		strings.Contains(m, "no tool output found") ||
+		strings.Contains(m, "tool_use ids were found without tool_result") ||
+		strings.Contains(m, "tool_result block must have a corresponding tool_use") ||
+		strings.Contains(m, "tool_call_id") && strings.Contains(m, "did not have response")
 }
 
 // retryError marks a failure worth trying again.

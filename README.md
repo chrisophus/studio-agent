@@ -552,6 +552,13 @@ the decision model report the same sentence to their caller. A *rate limit*
 (any other 429) is retried up to 6 times, waiting at least `retry-after`; an
 *overloaded* provider (529, 503) and other 5xx, 408 and 409 are retried the same
 way. The classes are `usage_limit`, `rate_limit` and `overloaded`.
+A refusal of the conversation's tool-call pairing ("No tool call found for
+function call output…", a `tool_use` without its `tool_result`) is never
+retried, however it arrives (a 5xx body, a stream error, a failed response):
+the same request is refused the same way. It surfaces as a 400, so an edit is
+undone. On the Responses wire every request is also paired first: a result
+whose call is missing becomes a user note that keeps its text, and a call
+without a result gets one saying none was recorded. Nothing is dropped.
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the

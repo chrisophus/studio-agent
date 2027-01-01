@@ -152,7 +152,50 @@ func responsesInput(messages []json.RawMessage) []json.RawMessage {
 			in = append(in, raw)
 		}
 	}
-	return in
+	return pairCalls(in)
+}
+
+// pairCalls makes every function_call_output follow the function_call with its
+// call_id, and every function_call have an output, as the API requires. A
+// history edit (or a transcript another program wrote) can break that. Nothing
+// is dropped: an output whose call is missing or comes later becomes a user
+// message that says so and keeps its text, and a call with no output gets one
+// that says none was recorded.
+func pairCalls(in []json.RawMessage) []json.RawMessage {
+	type probe struct {
+		Type   string `json:"type"`
+		CallID string `json:"call_id"`
+		Output string `json:"output"`
+	}
+	open := map[string]bool{} // calls seen whose output has not come
+	var order []string
+	out := make([]json.RawMessage, 0, len(in))
+	for _, raw := range in {
+		var p probe
+		_ = json.Unmarshal(raw, &p)
+		switch p.Type {
+		case "function_call":
+			open[p.CallID] = true
+			order = append(order, p.CallID)
+			out = append(out, raw)
+		case "function_call_output":
+			if open[p.CallID] {
+				delete(open, p.CallID)
+				out = append(out, raw)
+				continue
+			}
+			out = append(out, mustJSON(map[string]any{"role": "user", "content": "[harness] A tool result whose call is not in the conversation (call " + p.CallID + "):\n" + p.Output}))
+		}
+		if p.Type != "function_call" && p.Type != "function_call_output" {
+			out = append(out, raw)
+		}
+	}
+	for _, id := range order {
+		if open[id] {
+			out = append(out, mustJSON(map[string]any{"type": "function_call_output", "call_id": id, "output": "(no result was recorded for this call)"}))
+		}
+	}
+	return out
 }
 
 // responsesEndpoint is the address requests are posted to: OpenAI's own when
@@ -292,7 +335,7 @@ func (r *responsesBody) failure() error {
 	if r.Error != nil {
 		msg = strings.TrimSpace(r.Error.Code + " " + r.Error.Message)
 	}
-	return &retryError{err: fmt.Errorf("the model's reply failed: %s", msg)}
+	return failedReply(fmt.Errorf("the model's reply failed: %s", msg), msg)
 }
 
 // responsesItem is the part of an output item the loop and History read.
@@ -471,11 +514,11 @@ func readResponsesStream(body io.Reader, ev Events) (*responsesBody, error) {
 				if e.Error != nil && e.Error.Message != "" {
 					msg = e.Error.Message
 				}
-				return nil, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", msg)}
+				return nil, failedReply(fmt.Errorf("the model's reply stopped with an error: %s", msg), msg)
 			default:
 				// A relay may send an error with no type.
 				if e.Type == "" && e.Error != nil {
-					return nil, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", e.Error.Message)}
+					return nil, failedReply(fmt.Errorf("the model's reply stopped with an error: %s", e.Error.Message), e.Error.Message)
 				}
 			}
 		}
