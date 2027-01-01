@@ -2051,9 +2051,8 @@ has a line for main, one for each sub-agent and fork
 details: state, runtime, command, watch, log path and the end of its output
 in a box (as many lines as fit, up to 20; the whole output is in the log),
 asked for again each second. `x` stops a running job, `←` goes back to the
-list, and `esc`, `enter` or `space` close it. A line
-`… 2 finished jobs (/jobs all)` counts the others, and `/jobs all` lists them
-too. Nothing is lost: the log stays, and `studio-agent job wait <id>` works. A
+list, and `esc`, `enter` or `space` close it. Finished jobs appear only in
+`/jobs all`. Their logs stay, and `studio-agent job wait <id>` still works. A
 job the user stops does not start a turn; the agent is told with the next
 message (`job 1 ...: stopped by the user`). The TUI gets a job's details from
 `_studio-agent/jobs` with `"details": true` and `"output": true`, and stops one

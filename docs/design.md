@@ -312,12 +312,13 @@ a job running gets one harness note naming the jobs, so the model waits, stops
 them, or says they run. The note costs one more model call, and only on a turn
 that leaves a job running.
 
-Whether a client still lists a job is the agent's call, so every client agrees:
+The agent tracks whether a client could still need to surface a job's news:
 `JobDetail.done` is set once the job has ended, none of its notices wait for
 the model, and a turn has ended since the model was given the last one (the
 turn counter in the job set; a stop by the user is done at once, its notice
-being quiet). Clients hide done jobs behind a count, as they hide a finished
-sub-agent; the job, its log and `job wait` stay.
+being quiet). The web client counts done jobs; the TUI lists finished jobs
+only in `/jobs all`, keeping jobs with a live process visible. The job, its
+log and `job wait` stay.
 
 ## Commands the person types
 

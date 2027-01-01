@@ -99,7 +99,8 @@ export function App({ link, quit }: AppProps) {
     }
   })
 
-  const chips = client.chips
+  // The generic jobs chip only announces history; /jobs all opens it instead.
+  const chips = client.chips.filter((c) => c.session || c.job !== undefined)
   const last = entries[entries.length - 1]
   const label = status.now.at(-1) ?? ""
   const details = !boxed && rows.some((r) => r.fold || r.entry?.kind === "call") ? (expanded ? "hide" : "show") : undefined

@@ -6,6 +6,7 @@
 import type { Link } from "./link.ts"
 import { commands, type Client } from "./core.ts"
 import type { OverlayState } from "./ui/Overlays.tsx"
+import { jobActive } from "./ui/overlays/JobPanel.tsx"
 import { quitStops } from "./ui/QuitBox.tsx"
 
 /** What a command can reach. */
@@ -86,8 +87,10 @@ export function run(ctx: Ctx, text: string): "done" | "kept" | "send" {
     return "done"
   }
   if (text === "/jobs" || text === "/jobs all") {
+    const all = text === "/jobs all"
     if (!c.jobs.length) say(ctx, "no jobs in this session")
-    else ctx.open({ kind: "agents", all: text === "/jobs all", at: 1 + c.subs.filter((s) => !c.view(s.sessionId).over).length })
+    else if (!all && !c.jobs.some(jobActive)) say(ctx, "no active jobs")
+    else ctx.open({ kind: "agents", all, at: 1 + c.subs.filter((s) => !c.view(s.sessionId).over).length })
     return "done"
   }
   if (text === "/main" || name === "agents") {
@@ -139,7 +142,7 @@ function agents(ctx: Ctx, arg: string) {
     return
   }
   if (!arg) {
-    if (!subs.length && !c.jobs.length) return say(ctx, "no sub-agents in this session")
+    if (!subs.length && !c.jobs.some(jobActive)) return say(ctx, "no sub-agents in this session")
     const at = subs.findIndex((s) => s.sessionId === c.shown)
     ctx.open({ kind: "agents", all: false, at: at + 1 })
     return

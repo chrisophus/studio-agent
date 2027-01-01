@@ -9,6 +9,9 @@ import { color } from "../theme.ts"
 
 export type Job = { id: number | string; name?: string; command?: string; watch?: string; state?: string; exit?: number; seconds?: number; draining?: boolean; log?: string; output?: string }
 
+/** A shell that exited can still have a process holding its output open. */
+export const jobActive = (j: Job): boolean => j.state === "running" || !!j.draining
+
 /** The job's state in a few words. */
 export function jobState(j: Job): string {
   let s = j.state === "exited" ? `exited ${j.exit ?? 0}` : (j.state ?? "")
@@ -47,7 +50,7 @@ export function JobPanel({ client, id, back, close }: { client: Client; id: numb
     }
   }, [client, id])
 
-  const runs = job?.state === "running" || !!job?.draining
+  const runs = !!job && jobActive(job)
   useKeyboard((k) => {
     if (k.name === "left" && back) back()
     else if (k.name === "escape" || k.name === "return" || k.name === "space" || (k.ctrl && k.name === "c")) close()
