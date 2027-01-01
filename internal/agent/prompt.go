@@ -28,15 +28,20 @@ Your editable context is stored in %[1]s. The framework writes it after every tu
 const taskLine = `After each turn the framework appends one line with the turn number, tokens and cost so far, and elapsed time, and the time and the money left when the driver has set a limit for the turn. `
 const interactiveLine = `Text that starts with [harness] is the framework's, not the person's. It is added when there is something to tell you, such as news of a background job, or the context, the time or the money nearing its limit. `
 
-// approachPrompt says how to approach four kinds of work. Kept sessions
+// approachPrompt says how to approach five kinds of work. Kept sessions
 // showed the agent opening every task the same way: it never showed a bug
 // failing before fixing it, never checked a fix the ticket proposed, never
 // searched, and never planned, even on tasks cut off at the turn limit. It
 // also answered questions about itself from guesses. The model can tell
 // which kind of work it has; it had not been asked to work differently.
+//
+// The sentence on specs comes from the benchmark's spec-to-code task. Without
+// it Sonnet 5.5 wrote tests of its own in 4 of 18 runs and passed 13; all 5
+// failures accepted a value the spec rejects by name. With it, given as the
+// config's instructions, it wrote tests in all 18 and passed all 18.
 const approachPrompt = `
 
-How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
+How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. When you implement a spec, write a test for each rule it states, and run them before you finish. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
 
 // previousPrompt is said to a session that continues an earlier one
 // (Options.Previous). A driver starts a fresh session for a later round of the
