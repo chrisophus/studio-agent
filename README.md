@@ -2041,12 +2041,13 @@ told when it exits. With no free job slot the command stays in the foreground.
 The hub asks the agent for the session's sub-agents and jobs every 2 seconds
 and tells its clients when they change. A dim line under the status line
 names what can be switched to or opened: `main` and each sub-agent while the
-session has any, `job 1` for each running job, and `jobs` when some have
-finished. The one on screen is highlighted, and those at work are marked `●`.
+session has any, and `job 1` for each active job, including jobs with a process
+still holding their output open. The one on screen is highlighted, and those
+at work are marked `●`.
 
 The agents and jobs list (`/agents`, `/jobs`, or `down` from an empty input)
 has a line for main, one for each sub-agent and fork
-(`agent 1 · done · 4 turns · $0.03 · <task>`), and one for each running job
+(`agent 1 · done · 4 turns · $0.03 · <task>`), and one for each active job
 (`job 1 · running · 65s · make test`). Enter or `→` on a job opens its
 details: state, runtime, command, watch, log path and the end of its output
 in a box (as many lines as fit, up to 20; the whole output is in the log),

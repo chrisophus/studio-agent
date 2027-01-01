@@ -89,7 +89,7 @@ test("/agents lists the sub-agents and jobs; enter shows one, /main goes back", 
 test("/jobs opens a job's panel: its output is looked at again, x stops it", async () => {
   const r = await opened()
   r.agent.line({ state: { subs: [], jobs: [{ id: 3, command: "make test", state: "running", seconds: 12 }, { id: 4, command: "serve", state: "exited", draining: true }] } })
-  await r.frame((f) => f.includes("job 3"))
+  await r.frame((f) => f.includes("job 3 ● · job 4 ●"))
   await r.type("/jobs")
   await r.frame((f) => f.includes("› job 3") && f.includes("job 4 · exited 0, a process it started still runs"))
   r.t.mockInput.pressEnter()
