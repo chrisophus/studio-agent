@@ -160,7 +160,8 @@ export function App({ link, quit }: AppProps) {
     let group: Entry[] | undefined
     for (let n = node; n; n = n.parent as Renderable | undefined) {
       if (n.id.startsWith("entry-")) {
-        entry = shown.find((e) => e.id === Number(n!.id.slice(6)))
+        // A Markdown reply's blocks are named "entry-<id>-block-<n>".
+        entry = shown.find((e) => e.id === Number(/^entry-(\d+)/.exec(n!.id)?.[1]))
         if (entry) group = rows.find((r) => r.fold?.includes(entry!))?.fold
         break
       }
