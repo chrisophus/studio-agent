@@ -289,6 +289,79 @@ func TestFlagGitResetHard(t *testing.T) {
 	}
 }
 
+func syntaxSession(t *testing.T, f *fakellm.Model) *Session {
+	t.Helper()
+	cfg := guidedConfig(t, f, nil, nil)
+	cfg.Confirm = config.ConfirmDestructive
+	s, err := New(cfg, Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Two malformed commands in a row end the turn: nothing runs, nobody is asked,
+// and the model is not called a third time.
+func TestSyntaxErrorsStopAfterOneCorrection(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`tail -n 5 "app.log`}},
+		fakellm.Step{Commands: []string{`tail -n 5 'app.log`}},
+		fakellm.Step{Commands: []string{`tail -n 5 app.log`}})
+	s := syntaxSession(t, f)
+	var asked int
+	ev := Events{
+		Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer { asked++; return ConfirmReject },
+	}
+	res, err := s.Prompt(context.Background(), "look at the log", nil, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stop != StopSyntax || !strings.Contains(res.Text, "not valid shell syntax") || !strings.Contains(res.Text, "Neither command was run") {
+		t.Errorf("result = %+v", res)
+	}
+	if asked != 0 || f.Requests() != 2 {
+		t.Errorf("asked %d times, model called %d times", asked, f.Requests())
+	}
+}
+
+// A correction after one malformed command goes through the normal gate, and a
+// denial is not called a syntax error.
+func TestSyntaxErrorThenCorrection(t *testing.T) {
+	victim := filepath.Join(nonTempDir(t), "keep")
+	if err := os.Mkdir(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{`echo "oops`}},
+		fakellm.Step{Commands: []string{"rm -rf " + victim}},
+		fakellm.Step{Commands: []string{`echo "again`}},
+		fakellm.Step{Text: "Done."})
+	s := syntaxSession(t, f)
+	var asked int
+	var outs []string
+	ev := Events{
+		Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer { asked++; return ConfirmReject },
+		ToolEnd: func(_, out string, _ int, _ time.Duration) { outs = append(outs, out) },
+	}
+	res, err := s.Prompt(context.Background(), "go", nil, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stop == StopSyntax || res.Text != "Done." {
+		t.Errorf("result = %+v; a denial in between must reset the count", res)
+	}
+	if asked != 1 || len(outs) != 3 {
+		t.Fatalf("asked %d times, %d results", asked, len(outs))
+	}
+	if !strings.HasPrefix(outs[0], syntaxRefusal) || !strings.Contains(outs[1], "the user declined") || strings.Contains(outs[1], "syntax") || !strings.HasPrefix(outs[2], syntaxRefusal) {
+		t.Errorf("results = %q", outs)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("the denied command ran: %v", err)
+	}
+}
+
 // A session with nobody to ask (a sub-agent) declines a flagged command.
 func TestUnaskedSessionRefusesFlaggedCommand(t *testing.T) {
 	victim := filepath.Join(nonTempDir(t), "keep")
@@ -666,11 +739,12 @@ func TestAskCheck(t *testing.T) {
 			t.Errorf("decision input %q", in)
 		}
 	})
-	t.Run("a command that does not parse is put to the person", func(t *testing.T) {
+	t.Run("a command that does not parse is a syntax error, not a question", func(t *testing.T) {
 		s, got, ev, d := setup(t, 0.01)
 		s.noteAsk("delete old-work", true)
-		if _, note := s.gate(context.Background(), llm.ToolCall{ID: "3", Command: "git branch -D old-work 'unclosed"}, ev); note != "" || len(*got) != 1 {
-			t.Errorf("note %q; asked %d times", note, len(*got))
+		out, note := s.gate(context.Background(), llm.ToolCall{ID: "3", Command: "git branch -D old-work 'unclosed"}, ev)
+		if !strings.HasPrefix(out, syntaxRefusal) || note != "" || len(*got) != 0 || strings.Contains(out, "destructive") || strings.Contains(out, "declined") {
+			t.Errorf("gate = %q, %q; asked %d times", out, note, len(*got))
 		}
 		if in, _ := d.Calls(); len(in) != 0 {
 			t.Errorf("the decision model was asked %d times", len(in))

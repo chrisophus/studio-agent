@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -226,6 +227,15 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if remembered {
 		return "", ""
 	}
+	if msg := syntaxError(ctx, call.Command); msg != "" {
+		// Not a destructive-command question: the person is not asked, and the
+		// result says it is a syntax error so it is never read as a denial.
+		s.confirmMu.Lock()
+		s.event("syntax_error", map[string]any{"command": clip(call.Command), "error": msg})
+		s.confirmMu.Unlock()
+		return syntaxRefusal + " (" + msg + "). Nothing was run. " +
+			"Fix the command's syntax (often an unmatched quote) and send one corrected command; a second malformed command in a row ends this turn.", ""
+	}
 	reason, p := s.flagBuiltin(call.Command, cwd), 0.0
 	by := "list"
 	var err error
@@ -348,6 +358,32 @@ func (s *Session) confirmFields(f map[string]any, by, reason string, p float64, 
 	if len(st.facts) > 0 {
 		f["facts"] = st.facts
 	}
+}
+
+// syntaxRefusal starts gate's result for a command that is not valid shell. It
+// is what the turn loop looks for to bound retries; a denial never starts with it.
+const syntaxRefusal = "[harness] This command was not run: it is not valid shell syntax"
+
+// syntaxError is the parse error of a command that is not valid shell, or ""
+// when it parses. The parser here is not the shell that runs the command, so a
+// command it rejects counts as malformed only if bash -n rejects it too; when
+// bash accepts it, or cannot be asked, it is "" and flagBuiltin puts it to the
+// person as an unparsable command, as before.
+func syntaxError(ctx context.Context, command string) string {
+	_, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-n")
+	cmd.Stdin = strings.NewReader(command)
+	if _, ok := cmd.Output(); ok != nil {
+		if _, isExit := ok.(*exec.ExitError); isExit && ctx.Err() == nil {
+			return err.Error()
+		}
+	}
+	return ""
 }
 
 // cancelled is gate's refusal when the prompt ended while a command was

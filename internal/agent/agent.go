@@ -1117,6 +1117,10 @@ const StopCostLimit = "cost_limit"
 // command.
 const StopEmpty = "empty_reply"
 
+// StopSyntax is the stop of a prompt that ended because the model sent two
+// commands in a row that are not valid shell. None of them ran.
+const StopSyntax = "syntax_error"
+
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
 
@@ -1681,6 +1685,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	strippedAll := false
 	// What an auto session moves to the strong tier on, counted per prompt.
 	failures := map[string]int{}
+	syntaxRounds := 0 // command rounds in a row that were only syntax errors
 	promptTurns := 0
 	for {
 		if added, ids, restored := s.drainSteers(promptTurns + 1); len(added) > 0 {
@@ -1960,6 +1965,31 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		if cancelled {
 			return Result{Stop: "cancelled"}, nil
+		}
+		// One correction after a malformed command, no more: a second round in
+		// a row whose only result is a syntax error ends the turn.
+		badSyntax, other := false, false
+		var badErr string
+		for i, call := range reply.Calls {
+			if strings.HasPrefix(outputs[i], syntaxRefusal) {
+				badSyntax = true
+				badErr = outputs[i]
+			} else if call.Bad == "" {
+				other = true
+			}
+		}
+		switch {
+		case badSyntax && !other:
+			syntaxRounds++
+		case other:
+			syntaxRounds = 0
+		}
+		if syntaxRounds >= 2 {
+			detail := strings.TrimPrefix(badErr, "[harness] This command was not run: ")
+			detail, _, _ = strings.Cut(detail, ". Nothing was run.")
+			msg := "Stopped: two shell commands in a row were not valid shell syntax, " + detail + ". " +
+				"Neither command was run, and the person was not asked about them. Send a corrected command to go on."
+			return Result{Text: msg, Stop: StopSyntax, Detail: detail}, nil
 		}
 	}
 }
