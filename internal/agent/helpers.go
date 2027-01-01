@@ -113,7 +113,7 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 		res, err = helperDecide(ctx, cfg, dir, req)
 	case "mcp_list", "mcp_call", "job_start", "job_list", "job_stop", "job_wait":
 		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", strings.SplitN(req.Kind, "_", 2)[0])
-	case "about", "send", "sessions":
+	case "about", "send", "sessions", "browser":
 		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", req.Kind)
 	default:
 		err = fmt.Errorf("unknown helper %q", req.Kind)

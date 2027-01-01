@@ -309,3 +309,20 @@ func TestHelperReportsAUsageLimit(t *testing.T) {
 		t.Errorf("error = %q after %d requests", res.Error, f.Requests())
 	}
 }
+
+func TestRunHelperSessionOnlyKinds(t *testing.T) {
+	for _, req := range []HelperRequest{
+		{Kind: "browser"}, {Kind: "about"}, {Kind: "send"}, {Kind: "sessions"},
+		{Kind: "mcp_list"}, {Kind: "mcp_call"}, {Kind: "job_start"}, {Kind: "job_list"},
+		{Kind: "job_stop"}, {Kind: "job_wait"}, {Kind: "sub", NoWait: true},
+	} {
+		res := RunHelper(context.Background(), &config.Config{}, "", req)
+		if !strings.Contains(res.Error, "belongs to a session") {
+			t.Errorf("%s: error = %q, want \"belongs to a session\"", req.Kind, res.Error)
+		}
+	}
+	res := RunHelper(context.Background(), &config.Config{}, "", HelperRequest{Kind: "nonsense"})
+	if !strings.Contains(res.Error, `unknown helper "nonsense"`) {
+		t.Errorf("unknown kind: error = %q", res.Error)
+	}
+}
