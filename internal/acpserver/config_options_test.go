@@ -3,6 +3,8 @@ package acpserver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,5 +231,33 @@ func TestModelChangeReportsTrim(t *testing.T) {
 	}
 	if strong.Requests() != 1 {
 		t.Errorf("strong requests = %d", strong.Requests())
+	}
+}
+
+// A model change across APIs hands the conversation over, and the reply says so.
+func TestModelChangeAcrossAPIsReportsHandoff(t *testing.T) {
+	gpt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"Done."}]}],"usage":{"input_tokens":10,"output_tokens":2}}`))
+	}))
+	t.Cleanup(gpt.Close)
+	opus := fakellm.New(t)
+	llm.Retries = 0
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfg := &config.Config{Main: "gpt", DefaultTimeoutS: 20, Tiers: map[string]llm.Model{
+		"gpt":  {API: "responses", BaseURL: gpt.URL, KeyEnv: "TEST_KEY", Model: "gpt-6-luna", Stream: "off"},
+		"opus": {API: "anthropic", BaseURL: opus.URL(), KeyEnv: "TEST_KEY", Model: "claude-opus-5-5"},
+	}}
+	conn, _ := connectWith(t, cfg)
+	sess := newSession(t, conn, t.TempDir(), nil)
+	runPrompt(t, conn, sess.SessionId)
+	resp, err := setOption(conn, sess.SessionId, "model", "opus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trim map[string]any
+	if err := json.Unmarshal(resp.Meta["trim"], &trim); err != nil || trim["handoff"] == nil {
+		t.Errorf("_meta.trim = %s, %v", resp.Meta["trim"], err)
 	}
 }
