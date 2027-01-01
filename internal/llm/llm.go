@@ -469,6 +469,9 @@ type APIError struct {
 	// Who names the model that answered, as the start of a sentence ("The
 	// strong tier (claude-opus-5-5)"). Empty when not known.
 	Who string
+	// RetryAfter is the provider's Retry-After hint, in whole seconds; 0 when
+	// it sent none.
+	RetryAfter int
 }
 
 // Class is how a provider's answer is told apart: what it means for a retry
@@ -483,7 +486,31 @@ const (
 	ClassRateLimit Class = "rate_limit"
 	// ClassOverloaded: the provider is overloaded (529, 503). Retried.
 	ClassOverloaded Class = "overloaded"
+	// ClassInFlightBudget: OpenRouter's 402 with metadata.reason
+	// "in_flight_budget_exhausted", temporary capacity tied to requests still
+	// in flight, not a spent balance. Not retried by the client: the turn
+	// stops, the session stays resumable, and the error carries the
+	// provider's retry hint.
+	ClassInFlightBudget Class = "in_flight_budget"
 )
+
+// inFlightReason is the metadata.reason OpenRouter gives for ClassInFlightBudget.
+const inFlightReason = "in_flight_budget_exhausted"
+
+// metadataReason reads error.metadata.reason out of an error body.
+func metadataReason(body string) string {
+	var j struct {
+		Error struct {
+			Metadata struct {
+				Reason string `json:"reason"`
+			} `json:"metadata"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &j) != nil {
+		return ""
+	}
+	return j.Error.Metadata.Reason
+}
 
 // errorFields reads the message, type and code out of an error body in either
 // wire format; a body that is not JSON is the message.
@@ -516,6 +543,10 @@ func (e *APIError) Class() Class {
 	msg, typ, code := errorFields(e.Body)
 	text := strings.ToLower(msg + " " + typ + " " + code)
 	switch {
+	case e.Status == 402 && metadataReason(e.Body) == inFlightReason:
+		return ClassInFlightBudget
+	case e.Status == 402:
+		return ClassUsageLimit // depleted credits
 	case typ == "insufficient_quota" || code == "insufficient_quota":
 		return ClassUsageLimit
 	case (e.Status == 400 || e.Status == 429) && strings.Contains(text, "usage limit"):
@@ -585,6 +616,22 @@ func (e *APIError) usageLimitSentence() string {
 	return s + "; the provider did not say when access returns."
 }
 
+// inFlightSentence words ClassInFlightBudget without the provider's raw
+// metadata.
+func (e *APIError) inFlightSentence() string {
+	who := e.Who
+	if who == "" {
+		who = "The model API"
+	}
+	s := who + " refused the request: the provider's budget for requests in flight is used up for now (HTTP 402, in_flight_budget_exhausted). This is temporary and is not an empty account balance"
+	if e.RetryAfter > 0 {
+		s += fmt.Sprintf("; the provider asks you to retry in %d seconds (Retry-After: %d)", e.RetryAfter, e.RetryAfter)
+	} else {
+		s += "; the provider gave no retry hint"
+	}
+	return s + ". Nothing was replayed: wait, then resume the session and send a message to continue."
+}
+
 // hasAuthHeader says whether the tier's own headers carry credentials, so a
 // missing key_env is not the reason for a 401.
 func (m Model) hasAuthHeader() bool {
@@ -617,7 +664,7 @@ func noKeyError(m Model, e *APIError) *APIError {
 	if where == "" {
 		where = "the config file"
 	}
-	return &APIError{Status: e.Status, Body: e.Body, Who: e.Who, NoKey: fmt.Sprintf(
+	return &APIError{Status: e.Status, Body: e.Body, Who: e.Who, RetryAfter: e.RetryAfter, NoKey: fmt.Sprintf(
 		"the %s tier (%s) sent no key and the API answered %d: set \"key_env\" on that tier in %s (for the Anthropic API: \"key_env\": \"ANTHROPIC_API_KEY\")\n%s",
 		m.Tier, m.Model, e.Status, where, msg)}
 }
@@ -631,7 +678,10 @@ func (e *APIError) Error() string {
 		b = b[:2000] + "…"
 	}
 	raw := fmt.Sprintf("model API returned %d: %s", e.Status, b)
-	if e.Class() == ClassUsageLimit {
+	switch e.Class() {
+	case ClassInFlightBudget:
+		return e.inFlightSentence()
+	case ClassUsageLimit:
 		return e.usageLimitSentence() + "\n" + raw
 	}
 	return raw
