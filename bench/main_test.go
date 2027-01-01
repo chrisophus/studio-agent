@@ -82,6 +82,30 @@ func TestFakeRunsEveryTask(t *testing.T) {
 	}
 }
 
+// A directory already in the output directory, even one named go-cache, is
+// not bench's to delete, with or without a sandbox.
+func TestExistingOutputSurvives(t *testing.T) {
+	for _, extra := range [][]string{{"-no-sandbox"}, nil} {
+		out := t.TempDir()
+		marker := filepath.Join(out, "go-cache", "keep")
+		if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(marker, []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"-fake", "-tasks", "cannot-do", "-dir", "tasks", "-out", out, "-agent", "/usr/bin/false"}, extra...)
+		if extra == nil && boxErr() != nil {
+			continue
+		}
+		var stdout, stderr strings.Builder
+		_ = run(context.Background(), args, &stdout, &stderr)
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("args %v: %v", extra, err)
+		}
+	}
+}
+
 // Two settings files give a table each and a table of differences.
 func TestTwoSettingsAreCompared(t *testing.T) {
 	dir := t.TempDir()

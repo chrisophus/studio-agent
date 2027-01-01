@@ -204,8 +204,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	for _, t := range tasks {
 		res.Tasks = append(res.Tasks, t.Name)
 	}
-	goCache := filepath.Join(out, "go-cache")
-	defer func() { _ = os.RemoveAll(goCache) }()
+	goCache := ""
+	if !*noSandbox {
+		if goCache, err = os.MkdirTemp(out, "go-cache-"); err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(goCache) }()
+	}
 	resultsPath := filepath.Join(out, "results.json")
 	for _, s := range settings {
 		for _, t := range tasks {
