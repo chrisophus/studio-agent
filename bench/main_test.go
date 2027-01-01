@@ -56,7 +56,7 @@ func TestFakeRunsEveryTask(t *testing.T) {
 	t.Setenv(k, v)
 	out := t.TempDir()
 	var stdout, stderr strings.Builder
-	if err := run(context.Background(), []string{"-fake", "-dir", "tasks", "-out", out}, &stdout, &stderr); err != nil {
+	if err := run(context.Background(), benchArgs("-fake", "-dir", "tasks", "-out", out), &stdout, &stderr); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	res := readResults(t, out)
@@ -82,6 +82,30 @@ func TestFakeRunsEveryTask(t *testing.T) {
 	}
 }
 
+// A directory already in the output directory, even one named go-cache, is
+// not bench's to delete, with or without a sandbox.
+func TestExistingOutputSurvives(t *testing.T) {
+	for _, extra := range [][]string{{"-no-sandbox"}, nil} {
+		out := t.TempDir()
+		marker := filepath.Join(out, "go-cache", "keep")
+		if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(marker, []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"-fake", "-tasks", "cannot-do", "-dir", "tasks", "-out", out, "-agent", "/usr/bin/false"}, extra...)
+		if extra == nil && boxErr() != nil {
+			continue
+		}
+		var stdout, stderr strings.Builder
+		_ = run(context.Background(), args, &stdout, &stderr)
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("args %v: %v", extra, err)
+		}
+	}
+}
+
 // Two settings files give a table each and a table of differences.
 func TestTwoSettingsAreCompared(t *testing.T) {
 	dir := t.TempDir()
@@ -96,7 +120,7 @@ func TestTwoSettingsAreCompared(t *testing.T) {
 	out := t.TempDir()
 	var stdout, stderr strings.Builder
 	args := []string{"-fake", "-settings", a + "," + b, "-tasks", "cannot-do,fix-test", "-repeat", "2", "-dir", "tasks", "-out", out, "-agent", buildAgent(t)}
-	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+	if err := run(context.Background(), benchArgs(args...), &stdout, &stderr); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	res := readResults(t, out)
@@ -128,7 +152,7 @@ func TestModelFailureIsAnError(t *testing.T) {
 	out := t.TempDir()
 	var stdout, stderr strings.Builder
 	args := []string{"-settings", cfg, "-tasks", "cannot-do", "-dir", "tasks", "-out", out, "-agent", buildAgent(t)}
-	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+	if err := run(context.Background(), benchArgs(args...), &stdout, &stderr); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	res := readResults(t, out)
@@ -172,7 +196,7 @@ func TestHiddenFilesReachOnlyTheCheck(t *testing.T) {
 	out := t.TempDir()
 	var stdout, stderr strings.Builder
 	args := []string{"-settings", cfg, "-dir", tasks, "-out", out, "-agent", buildAgent(t)}
-	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+	if err := run(context.Background(), benchArgs(args...), &stdout, &stderr); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	r := readResults(t, out).Runs[0]
@@ -282,31 +306,43 @@ func TestTasksPassWithACorrectChange(t *testing.T) {
 		t.Run(task.Name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			// setup builds a fresh work directory and returns it with the
+			// The check after the correct change runs as in a run, in the
+			// box where there is one.
+			bx := &box{dir: t.TempDir()}
+			boxed, hidden, reply := filepath.Join(bx.dir, "work"), t.TempDir(), filepath.Join(bx.dir, "reply.md")
+			for _, d := range []string{boxed, bx.tmp(), bx.cache()} {
+				if err := os.Mkdir(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if boxErr() != nil {
+				bx = nil
+			}
+			// setup builds the starting repository in work and returns the
 			// environment its check runs in.
-			setup := func() (string, []string) {
-				work, hidden := t.TempDir(), t.TempDir()
-				reply := filepath.Join(t.TempDir(), "reply.md")
+			setup := func(work, hidden, reply string) []string {
 				env := append(baseEnv(), "BENCH_REPLY="+reply, "BENCH_HIDDEN="+hidden, fastSuite)
 				if b, err := script(ctx, task.Dir, "setup.sh", work, append(baseEnv(), fastSuite), work, hidden); err != nil {
 					t.Fatalf("setup: %v\n%s", err, b)
 				}
-				return work, env
+				return env
 			}
-			work, env := setup()
+			work := boxed
+			env := setup(work, hidden, reply)
 			if b, err := script(ctx, task.Dir, "check.sh", work, env); err == nil {
 				t.Fatalf("the check passes before any change:\n%s", b)
 			}
 			if b, err := script(ctx, solve, task.Name+".sh", work, env); err != nil {
 				t.Fatalf("solve: %v\n%s", err, b)
 			}
-			if b, err := script(ctx, task.Dir, "check.sh", work, env); err != nil {
+			if b, err := check(ctx, bx, task, work, reply, hidden, fastSuite); err != nil {
 				t.Fatalf("check after the correct change: %v\n%s", err, b)
 			}
 			if _, err := os.Stat(filepath.Join(wrong, task.Name+".sh")); err != nil {
 				return
 			}
-			work, env = setup()
+			work = t.TempDir()
+			env = setup(work, t.TempDir(), filepath.Join(t.TempDir(), "reply.md"))
 			if b, err := script(ctx, wrong, task.Name+".sh", work, env); err != nil {
 				t.Fatalf("wrong change: %v\n%s", err, b)
 			}
@@ -452,7 +488,7 @@ func TestTaskConfig(t *testing.T) {
 		out := t.TempDir()
 		var stdout, stderr strings.Builder
 		args := append([]string{"-fake", "-dir", tasks, "-tasks", "b", "-out", out, "-agent", buildAgent(t)}, extra...)
-		if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+		if err := run(context.Background(), benchArgs(args...), &stdout, &stderr); err != nil {
 			t.Fatalf("%v\n%s", err, stderr.String())
 		}
 		return readResults(t, out).Runs[0]
@@ -517,7 +553,7 @@ PY`
 	out := t.TempDir()
 	var stdout, stderr strings.Builder
 	args := []string{"-settings", cfg, "-dir", tasks, "-out", out, "-agent", buildAgent(t)}
-	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+	if err := run(context.Background(), benchArgs(args...), &stdout, &stderr); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
 	r := readResults(t, out).Runs[0]

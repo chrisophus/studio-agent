@@ -11,8 +11,10 @@
 // directory after the agent ends, with the hidden directory in $BENCH_HIDDEN;
 // exit 0 means the task was done). An optional task.json may give the task
 // a timeout of its own and keep it out of the default task list (see
-// TaskConfig). With -fake every run talks to internal/fakellm,
-// which only ends the turn, so the runner can be tried without a key.
+// TaskConfig). The agent and check.sh run in a sandbox that lets them write
+// only in the run's own directory (see box). With -fake every run talks to
+// internal/fakellm, which only ends the turn, so the runner can be tried
+// without a key.
 package main
 
 import (
@@ -126,6 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	tasksDir := fs.String("dir", "bench/tasks", "the tasks directory")
 	agentBin := fs.String("agent", "", "the studio-agent binary to run (default: build ./cmd/studio-agent)")
 	timeout := fs.Duration("timeout", DefaultTimeout, "how long one run of the agent may take (default: the task's timeout, or 30m)")
+	noSandbox := fs.Bool("no-sandbox", false, "run the agent and the checks without a sandbox, free to change or delete any file you can")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -156,6 +159,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
+	}
+	if !*noSandbox {
+		if err := checkBox(ctx); err != nil {
+			return err
+		}
+		// bwrap does not follow a link on the path it binds to.
+		if out, err = filepath.EvalSymlinks(out); err != nil {
+			return err
+		}
 	}
 
 	env := []string{}
@@ -192,6 +204,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	for _, t := range tasks {
 		res.Tasks = append(res.Tasks, t.Name)
 	}
+	goCache := ""
+	if !*noSandbox {
+		if goCache, err = os.MkdirTemp(out, "go-cache-"); err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(goCache) }()
+	}
 	resultsPath := filepath.Join(out, "results.json")
 	for _, s := range settings {
 		for _, t := range tasks {
@@ -204,7 +223,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					limit = t.Timeout
 				}
 				r := runOnce(ctx, runSpec{bin: bin, settings: s, task: t, repeat: i, timeout: limit,
-					dir: filepath.Join(out, "runs", s.Label, t.Name, fmt.Sprint(i)), env: env})
+					dir: filepath.Join(out, "runs", s.Label, t.Name, fmt.Sprint(i)), env: env, noSandbox: *noSandbox, goCache: goCache})
 				fmt.Fprintf(stderr, "%s %s #%d: %s, %s, %d turns, $%.2f, %.0fs\n", s.Label, t.Name, i, r.Status, r.Stop, r.Turns, r.CostUSD, r.Seconds)
 				if r.Error != "" {
 					fmt.Fprintf(stderr, "  %s\n", firstLine(r.Error))
@@ -387,6 +406,10 @@ type runSpec struct {
 	timeout  time.Duration
 	dir      string
 	env      []string
+	// noSandbox starts the agent and the check without a box, and goCache is
+	// the Go build cache a box's own starts as a copy of.
+	noSandbox bool
+	goCache   string
 }
 
 // gitEnv lets setup, the agent and the check commit without a configured
@@ -403,8 +426,15 @@ var gitEnv = []string{
 func runOnce(ctx context.Context, sp runSpec) Run {
 	r := Run{Settings: sp.settings.Label, Task: sp.task.Name, Repeat: sp.repeat, Status: Error, Dir: sp.dir}
 	work, home := filepath.Join(sp.dir, "work"), filepath.Join(sp.dir, "home")
+	dirs := []string{work, home}
+	var bx *box
+	if !sp.noSandbox {
+		bx = &box{dir: sp.dir}
+		dirs = append(dirs, bx.tmp(), bx.cache())
+		defer func() { _ = os.RemoveAll(bx.cache()) }()
+	}
 	_ = os.RemoveAll(sp.dir)
-	for _, d := range []string{work, home} {
+	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			r.Error = err.Error()
 			return r
@@ -419,6 +449,8 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 		_ = os.Chmod(hidden, 0o700)
 		_ = os.RemoveAll(hidden)
 	}()
+	// The setup is this repository's own and runs before the agent, so it
+	// needs no box.
 	if b, err := script(ctx, sp.task.Dir, "setup.sh", work, baseEnv(), work, hidden); err != nil {
 		r.Error = fmt.Sprintf("setup.sh: %v\n%s", err, b)
 		return r
@@ -427,15 +459,15 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 		r.Error = err.Error()
 		return r
 	}
+	bx.warm(ctx, work, sp.goCache)
 
 	agentEnv := append(baseEnv(), sp.env...)
 	agentEnv = append(agentEnv, "STUDIO_AGENT_CONFIG="+sp.settings.Config, "STUDIO_AGENT_HOME="+home)
 	runCtx, cancel := context.WithTimeout(ctx, sp.timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, sp.bin, "run", "-C", work, "-json", sp.task.Prompt)
-	cmd.Dir, cmd.Env = work, agentEnv
+	cmd := bx.command(runCtx, work, agentEnv, []string{sp.bin, sp.settings.Config}, sp.bin, "run", "-C", work, "-json", sp.task.Prompt)
 	// A stop lets the agent end its commands and print its result.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.Cancel = func() error { return bx.stop(cmd) }
 	cmd.WaitDelay = 30 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -488,7 +520,7 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 		r.Error = err.Error()
 		return r
 	}
-	b, err := script(ctx, sp.task.Dir, "check.sh", work, append(baseEnv(), "BENCH_REPLY="+reply, "BENCH_HIDDEN="+hidden))
+	b, err := check(ctx, bx, sp.task, work, reply, hidden)
 	_ = os.WriteFile(filepath.Join(sp.dir, "check.txt"), b, 0o644)
 	switch {
 	case ctx.Err() != nil:
@@ -501,9 +533,22 @@ func runOnce(ctx context.Context, sp runSpec) Run {
 			r.Error = "check.sh: " + err.Error()
 			return r
 		}
+		if bx != nil && bytes.HasPrefix(b, []byte("bwrap: ")) {
+			r.Error = "check.sh did not start: " + firstLine(string(b))
+			return r
+		}
 		r.Status = Fail
 	}
 	return r
+}
+
+// check runs the task's check.sh on the work directory. It runs code the
+// agent wrote, such as its tests, so it runs in the box too. A check may build
+// a program kept beside it, which needs that program's module.
+func check(ctx context.Context, bx *box, task Task, work, reply, hidden string, env ...string) ([]byte, error) {
+	reveal := []string{filepath.Dir(task.Dir), moduleRoot(task.Dir), hidden}
+	env = append(append(baseEnv(), "BENCH_REPLY="+reply, "BENCH_HIDDEN="+hidden), env...)
+	return boxedScript(ctx, bx, reveal, task.Dir, "check.sh", work, env)
 }
 
 // baseEnv is this process's environment without the variables of an agent
@@ -521,11 +566,14 @@ func baseEnv() []string {
 
 // script runs a task's script with bash in dir and returns its output.
 func script(ctx context.Context, taskDir, name, dir string, env []string, args ...string) ([]byte, error) {
+	return boxedScript(ctx, nil, nil, taskDir, name, dir, env, args...)
+}
+
+// boxedScript is script in a box, where the reveal paths can be read.
+func boxedScript(ctx context.Context, bx *box, reveal []string, taskDir, name, dir string, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", append([]string{filepath.Join(taskDir, name)}, args...)...)
-	cmd.Dir, cmd.Env = dir, env
-	return cmd.CombinedOutput()
+	return bx.command(ctx, dir, env, reveal, append([]string{"bash", filepath.Join(taskDir, name)}, args...)...).CombinedOutput()
 }
 
 // result is the final event of `studio-agent run -json`.
