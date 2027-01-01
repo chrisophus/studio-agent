@@ -451,7 +451,7 @@ func TestResponsesMissingCallIsNotRetried(t *testing.T) {
 			c, _ := New(Model{API: "responses", BaseURL: srv.URL, KeyEnv: "K", Model: "m"})
 			_, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{})
 			var apiErr *APIError
-			if !errors.As(err, &apiErr) || apiErr.Status != 400 && apiErr.Status != 500 || !strings.Contains(apiErr.Body, "No tool call found") {
+			if !errors.As(err, &apiErr) || apiErr.Status != 400 || !strings.Contains(apiErr.Body, "No tool call found") {
 				t.Fatalf("err = %v", err)
 			}
 			if n != 1 {
