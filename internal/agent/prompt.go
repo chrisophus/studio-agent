@@ -21,7 +21,12 @@ Tool: bash; calls made in one reply run at the same time.
 
 Your editable context is stored in %[1]s. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as %[2]s to %[1]s; you will see it on the next turn.
 
-After each turn the framework appends one line with the turn number, %[3]stokens and cost so far, and elapsed time, and the time and the money left when the driver has set a limit for the turn. `
+`
+
+// The two modes differ in what the framework adds after a command round (see
+// modelFooter).
+const taskLine = `After each turn the framework appends one line with the turn number, tokens and cost so far, and elapsed time, and the time and the money left when the driver has set a limit for the turn. `
+const interactiveLine = `Text that starts with [harness] is the framework's, not the person's. It is added when there is something to tell you, such as news of a background job, or the context, the time or the money nearing its limit. `
 
 // approachPrompt says how to approach four kinds of work. Kept sessions
 // showed the agent opening every task the same way: it never showed a bug
@@ -95,13 +100,13 @@ func onPath(name, path string) bool {
 // changing it mid-session would invalidate the model's earlier reasoning.
 func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, hasDecision, hasSearch bool, mcp []string, extra ...string) string {
 	var b strings.Builder
-	// The line of an interactive session has no context size (see footer).
-	head, end, size := taskPrompt, taskEnd, "the current context size, "
+	head, line, end := taskPrompt, taskLine, taskEnd
 	if mode == ModeInteractive {
-		head, end, size = interactivePrompt, interactiveEnd, ""
+		head, line, end = interactivePrompt, interactiveLine, interactiveEnd
 	}
 	b.WriteString(head)
-	fmt.Fprintf(&b, contextPrompt, transcriptPath, imagePart, size)
+	fmt.Fprintf(&b, contextPrompt, transcriptPath, imagePart)
+	b.WriteString(line)
 	b.WriteString(end)
 
 	b.WriteString("\n\nAlso on PATH in this environment:\n")

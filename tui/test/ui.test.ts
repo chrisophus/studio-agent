@@ -15,7 +15,7 @@ test("a session the hub opened: a prompt, a question, and the answer", async () 
   const r = await rig()
   assert.deepEqual(r.agent.runs, [["share", "s1"]])
   r.agent.open()
-  await r.frame((f) => f.includes("ready · opus-5-5") && f.includes("/work/toy"))
+  await r.frame((f) => f.includes("ready") && f.includes("opus-5-5") && f.includes("/work/toy"))
   await r.type("clean up")
   await r.frame((f) => f.includes("> clean up") && f.includes("Working…"))
   const prompt = r.agent.got.find((o) => o.send?.method === "session/prompt").send
@@ -33,6 +33,28 @@ test("a session the hub opened: a prompt, a question, and the answer", async () 
   r.agent.answer("session/prompt", { stopReason: "end_turn" })
   await r.frame((f) => f.includes("Worked for"))
   await r.close()
+})
+
+test("running commands put their status and keyboard hints together above the input", async () => {
+  const r = await rig()
+  try {
+    r.agent.open()
+    await r.frame((f) => f.includes("opus-5-5"))
+    await r.type("go")
+    const thinking = await r.frame((f) => f.includes("Working…"))
+    assert.ok(!thinking.includes("Ctrl+B background"), thinking)
+    r.say({ sessionUpdate: "usage_update", used: 5000, size: 300000, cost: { amount: 0.12 } })
+    r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", status: "in_progress", rawInput: { command: "ls" } })
+    const f = await r.frame((f) => f.includes("$ ls") && f.includes("$0.12"))
+    assert.match(f, /Running command · \d+s · Esc stop · Ctrl\+B background[^\n]*\n[^\n]*\nSteer the agent *\n/)
+    assert.match(f, /^ opus-5-5 high · \/work\/toy · context 5k\/300k · \$0\.12 *$/m)
+    assert.doesNotMatch(f, /working…|no output yet|ctrl\+b backgrounds it/i)
+    r.say({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" })
+    const after = await r.frame((f) => f.includes("Working…"))
+    assert.ok(!after.includes("Ctrl+B background"), after)
+  } finally {
+    await r.close()
+  }
 })
 
 test("a new session is the client's to start; quitting asks when something still runs", async () => {
@@ -88,6 +110,34 @@ test("a command's leading cd is left out, and its directory named when it change
   await r.close()
 })
 
+test("command headlines stay short and teach Ctrl+O once; expanding shows the whole command and output", async () => {
+  const r = await rig({ resume: "s1", width: 120, height: 36 })
+  try {
+    r.agent.open()
+    await r.frame((f) => f.includes("ready"))
+    await r.type("go")
+    r.say({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "considering" } })
+    const command = "printf '%s' " + "long-argument-".repeat(6) + "END-OF-COMMAND"
+    r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: command, status: "in_progress", rawInput: { command } })
+    const output = ["first-output-line", ...Array.from({ length: 8 }, (_, i) => "output line " + (i + 1))].join("\n")
+    r.say({ sessionUpdate: "tool_call_update", toolCallId: "c1", content: [{ type: "content", content: { type: "text", text: output } }] })
+    const preview = await r.frame((f) => f.includes("output line 8") && f.includes("▸ 1 thought"))
+    const headline = preview.split("\n").find((l) => l.includes("$ printf"))!.trimEnd()
+    assert.ok(headline.length <= 80 && headline.includes("…"), headline)
+    assert.ok(!preview.includes("END-OF-COMMAND") && !preview.includes("first-output-line"), preview)
+    assert.match(preview, /Ctrl\+O show details/)
+    assert.equal((preview.match(/ctrl\+o/gi) ?? []).length, 1)
+    r.t.mockInput.pressKey("o", { ctrl: true })
+    const expanded = await r.frame((f) => f.includes("first-output-line") && f.includes("END-OF-COMMAND"))
+    assert.ok(expanded.includes("$ " + command), expanded)
+    assert.match(expanded, /Ctrl\+O hide details/)
+    r.t.mockInput.pressKey("o", { ctrl: true })
+    await r.frame((f) => f.includes("Ctrl+O show details") && !f.includes("END-OF-COMMAND"))
+  } finally {
+    await r.close()
+  }
+})
+
 test("ctrl+b in a sub-agent's view does not move main's commands to the background", async () => {
   const r = await rig()
   r.agent.open()
@@ -96,6 +146,9 @@ test("ctrl+b in a sub-agent's view does not move main's commands to the backgrou
   await r.frame((f) => f.includes("agent 1"))
   await r.type("/agents 1")
   await r.frame(() => r.link.client.shown === "a1")
+  r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", status: "in_progress", rawInput: { command: "ls" } }, "a1")
+  const f = await r.frame((f) => f.includes("agent 1 · Running command"))
+  assert.ok(!f.includes("Ctrl+B background"), f)
   r.t.mockInput.pressKey("b", { ctrl: true })
   await r.type("/main")
   await r.frame(() => r.link.client.shown === "s1")

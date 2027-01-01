@@ -412,6 +412,10 @@ func readAnthropicStream(body io.Reader, ev Events) (*Reply, error) {
 		reply.Stop = StopMaxTokens
 	case "refusal":
 		reply.Stop = StopRefusal
+		// What came before a refusal is a partial answer, which the API says
+		// to discard. It can hold a complete command, so none of it is run,
+		// kept in the conversation or handed on.
+		reply.Message, reply.Calls, reply.Text = nil, nil, ""
 	case "model_context_window_exceeded":
 		reply.Stop = StopContext
 	default:

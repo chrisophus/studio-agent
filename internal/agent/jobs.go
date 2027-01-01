@@ -255,7 +255,7 @@ func (s *Session) addNoticeWith(j *job, what, judged string) {
 	if t != "" {
 		text += "\n" + indent(t)
 	}
-	text += "\nFull output: " + j.log
+	text += "\nFull output: " + sessionRef(j.log)
 	js := s.jobSet()
 	js.mu.Lock()
 	js.notices = append(js.notices, notice{job: j.id, text: text})
@@ -838,9 +838,9 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 		if note != "" {
 			b.WriteString(note + "\n")
 		}
-		fmt.Fprintf(&b, "%s started; output goes to %s\n", j.label(), j.log)
+		fmt.Fprintf(&b, "%s started; output goes to %s\n", j.label(), sessionRef(j.log))
 		if s.cfg.Decision != nil {
-			b.WriteString("A decision model reads its output as it comes. You are told, in the status line or when `studio-agent job wait` returns, when it looks ready, shows a failure, waits for input")
+			b.WriteString("A decision model reads its output as it comes. You are told, in a [harness] note after your command results or when `studio-agent job wait` returns, when it looks ready, shows a failure, waits for input")
 			if j.watch != "" {
 				b.WriteString(", or shows: " + j.watch)
 			}
@@ -869,7 +869,7 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 					state += ", background process still running"
 				}
 			}
-			fmt.Fprintf(&b, "%d\t%s\t%s\t%s\t%s\n", j.id, state, j.name, oneLine(j.command, 60), j.log)
+			fmt.Fprintf(&b, "%d\t%s\t%s\t%s\t%s\n", j.id, state, j.name, oneLine(j.command, 60), sessionRef(j.log))
 		}
 		return HelperResult{Stdout: b.String()}
 	case "job_stop":
@@ -1046,7 +1046,7 @@ func (s *Session) StopJobByUser(id int) error {
 	js := s.jobSet()
 	js.mu.Lock()
 	js.notices = append(js.notices, notice{job: j.id, quiet: true,
-		text: fmt.Sprintf("%s `%s`: stopped by the user\nFull output: %s", j.label(), oneLine(j.command, 80), j.log)})
+		text: fmt.Sprintf("%s `%s`: stopped by the user\nFull output: %s", j.label(), oneLine(j.command, 80), sessionRef(j.log))})
 	js.mu.Unlock()
 	s.mcpEvent("job", map[string]any{"id": j.id, "notice": "stopped by the user"})
 	return nil

@@ -39,9 +39,9 @@ func TestReasoningSummariesAreAskedForUnlessOff(t *testing.T) {
 	}
 }
 
-// A driver's move to another tier drops the reasoning blocks, which belong to
-// the model that wrote them, so the next request is valid for the new model.
-func TestSetTierDropsReasoning(t *testing.T) {
+// A driver's move to another Claude tier keeps the reasoning blocks: the API
+// gives the new model those it can read and drops the others itself.
+func TestSetTierKeepsReasoning(t *testing.T) {
 	strong := fakellm.New(t, fakellm.Step{Thinking: "plan", Commands: []string{"echo hi"}}, fakellm.Step{Thinking: "more", Text: "done"})
 	cheap := fakellm.New(t, fakellm.Step{Text: "ok"})
 	cfg := guidedConfig(t, strong, cheap, nil)
@@ -67,10 +67,34 @@ func TestSetTierDropsReasoning(t *testing.T) {
 	if _, err := s.Prompt(context.Background(), "again", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(cheap.Messages(0), "\n"); strings.Contains(got, `"thinking"`) || !strings.Contains(got, "echo hi") {
+	if got := strings.Join(cheap.Messages(0), "\n"); !strings.Contains(got, `"thinking":"plan"`) || !strings.Contains(got, "echo hi") {
 		t.Errorf("cheap was sent: %s", got)
 	}
 	if !strings.Contains(cheap.System(0), "HOST RULES") {
 		t.Error("the system prompt lost the host's instructions")
+	}
+}
+
+// A reasoning block is tied to the system prompt too: a move that changes the
+// prompt (a session an older agent started) drops them.
+func TestSetTierDropsReasoningWhenThePromptChanges(t *testing.T) {
+	strong := fakellm.New(t, fakellm.Step{Thinking: "plan", Commands: []string{"echo hi"}}, fakellm.Step{Text: "done"})
+	medium := fakellm.New(t, fakellm.Step{Text: "ok"})
+	s, err := New(guidedConfig(t, strong, medium, nil), Options{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Meta.System = "an older agent's prompt"
+	if _, err := s.SetTier(context.Background(), "medium", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prompt(context.Background(), "again", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(medium.Messages(0), "\n"); strings.Contains(got, `"thinking"`) || !strings.Contains(got, "echo hi") {
+		t.Errorf("medium was sent: %s", got)
 	}
 }

@@ -224,7 +224,15 @@ func capOutput(out string, size int64, logPath string) (string, bool) {
 	}
 	half := outputCap / 2
 	return fmt.Sprintf("%s\n\n[… %d bytes left out; the whole output is in %s …]\n\n%s",
-		out[:half], size-int64(outputCap), logPath, out[len(out)-half:]), true
+		out[:half], size-int64(outputCap), sessionRef(logPath), out[len(out)-half:]), true
+}
+
+// sessionRef names a file one directory below a session's own (out/, jobs/)
+// through the environment, as the system prompt names the transcript. A path
+// written out would have to be rewritten in every fork, which costs the fork
+// its prompt cache and the reasoning after that message.
+func sessionRef(path string) string {
+	return "$" + SessionEnv + "/" + filepath.Base(filepath.Dir(path)) + "/" + filepath.Base(path)
 }
 
 // ProgressEvery is how often a running command's output so far is reported

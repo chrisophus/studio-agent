@@ -61,9 +61,9 @@ see "Models".
   shorten anything, and its version is what gets sent next. If it does not,
   a context limit with a warning and an automatic compaction is the safety
   net (see "The context limit").
-- **A meter.** After each turn the framework appends one line: turn number,
-  context size and its limit (not in an interactive session), tokens and dollars so far,
-  minutes elapsed, and the time left when the driver has set a limit (see "The status line").
+- **A meter.** After each turn of a `task` session the framework appends one line: turn
+  number, tokens and dollars so far, minutes elapsed, and the time left when the driver has
+  set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
   each tool installed in the environment and one paragraph on how to approach a bug, a
   proposed fix, outside facts and long work.
@@ -109,8 +109,8 @@ Under ACP a session is `interactive` when `session/new` has
 `_meta.mode: "interactive"`, or the config file has `"mode": "interactive"`
 (for a person using Toad or Zed). `_meta.mode` wins over the config file;
 without either the mode is `task`. Anything else is refused. Everything after
-the core (tools, instruction files) is the same in both, and the status line of an
-`interactive` session has no context size (see "The status line"). The mode is in
+the core (tools, instruction files) is the same in both, and the model of an
+`interactive` session gets no status line (see "The status line"). The mode is in
 `meta.json` (`mode`).
 
 No permission system: the sandbox the agent runs in is the boundary. Run it
@@ -421,9 +421,11 @@ During the session it moves to strong, once, when either holds:
 - the prompt has taken `decision.auto_escalate_turns` model turns (default 60)
   without ending.
 
-The move happens between two model calls. The conversation carries over, with
-reasoning blocks removed as for any change of model, and the system prompt is
-written again for the strong tier. It never moves down, and a session started
+The move happens between two model calls. The conversation carries over, and the
+system prompt is written again for the strong tier. Between two Claude tiers the
+reasoning blocks stay, as long as the prompt comes out the same: the API gives the new
+model those it can read and drops the others without charge. Otherwise they are
+removed. It never moves down, and a session started
 with a named tier never moves. It also stays put when there is no strong tier
 or when the two tiers use different `api` formats, since the saved conversation
 could not be read by the other client. `auto_threshold` is no longer used; a config
@@ -471,8 +473,8 @@ chunks of one model reply carry one `messageId`, and the next reply a new one.
 options, and `session/set_config_option` changes them between prompts: `model`
 (one value per configured tier, named `<tier>: <model id>`; `auto` is not
 offered) and `effort` (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
-Setting `model` moves the session to that tier, keeping the conversation and
-dropping earlier reasoning blocks (they belong to the other model); the tier
+Setting `model` moves the session to that tier, keeping the conversation, and
+earlier reasoning blocks as in the move to strong (see above); the tier
 event has reason `driver`. Before it moves, the outgoing model trims the
 conversation like `_studio-agent/compact` does (same kept turns, the cheap tier
 as fallback), with a note written for a hand-over to another model, when the
@@ -587,8 +589,11 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
 (see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and a helper socket in `<home>/helpers/` while the session serves helpers. A fork starts with copies of the original's ledger, event
 log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
-original's files, so the original can be deleted (the rewrite costs the fork one
-prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
+original's files, so the original can be deleted. Where the transcript has such a path written
+out, the rewrite costs the fork one prompt-cache miss and the reasoning after the first
+rewritten message, as after an edit; reasoning before it is left byte for byte, since its
+signature covers its text. The agent's own notes name these files through
+`$STUDIO_AGENT_SESSION`, so most forks need no rewrite.
 A fork's `meta.json` names the session it came from and where it started:
 `forked_from`, `forked_at` (how many messages it started with) and
 `forked_mark` (which identifies the last of them). Joining the side thread or
@@ -840,13 +845,14 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 
 ### The status line
 
-The line the model reads after each command round is
-`[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`
-(`$?` when a model has no price),
-where Y is the context limit (see "The context limit"). In an `interactive` session the
-`context X of Y tokens` part is left out: a message the person sends during a turn comes right
-after this line, and next to a token countdown some models take it for injected text. The
-warning near the limit still gives both numbers.
+The line the model of a `task` session reads after each command round is
+`[harness] turn N | last call cached A, written B | total in … out … | $… | X min elapsed`
+(`$?` when a model has no price). It has no context size: a model that reads a count next to
+a limit tends to wrap up before the compaction that would let it go on. The warning near the
+limit gives both numbers (see "The context limit"). In an `interactive` session only the
+driver gets the line: a message the person sends during a turn comes right after the command
+results, and with the framework's text there on every step some models take it for injected
+text. The notes described below still reach the model there.
 
 After the model call that follows a transcript edit, one more line says what
 the edit did: `[harness] your transcript edit removed about N tokens;
@@ -931,15 +937,14 @@ person is willing to carry; it defaults to **300000**. A tier may set its own
 `context_limit`, which wins over the file's. It is a budget, not the model's
 window: it is never more than the model's window when that is known (the
 agent has a table of known models' windows), and a model it does not know
-takes the configured value as is. `usage_update` sends it as `size` and the
-status line of a `task` session shows `context X of Y tokens`. A negative limit is refused.
+takes the configured value as is. `usage_update` sends it as `size`. A negative limit is refused.
 
 Two steps keep a long conversation under it, both measured by the context the
 last model call reported:
 
 1. **The warning** (`"compact_warn"`, default `0.6`). When a call reports a
-   context at or above that share of the limit, the next status line adds a
-   sentence saying the context is at N% of its limit and that the model should
+   context at or above that share of the limit, the next command results come with a
+   `[harness]` note saying the context is at N% of its limit and that the model should
    shorten its transcript (it can already edit `transcript.json`). It is said
    once per crossing: not again until the context has dropped below the level
    and risen to it again.
@@ -1061,11 +1066,11 @@ Two questions go to the decision model in one call: is the request a
 continuation of the recent messages, and does it ask for any work at all
 (event `idle_compact` with `p_related` and `p_task`)? A request about
 something else (below 0.3) that asks for work (0.5 or more) compacts keeping
-the last 2 turns, at 20k tokens or more
-(cache cold) or 30k or more (cache warm). A request that asks for nothing, a
+the last 2 turns, at 150k tokens or more, the level at which the API's own
+compaction starts by default. A request that asks for nothing, a
 greeting or a test message, counts as related, so it does not throw away the
-work before it. A related request after a cold cache compacts, keeping 6 turns, at 60k or more. When the decision model
-fails, a cold cache compacts at 100k or more. The new request is given to the
+work before it. A related request after a cold cache compacts, keeping 6 turns, at the same level. When the decision model
+fails, a cold cache at that level still compacts. The new request is given to the
 summary as what to keep, the compact event has `reason` `topic` or `idle`,
 and the conversation is saved first like any compaction. Set
 `"no_idle_compact": true` to turn it off.
@@ -1101,6 +1106,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `autosub_check` | the decision model was asked whether the prompt is a loop to hand to a cheap sub-agent (`auto_sub`) | `p`, `threshold`, `turn`, `input_bytes`, `input_tokens`, `cost`, `flagged` (a note was sent), `error` |
 | `steer_kept` | a prompt ended with steers still queued; they are saved with the session and a turn is started for them | `count`, `note` |
 | `reread` | after an adopted edit, a command is byte-identical to one whose result the edit removed or shortened (each removal is reported once, also in a later prompt) | `turn`, `calls_since_edit` (model calls since the edit; 1 is the first call after it). A signal that an edit dropped something still needed; the model is not told |
+| `empty_reply` | the model ended its turn with no text and no command; the reply is not kept and the prompt ends with stop `empty_reply` | none |
 | `tier` | an `auto` session picks its starting tier, or moves to strong | `tier`, `reason` (`start`, `escalate: check failed 3 times` or `escalate: N turns`); for `start`, `p` (the decision model's probability that the task is large or risky), `threshold`, and `error` when the decision model failed; for a move, `from` |
 | `context_warning` | a call reported a context at or above `compact_warn` of the limit, after being below it (or the first time) | `context_before` (tokens), `limit`, `threshold` |
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
