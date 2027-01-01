@@ -13,12 +13,12 @@ const { rankFiles, completeFile, fileTyped } = await import("../src/files.ts")
 
 type Rig = Awaited<ReturnType<typeof rig>>
 
-/** The lines of the input: those between the last two rules. */
+/** The input text between the last two rules, without the two-column prompt gutter. */
 function inputLines(frame: string): string[] {
   const lines = frame.split("\n")
   const rules = lines.map((l, i) => (/^─{10,}/.test(l.trim()) ? i : -1)).filter((i) => i >= 0)
   const [a, b] = rules.slice(-2)
-  return lines.slice(a! + 1, b).map((l) => l.trimEnd())
+  return lines.slice(a! + 1, b).map((l) => l.slice(2).trimEnd())
 }
 const inputIs = (r: Rig, want: string) => r.frame((f) => inputLines(f).join("\n").trim() === want)
 
