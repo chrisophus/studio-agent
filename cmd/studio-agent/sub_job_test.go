@@ -122,3 +122,21 @@ func TestSubNowaitNeedsASession(t *testing.T) {
 		t.Errorf("result: %+v", res)
 	}
 }
+
+// job wait takes -timeout before the id or after it, as its usage shows it.
+func TestJobWaitTakesItsTimeoutOnEitherSideOfTheID(t *testing.T) {
+	const after, before, bare, two = "studio-agent job wait 1 -timeout 1", "studio-agent job wait -timeout 1 1", "studio-agent job wait -timeout 1", "studio-agent job wait 1 2"
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"studio-agent job start -- sleep 60"}},
+		fakellm.Step{Commands: []string{after, before, bare, two}}).Then(fakellm.Step{Text: "ok"})
+	s := subJobSession(t, f, f, 20)
+	out := promptOutputs(t, s, "go")
+	for _, c := range []string{after, before, bare} {
+		if !strings.Contains(out[c], "nothing to report after 1s") {
+			t.Errorf("%s: %s", c, out[c])
+		}
+	}
+	if !strings.Contains(out[two], "usage: studio-agent job start") {
+		t.Errorf("%s: %s", two, out[two])
+	}
+}

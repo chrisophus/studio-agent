@@ -648,17 +648,19 @@ func cmdJob(ctx context.Context, args []string) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return errors.New(use)
 		}
-		req := agent.HelperRequest{Kind: "job_wait", TimeoutS: *timeout}
-		if fs.NArg() > 1 {
-			return errors.New(use)
-		}
-		if fs.NArg() == 1 {
+		req := agent.HelperRequest{Kind: "job_wait"}
+		if fs.NArg() > 0 {
 			id, err := strconv.Atoi(fs.Arg(0))
 			if err != nil {
 				return errors.New(use)
 			}
 			req.ID = id
+			// Parsing stops at the id; -timeout may come after it too.
+			if err := fs.Parse(fs.Args()[1:]); err != nil || fs.NArg() > 0 {
+				return errors.New(use)
+			}
 		}
+		req.TimeoutS = *timeout
 		return helper(ctx, req)
 	}
 	return errors.New(use)
