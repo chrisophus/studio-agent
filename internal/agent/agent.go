@@ -1989,6 +1989,10 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			detail, _, _ = strings.Cut(detail, ". Nothing was run.")
 			msg := "Stopped: two shell commands in a row were not valid shell syntax, " + detail + ". " +
 				"Neither command was run, and the person was not asked about them. Send a corrected command to go on."
+			if ev.Text != nil {
+				ev.Text(msg)
+			}
+			s.closeSteering(false)
 			return Result{Text: msg, Stop: StopSyntax, Detail: detail}, nil
 		}
 	}
