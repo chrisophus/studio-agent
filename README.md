@@ -587,8 +587,11 @@ Sessions live in `$STUDIO_AGENT_HOME/sessions/<id>/` (default
 (helper and decision-model costs, and decision-model errors), `events.jsonl`
 (see below), `out/` (each command's full output), `edits/` (the conversation before each transcript edit) and a helper socket in `<home>/helpers/` while the session serves helpers. A fork starts with copies of the original's ledger, event
 log, `out/`, `edits/` and `jobs/`, and its transcript names those copies instead of the
-original's files, so the original can be deleted (the rewrite costs the fork one
-prompt-cache miss; the model's reasoning blocks are left byte for byte, since their signatures cover their text).
+original's files, so the original can be deleted. Where the transcript has such a path written
+out, the rewrite costs the fork one prompt-cache miss and the reasoning after the first
+rewritten message, as after an edit; reasoning before it is left byte for byte, since its
+signature covers its text. The agent's own notes name these files through
+`$STUDIO_AGENT_SESSION`, so most forks need no rewrite.
 A fork's `meta.json` names the session it came from and where it started:
 `forked_from`, `forked_at` (how many messages it started with) and
 `forked_mark` (which identifies the last of them). Joining the side thread or

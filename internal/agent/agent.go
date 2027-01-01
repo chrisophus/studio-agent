@@ -612,8 +612,17 @@ func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 	}
 	from, to := jsonEscaped(dir), jsonEscaped(s.Dir)
 	s.messages = make([]json.RawMessage, len(src.messages))
+	changed := -1
 	for i, m := range src.messages {
 		s.messages[i] = rewritePaths(m, from, to)
+		if changed < 0 && !sameJSON(m, s.messages[i]) {
+			changed = i
+		}
+	}
+	if changed >= 0 && s.client != nil {
+		// Reasoning written after the first rewritten message was tied to the
+		// text before the rewrite, as after any edit of the transcript.
+		s.messages = s.client.StripThinking(s.messages, changed)
 	}
 	s.Meta.ForkedFrom, s.Meta.ForkedAt, s.Meta.ForkedMark = src.Meta.ID, len(s.messages), markOf(s.messages)
 	// Where the fork's own events begin, after the copied ones if any.

@@ -301,7 +301,7 @@ func TestCancelKillsEveryRunningCall(t *testing.T) {
 
 func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	dir := t.TempDir()
-	log := filepath.Join(dir, "o.log")
+	log := filepath.Join(dir, "out", "o.log")
 	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", nil, 20, os.Environ(), log, nil, nil, nil)
 	if len(out) > outputCap+500 {
 		t.Errorf("output is %d bytes", len(out))
@@ -309,8 +309,15 @@ func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	if !run.Cut || run.OutputBytes != 300004 {
 		t.Errorf("run = %+v", run)
 	}
-	if !strings.Contains(out, log) || !strings.Contains(out, "END\n[exit code: 0]") {
+	// The file is named through the session's variable, and a command that
+	// follows it finds the whole output.
+	ref := "$" + SessionEnv + "/out/o.log"
+	if !strings.Contains(out, "the whole output is in "+ref+" ") || strings.Contains(out, dir) || !strings.Contains(out, "END\n[exit code: 0]") {
 		t.Errorf("want a pointer to the file and the tail: %.200s … %s", out, out[len(out)-100:])
+	}
+	size, exit, _ := runBash(context.Background(), `wc -c < "`+ref+`"`, dir, "", nil, 20, append(os.Environ(), SessionEnv+"="+dir), filepath.Join(dir, "out", "size.log"), nil, nil, nil)
+	if exit != 0 || !strings.Contains(size, "300004") {
+		t.Errorf("following the pointer: exit %d, %q", exit, size)
 	}
 }
 
@@ -703,10 +710,11 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	}
 	// Put references to both files into the transcript, as notes do.
 	note, _ := json.Marshal(map[string]any{"role": "user", "content": "see " + filepath.Join(s.Dir, "out/0001-0.log") + " and " + filepath.Join(s.Dir, "edits/0001.json") + " and " + filepath.Join(s.Dir, "jobs/1.log")})
-	s.messages = append(s.messages, note)
 	thinking := `{"type":"thinking","thinking":"full output is in ` + filepath.Join(s.Dir, "out/0001-0.log") + `","signature":"sig"}`
 	s.messages = append(s.messages,
 		json.RawMessage(`{"role":"assistant","content":[`+thinking+`]}`),
+		note,
+		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"after the note","signature":"sig"},{"type":"text","text":"noted"}]}`),
 		json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"in `+filepath.Join(s.Dir, "out/0001-0.log")+`"}]}`))
 	if err := s.save(); err != nil {
 		t.Fatal(err)
@@ -725,6 +733,11 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), thinking[:20]) || strings.Count(string(raw), orig) != 1 || !strings.Contains(string(raw), `"thinking":"full output is in `+orig) {
 		t.Fatalf("only the thinking block should still name the original: %s", raw)
+	}
+	// The note was rewritten, so the reasoning after it no longer fits what
+	// came before it; the reply it belonged to stays.
+	if strings.Contains(string(raw), "after the note") || !strings.Contains(string(raw), "noted") {
+		t.Errorf("reasoning after the first rewritten message should be gone: %s", raw)
 	}
 	raw = []byte(strings.Replace(string(raw), orig, "ORIG", 1))
 	re := regexp.MustCompile(regexp.QuoteMeta(fork.Dir) + `/[\w./-]+`)
