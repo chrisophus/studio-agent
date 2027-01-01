@@ -378,6 +378,34 @@ func TestRefusedReplyIsNotRunOrKept(t *testing.T) {
 	}
 }
 
+// A reply with no text and no command is not an answer: the prompt does not
+// end as done, and the next request does not carry the empty turn.
+func TestEmptyReplyIsNotDone(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo a"}},
+		fakellm.Step{Thinking: "nothing to say"},
+		fakellm.Step{Text: "ok"},
+	)
+	s := newSession(t, f)
+	res, err := s.Prompt(context.Background(), "go", nil, Events{})
+	if err != nil || res.Stop != StopEmpty || res.Text != "" {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	found := false
+	for _, e := range readEvents(t, s) {
+		found = found || e.Type == "empty_reply"
+	}
+	if !found {
+		t.Error("no empty_reply event")
+	}
+	if _, err := s.Prompt(context.Background(), "go on", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := strings.Join(f.Messages(2), "\n"); strings.Contains(msgs, "nothing to say") || strings.Contains(msgs, "(no reply)") {
+		t.Errorf("the empty reply was sent back: %s", msgs)
+	}
+}
+
 // The turn footer is cut from replayed text, wherever the wire format put it.
 func TestWithoutFooter(t *testing.T) {
 	for in, want := range map[string]string{

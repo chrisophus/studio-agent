@@ -1110,6 +1110,10 @@ func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
 // StopCostLimit is the stop of a prompt that ended at its spend limit.
 const StopCostLimit = "cost_limit"
 
+// StopEmpty is the stop of a prompt whose last model reply had no text and no
+// command.
+const StopEmpty = "empty_reply"
+
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
 
@@ -1813,6 +1817,23 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					"[harness] Your reply reached the output limit and was cut off. Continue from where it stopped.", nil))
 				_ = s.save()
 				continue
+			}
+			if reply.Stop == llm.StopEnd && strings.TrimSpace(reply.Text) == "" {
+				// The turn ended with no answer. The reply is not kept: the
+				// next one would be written after an empty turn.
+				s.messages = before
+				s.event("empty_reply", nil)
+				if !s.closeSteering(true) {
+					// A message that came as the turn ended is answered next.
+					_ = s.save()
+					continue
+				}
+				err := s.save()
+				if answering && held != "" {
+					// It was only to answer a finish check.
+					return Result{Text: held, Stop: reply.Stop}, err
+				}
+				return Result{Stop: StopEmpty, Detail: "the model ended its turn with no text and no command"}, err
 			}
 			if !jobsTold && reply.Stop == llm.StopEnd {
 				jobsTold = true
