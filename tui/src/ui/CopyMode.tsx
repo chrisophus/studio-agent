@@ -113,6 +113,7 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       if (match.index >= found[0] - index.starts[i]!) break
       occurrence++
     }
+    mark.current = undefined // reveal() shifts rows above; a numeric mark would go stale
     reveal(block, i)
     box.afterLayout(() => {
       if (!mounted.current || box.isDestroyed) return

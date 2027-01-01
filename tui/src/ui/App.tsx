@@ -16,7 +16,7 @@ import { run, type Ctx } from "../commands.ts"
 import { useBackground } from "./hooks.ts"
 import { color, markdownStyles, setMode, type Mode } from "./theme.ts"
 
-type Copy = { sid: string; entries: readonly Entry[]; blocks: CopyBlock[]; loading: boolean; incomplete?: boolean; streaming: boolean; top: number }
+type Copy = { sid: string; entries: readonly Entry[]; blocks: CopyBlock[]; loading: boolean; incomplete?: boolean; streaming: boolean; top: number; bottom: boolean }
 
 export type AppProps = { link: Link; quit: (stop: boolean) => void }
 
@@ -89,7 +89,7 @@ export function App({ link, quit }: AppProps) {
   const rows = useMemo(() => foldRows(shown), [shown])
   const dirs = useMemo(() => callDirs(shown), [shown])
   const closeCopy = () => {
-    if (active && scroll.current) scroll.current.scrollTo(active.top)
+    if (active && scroll.current) scroll.current.scrollTo(active.bottom ? scroll.current.scrollHeight : active.top)
     setCopy(undefined)
   }
   useEffect(() => {
@@ -101,7 +101,7 @@ export function App({ link, quit }: AppProps) {
     const live = copyBlocks(entries)
     setFolds(new Map())
     setArchives(new Set())
-    const initial = { sid: v.sid, entries, blocks: live, loading: !!client.caps.copyArchive && !over, streaming: v.busy, top: scroll.current?.scrollTop ?? 0 }
+    const initial = { sid: v.sid, entries, blocks: live, loading: !!client.caps.copyArchive && !over, streaming: v.busy, top: scroll.current?.scrollTop ?? 0, bottom: !scroll.current || scroll.current.scrollTop + scroll.current.viewport.height >= scroll.current.scrollHeight - 1 }
     setCopy(initial)
     if (!initial.loading) return
     // Do not move the cursor or replace a mark while the user navigates. The
