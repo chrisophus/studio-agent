@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import type { ScrollBoxRenderable } from "@opentui/core"
 import { KeyCodes } from "@opentui/core/testing"
 import { parseFlags, sessionId } from "../src/flags.ts"
 import { rig } from "./rig.ts"
@@ -53,7 +54,12 @@ test("long permission details can be expanded and scrolled without answering", a
     await r.frame((f) => /ctrl\+o show/i.test(f) && f.includes("2) Reject"))
     r.t.mockInput.pressKey("o", { ctrl: true })
     await r.frame((f) => /ctrl\+o hide/i.test(f) && f.includes("2) Reject"))
+    const box = r.t.renderer.root.findDescendantById("permission-details") as ScrollBoxRenderable
+    box.focus()
+    const page = box.viewport.height
     r.t.mockInput.pressKey("\x1b[6~")
+    await r.t.flush()
+    assert.ok(box.scrollTop > 0 && box.scrollTop < page, `one page: moved ${box.scrollTop} rows in a ${page}-row viewport`)
     await r.frame((f) => !f.includes("echo detail 1 ") && f.includes("2) Reject"))
     r.t.mockInput.pressKey(KeyCodes.END)
     await r.frame((f) => f.includes("echo detail 220") && f.includes("2) Reject"))

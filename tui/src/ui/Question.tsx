@@ -41,6 +41,7 @@ export function Question({ question, more, answer, stop }: { question: Perm; mor
     }
     if (k.ctrl || k.meta) return
     if (open && /^(up|down|pageup|pagedown|home|end)$/.test(k.name)) {
+      k.preventDefault()
       shown.current = performance.now()
       const box = scroll.current
       if (k.name === "home" || k.name === "end") box?.scrollTo(k.name === "home" ? 0 : box.scrollHeight)
@@ -64,7 +65,7 @@ export function Question({ question, more, answer, stop }: { question: Perm; mor
   })
   return (
     <box style={{ border: true, borderStyle: "rounded", borderColor: color.warn, paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
-      <scrollbox ref={scroll} style={{ maxHeight: room, flexShrink: 0 }}>
+      <scrollbox id="permission-details" ref={scroll} style={{ maxHeight: room, flexShrink: 0 }}>
         <text fg={color.text} wrapMode="word">{what}</text>
       </scrollbox>
       {open || overflow ? <text fg={color.dim}>{open ? "Ctrl+O hide details · ↑/↓ or PgUp/PgDn scroll" : "Ctrl+O show details"}</text> : null}
