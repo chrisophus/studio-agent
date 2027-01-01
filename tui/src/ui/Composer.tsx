@@ -1,6 +1,6 @@
 // The input: what is typed, the completion list above it, and what happens on
 // enter and on the keys that walk history or take a queued message back.
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/react"
 import { ownCommands, run, type Ctx } from "../commands.ts"
@@ -29,7 +29,7 @@ export function slashItems(client: Client, typed: string): Item[] {
   return [...starts, ...all.filter((c) => !c.name.toLowerCase().startsWith(want) && c.name.toLowerCase().includes(want))]
 }
 
-export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; focused: boolean; handle: { current: ComposerHandle | null }; sent: () => void; scroll?: (lines: number) => void }) {
+export function Composer({ ctx, focused, handle, sent, scroll, replacement }: { ctx: Ctx; focused: boolean; handle: { current: ComposerHandle | null }; sent: () => void; scroll?: (lines: number) => void; replacement?: ReactNode }) {
   const { link, client } = ctx
   const input = useRef<TextareaRenderable>(null)
   const dims = useTerminalDimensions()
@@ -229,32 +229,36 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
 
   const sug = client.shown === client.sid ? sugg.for(client.sid) : ""
   return (
-    <box style={{ flexDirection: "column", flexShrink: 0 }} visible={focused}>
-      <Menu items={shown.items} pick={pick} mark={shown.mark} width={Math.max(dims.width - 2, 20)} />
-      <box style={{ flexDirection: "row", border: ["top", "bottom"], borderColor: color.rule, flexShrink: 0 }}>
-        <text fg={color.accent} style={{ width: 2, height: 1, flexShrink: 0 }}>{">"}</text>
-        <textarea
-          ref={input}
-          focused={focused}
-          initialValue={link.draft}
-          placeholder={sug ? sug + "   (tab to use)" : client.placeholder + (client.takes && !client.cur?.busy ? " (enter sends, shift+enter or alt+enter adds a line)" : "")}
-          keyBindings={inputKeys}
-          onSubmit={submit}
-          onKeyDown={onKey}
-          onContentChange={() => {
-            link.draft = input.current?.plainText ?? ""
-            setPick(-1)
-            sync()
-          }}
-          onCursorChange={sync}
-          wrapMode="word"
-          textColor={color.text}
-          focusedTextColor={color.text}
-          cursorColor={color.cursor}
-          placeholderColor={color.dim}
-          style={{ height: Math.min(state.rows, maxRows), flexGrow: 1, minWidth: 0 }}
-        />
+    <box style={{ flexDirection: "column", flexShrink: 0 }} visible={focused || !!replacement}>
+      {/* Preserve the composer’s layout, including wrapped drafts and menus. */}
+      <box style={{ flexDirection: "column", opacity: replacement ? 0 : 1 }}>
+        <Menu items={shown.items} pick={pick} mark={shown.mark} width={Math.max(dims.width - 2, 20)} />
+        <box style={{ flexDirection: "row", border: ["top", "bottom"], borderColor: color.rule, flexShrink: 0 }}>
+          <text fg={color.accent} style={{ width: 2, height: 1, flexShrink: 0 }}>{">"}</text>
+          <textarea
+            ref={input}
+            focused={focused}
+            initialValue={link.draft}
+            placeholder={sug ? sug + "   (tab to use)" : client.placeholder + (client.takes && !client.cur?.busy ? " (enter sends, shift+enter or alt+enter adds a line)" : "")}
+            keyBindings={inputKeys}
+            onSubmit={submit}
+            onKeyDown={onKey}
+            onContentChange={() => {
+              link.draft = input.current?.plainText ?? ""
+              setPick(-1)
+              sync()
+            }}
+            onCursorChange={sync}
+            wrapMode="word"
+            textColor={color.text}
+            focusedTextColor={color.text}
+            cursorColor={color.cursor}
+            placeholderColor={color.dim}
+            style={{ height: Math.min(state.rows, maxRows), flexGrow: 1, minWidth: 0 }}
+          />
+        </box>
       </box>
+      {replacement}
     </box>
   )
 }

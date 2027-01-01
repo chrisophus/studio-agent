@@ -167,7 +167,7 @@ func (s *server) Initialize(_ context.Context, p acp.InitializeRequest) (acp.Ini
 	s.mu.Lock()
 	s.subSessions = subs
 	s.mu.Unlock()
-	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "undo": true, "unsteer": true, "suggest": s.cfg.Suggests(), "recap": true, "commit": v.Commit, "modified": v.Modified}
+	agentMeta := map[string]any{"requestsPermission": s.cfg.Confirm == config.ConfirmDestructive, "steer": true, "context": true, "compact": true, "join": true, "undo": true, "unsteer": true, "suggest": s.cfg.Suggests(), "recap": true, "copyArchive": true, "commit": v.Commit, "modified": v.Modified}
 	if subs {
 		// The driver asked for sub-agents as sessions: say the method that lists them.
 		agentMeta["subs"] = SubsMethod
@@ -996,6 +996,10 @@ const ContextMethod = "_studio-agent/context"
 // runs on the session. A usage update follows with the new size.
 const CompactMethod = "_studio-agent/compact"
 
+// CopyArchiveMethod fetches the text of pre-compaction and pre-edit snapshots
+// for an open session. It neither changes the session nor calls the model.
+const CopyArchiveMethod = "_studio-agent/copy_archive"
+
 // RunMethod is the extension method a client sends to run a command the
 // person typed (the terminal's "!" line) in the session's directory, with no
 // model call. Params {"sessionId": ..., "command": ...}. The command runs as the
@@ -1175,7 +1179,7 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 	if method == DetachMethod {
 		return s.detach()
 	}
-	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != UndoMethod && method != FilesMethod && method != MCPMethod {
+	if method != BackgroundMethod && method != JobsMethod && method != ContextMethod && method != CompactMethod && method != SubsMethod && method != JoinMethod && method != JobStopMethod && method != SuggestMethod && method != RecapMethod && method != UnsteerMethod && method != RunMethod && method != UndoMethod && method != FilesMethod && method != MCPMethod && method != CopyArchiveMethod {
 		return nil, acp.NewMethodNotFound(method)
 	}
 	var p struct {
@@ -1212,6 +1216,12 @@ func (s *server) HandleExtensionMethod(ctx context.Context, method string, param
 		return map[string][]subJSON{"subs": s.listSubs(p.SessionId)}, nil
 	case ContextMethod:
 		return sess.Context(), nil
+	case CopyArchiveMethod:
+		snapshots, err := sess.CopyArchive()
+		return struct {
+			Snapshots  [][]agent.CopyBlock `json:"snapshots"`
+			Incomplete bool                `json:"incomplete,omitempty"`
+		}{snapshots, err != nil}, nil
 	case MCPMethod:
 		servers, err := sess.MCPStatus(ctx, p.Server)
 		if err != nil {

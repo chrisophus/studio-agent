@@ -2014,7 +2014,8 @@ allow a command you did not read.
 | `shift+enter` | a new line, in a terminal that reports the key (the kitty keyboard protocol: Ghostty, kitty, WezTerm, iTerm2 and others). Elsewhere, and often through a terminal multiplexer, the terminal sends the same byte as for `enter`, which sends |
 | `alt+enter`, `ctrl+j` | a new line in any terminal |
 | `ctrl+u` / `ctrl+k` | delete to the start / end of the line, as in a shell and Claude Code; at the start / end of a line, the line break, so holding the key clears a pasted block |
-| `esc` | stop the turn of the conversation on screen (`ctrl+c` does too, and leaves when idle) |
+| `esc` | enter Vim-style conversation copy mode; press again to return to your draft |
+| `ctrl+c` | stop the turn on screen, including in copy mode; when idle, leave copy mode or quit |
 | `ctrl+b` | while main works and is on screen: move the commands it is waiting on to background jobs. Otherwise, and in a sub-agent's view, page up |
 | `ctrl+o` | show everything: finished commands and reasoning, all of each command's output and diffs, whole commands with their `cd`, and up to 200 lines of a question (again: back to folded work and the last 8 lines) |
 | `/recap` | a sentence or two on what the session is doing (`_studio-agent/recap` with `force`). One is also asked for on its own when no key has been pressed for 3 minutes after a main turn ended (not one that ended in an error), while the prompt cache is still warm (it stops looking 4.5 minutes after the turn ended). It shows as a `recap:` note, or at your next key if it came while you were away |
@@ -2027,7 +2028,7 @@ allow a command you did not read.
 | `/effort [value]` | the same for the `effort` option, without `k` |
 | `/context` | a box: used and limit, warning and compaction levels, messages, compactions, and a bar per part (calls `_studio-agent/context`) |
 | `/mcp [server]` | the session's MCP servers, one line each: transport, `started` with its tool count, `failed` with why, or `not started yet` (they start with the first prompt; a failure also shows then as a thought). With a server, its tools and their descriptions (`_studio-agent/mcp`) |
-| `!<command>` | run a shell command yourself, with no model call, like `!` in Claude Code (`_studio-agent/run`). It runs in the session's directory the way the model's commands do (`--sandbox`, the environment, the output cap, the timeout and `ctrl+b` apply; esc stops it), is shown as a command in the transcript, and skips the confirm gate, since you wrote it. The model reads the command and its output with your next message. A bare `!` says what to type. While a turn runs (or another `!` command, or a compaction) the line is refused with a note and stays in the input; send it when the work is done. Not available in a sub-agent's view |
+| `!<command>` | run a shell command yourself, with no model call, like `!` in Claude Code (`_studio-agent/run`). It runs in the session's directory the way the model's commands do (`--sandbox`, the environment, the output cap, the timeout and `ctrl+b` apply; ctrl+c stops it), is shown as a command in the transcript, and skips the confirm gate, since you wrote it. The model reads the command and its output with your next message. A bare `!` says what to type. While a turn runs (or another `!` command, or a compaction) the line is refused with a note and stays in the input; send it when the work is done. Not available in a sub-agent's view |
 | `/compact [note]` | compact now (`_studio-agent/compact`); the status line says `compacting context…`, then a note gives the sizes and cost |
 | (compaction mid-turn) | when the agent compacts on its own (an idle or topic compaction at a prompt's start, or near the limit), the working line says `Checking context…` or `Compacting context…` instead of `Working…`, and the status line the same (`_studio-agent/status`) |
 | `@<name>` | complete the path of a file in the session's directory (git's files and untracked ones, without the ignored, from `_studio-agent/files`; with an agent that has no list, the files under the directory, hidden ones left out). `up`/`down` choose, `tab` or `enter` takes it, and the plain path goes into the message, quoted when it has a space |
@@ -2055,6 +2056,26 @@ is waiting on in the foreground stops being waited for and becomes a job, as if
 started with `studio-agent job start`: it is not killed when the turn ends or
 its timeout passes, the model gets the output so far and the job's id, and is
 told when it exits. With no free job slot the command stays in the foreground.
+
+**Conversation copy mode.** `Esc` puts the current conversation (main or
+sub-agent) in read-only copy mode. The scroll position, rendered Markdown,
+and open or closed folds stay as they are. The agent keeps working, and
+leaving copy mode restores your draft. Copying uses the rendered text; search
+also includes closed folds and available pre-edit and pre-compaction history.
+
+- `h/j/k/l` or arrows move, `w/b` move by word, `0/$` go to the start/end of
+  a line, and `gg/G` go to the start/end of the conversation. PgUp/PgDn or
+  Ctrl+B/Ctrl+F move a page; Ctrl+U/Ctrl+D move half a page.
+- `/` searches forward, `?` backward. Type a phrase and press Enter. Search
+  is literal, case-insensitive and wraps around. `n/N` repeat or reverse it.
+  Jumping to a match inside a closed fold opens it.
+- `zo` opens the fold under the cursor, `zc` closes it, and `za` toggles it.
+  `zR` opens all folds; `zM` closes them all.
+- `v` (or Space) marks characters; `V` marks whole lines. Move to extend the
+  selection, then `y` copies it via OSC 52. Your terminal or multiplexer must
+  allow OSC 52 clipboard writes. In tmux, OpenTUI sends them to the outer
+  terminal through passthrough (`set -g allow-passthrough on`). `Esc`, `q` or
+  `i` return to the composer.
 
 The hub asks the agent for the session's sub-agents and jobs every 2 seconds
 and tells its clients when they change. A dim line under the status line
@@ -2092,7 +2113,7 @@ Sub-agents (see "Sub-agents as sessions"):
 - in a sub-agent's view the status line starts with `agent 2 ·`, the working
   line names it, the input's placeholder names it when it is idle, and the
   context and cost are that session's. Enter steers the sub-agent while it
-  runs and starts a new turn once it has ended; `esc` (and `ctrl+c`) stop that
+  runs and starts a new turn once it has ended; `ctrl+c` stops that
   sub-agent, not the main turn. `ctrl+b` only pages up, and the commands that
   concern the session (`/compact`, `/model`, `/undo` and the like) say they
   apply to main;

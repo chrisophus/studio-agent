@@ -52,13 +52,18 @@ const keys: [string, string][] = [
   ["enter", "send the message"],
   ["shift+enter", "new line (Ghostty, kitty, WezTerm, iTerm2 and others; not through every multiplexer)"],
   ["alt+enter, ctrl+j", "new line in any terminal"],
-  ["esc", "stop the turn of the conversation on screen"],
+  ["esc", "open or leave copy mode (the agent keeps working)"],
+  ["ctrl+c", "stop the turn on screen; when idle, leave copy mode or quit"],
+  ["copy: h/j/k/l, gg/G", "move around the conversation; gg/G jump to start/end"],
+  ["copy: /, ?, n/N", "search the whole conversation forward/backward; repeat/reverse"],
+  ["copy: v/V, y", "mark characters/lines; copy the selection to the clipboard"],
+  ["copy: zo/zc/za", "open/close/toggle this fold; zR/zM open/close all folds"],
   ["ctrl+b", "move running commands to the background (idle: page up)"],
   ["ctrl+o", "show everything: finished commands and thoughts, all command output"],
   ["pgup/pgdn", "scroll a page"],
   ["!<command>", "run a shell command yourself, with no model call; the model sees its output next turn"],
   ["/help", "show this list"],
-  ["/quit or ctrl+c", "leave"],
+  ["/quit", "leave"],
 ]
 
 function Help({ client, close }: { client: Client; close: () => void }) {
