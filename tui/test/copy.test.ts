@@ -319,3 +319,60 @@ test("visual highlight uses one background across prompts, prose, and inline cod
     await r.close()
   }
 })
+
+test("copy mode yanks one character of a rendered table cell", async () => {
+  const r = await rig()
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (text) => { copied = text; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "| name | n |\n| --- | --- |\n| alpha | 1 |\n" } })
+    await r.frame((f) => f.includes("alpha"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...ks: string[]) => ks.forEach((k) => r.t.mockInput.pressKey(k))
+    const frame = await r.frame(() => true)
+    const line = frame.split("\n").findIndex((l) => l.includes("alpha"))
+    assert.ok(line >= 0)
+    const at = async () => { await r.frame(() => true); return r.t.renderer.getCursorState() }
+    keys("g", "g")
+    for (let n = 0; n < 20 && (await at()).y - 1 !== line; n++) keys("j")
+    assert.equal(r.t.renderer.getCursorState().y - 1, line, "cursor is on the alpha row")
+    const goal = frame.split("\n")[line]!.indexOf("alpha") + 1
+    for (let n = 0; n < 40 && (await at()).x - 1 !== goal; n++) keys("l")
+    assert.equal((await at()).x - 1, goal)
+    keys("v", "y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "l")
+  } finally {
+    await r.close()
+  }
+})
+
+test("zR and zM above the cursor keep it on the same line of its entry", async () => {
+  const r = await rig()
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (text) => { copied = text; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "expanded thought line one\n\nexpanded thought line two\n\nexpanded thought line three" } })
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "visible reply" } })
+    await r.frame((f) => f.includes("visible reply"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...ks: string[]) => ks.forEach((k) => r.t.mockInput.pressKey(k))
+    keys("G", "z", "R")
+    await r.frame((f) => f.includes("expanded thought line three"))
+    keys("V", "y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "visible reply\n")
+    copied = undefined
+    keys("z", "M")
+    await r.frame((f) => !f.includes("expanded thought line three"))
+    keys("V", "y")
+    await r.frame(() => copied !== undefined)
+    assert.equal(copied, "visible reply\n")
+  } finally {
+    await r.close()
+  }
+})

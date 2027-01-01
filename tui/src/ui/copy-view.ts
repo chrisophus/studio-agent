@@ -1,5 +1,5 @@
 import { literalCopyPattern } from "../copy.ts"
-import { measureEditText, Selection, TextBufferRenderable, type CliRenderer, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
+import { measureEditText, Selection, TextBufferRenderable, TextTableRenderable, type CliRenderer, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
 
 export type Point = { row: number; col: number }
 export type CopyRow = { node: Renderable; row: number; col: number; width: number; line: number }
@@ -33,6 +33,16 @@ export function selectRows(box: ScrollBoxRenderable, rows: CopyRow[], a: Point, 
     if (row?.node instanceof TextBufferRenderable) {
       const glyph = rowCells(row, renderer).findLast((cell) => cell.col <= first.col)
       return { nodes: new Set<Renderable>(), text: glyph?.text ?? "" }
+    }
+    if (row?.node instanceof TextTableRenderable) {
+      // A table's cells are private views, so ask the table itself for the cell
+      // under the cursor and the one after it, and keep the first grapheme.
+      const top = box.viewport.screenY - box.scrollTop
+      const node = row.node
+      node.onSelectionChanged(new Selection(node, { x: first.col, y: first.row + top }, { x: first.col + 1, y: first.row + top }))
+      const text = node.getSelectedText()
+      node.onSelectionChanged(null)
+      return { nodes: new Set<Renderable>(), text: graphemes.segment(text)[Symbol.iterator]().next().value?.segment ?? "" }
     }
   }
   const top = box.viewport.screenY - box.scrollTop

@@ -157,12 +157,23 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       clear()
       mark.current = undefined
       setVisual(false)
+      // Remember the cursor as an entry plus a position inside it: folds above
+      // it change every numeric row, but not which line the cursor is on.
+      let anchor: string | undefined
+      for (let n: Renderable | null = node ?? null; n && !anchor; n = n.parent as Renderable | null) if (/^(entry|fold|archive)-/.test(n.id)) anchor = n.id
+      const within = (r: CopyRow, id: string) => { for (let n: Renderable | null = r.node; n; n = n.parent as Renderable | null) if (n.id === id) return true; return false }
+      const inside = anchor ? rows.filter((r) => within(r, anchor!)) : []
+      const offset = Math.max(0, inside.findLastIndex((r) => compare(r, at) <= 0))
       const targets = fold(node, key)
-      if (targets) box.afterLayout(() => {
-        if (!mounted.current) return
+      box.afterLayout(() => {
+        if (!mounted.current || box.isDestroyed) return
         const current = copyRows(box)
-        const target = targets.map((id) => locateCopy(current, id, "", renderer)).find(Boolean)
-        if (target) place(box, target)
+        const same = anchor ? current.filter((r) => within(r, anchor!)) : []
+        const landed = same[Math.min(offset, same.length - 1)]
+        const target = landed ?? targets?.map((id) => locateCopy(current, id, "", renderer)).find(Boolean)
+        if (!target) return
+        // Keep the column when the same entry is still there.
+        place(box, landed ? { row: landed.row, col: Math.min(at.col, landed.col + landed.width - 1) } : target)
       })
       setNotice("")
       return
