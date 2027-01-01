@@ -311,11 +311,11 @@ func TestHelperReportsAUsageLimit(t *testing.T) {
 }
 
 func TestRunHelperSessionOnlyKinds(t *testing.T) {
-	for _, req := range []HelperRequest{
-		{Kind: "browser"}, {Kind: "about"}, {Kind: "send"}, {Kind: "sessions"},
-		{Kind: "mcp_list"}, {Kind: "mcp_call"}, {Kind: "job_start"}, {Kind: "job_list"},
-		{Kind: "job_stop"}, {Kind: "job_wait"}, {Kind: "sub", NoWait: true},
-	} {
+	reqs := []HelperRequest{{Kind: "sub", NoWait: true}}
+	for _, k := range SessionOnlyKinds {
+		reqs = append(reqs, HelperRequest{Kind: k})
+	}
+	for _, req := range reqs {
 		res := RunHelper(context.Background(), &config.Config{}, "", req)
 		if !strings.Contains(res.Error, "belongs to a session") {
 			t.Errorf("%s: error = %q, want \"belongs to a session\"", req.Kind, res.Error)

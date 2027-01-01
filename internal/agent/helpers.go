@@ -93,6 +93,29 @@ type HelperResult struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// SessionOnlyKinds are the helper kinds only a session can answer: outside one
+// they fail with "belongs to a session". A kind that main.go sends and that is
+// not here must be one RunHelper answers itself (TestEveryHelperKindIsKnown).
+var SessionOnlyKinds = []string{
+	"about", "send", "sessions", "browser",
+	"mcp_list", "mcp_call",
+	"job_start", "job_list", "job_stop", "job_wait",
+}
+
+// SessionOnlyError is the error for a request that only a session can answer
+// (nil for any other): a kind in SessionOnlyKinds, or `sub -nowait`.
+func SessionOnlyError(req HelperRequest) error {
+	if req.Kind == "sub" && req.NoWait {
+		return errors.New("sub -nowait belongs to a session: run this from a command the agent started, or leave out -nowait")
+	}
+	for _, k := range SessionOnlyKinds {
+		if k == req.Kind {
+			return fmt.Errorf("%s belongs to a session: run this from a command the agent started", strings.SplitN(k, "_", 2)[0])
+		}
+	}
+	return nil
+}
+
 // RunHelper does what a helper command asks and records what it cost in the
 // ledger of the session in dir (nothing is recorded when dir is empty).
 func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRequest) HelperResult {
@@ -104,19 +127,15 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	case "search":
 		res, err = helperSearch(ctx, cfg, dir, req)
 	case "sub":
-		if req.NoWait {
-			err = errors.New("sub -nowait belongs to a session: run this from a command the agent started, or leave out -nowait")
-		} else {
+		if err = SessionOnlyError(req); err == nil {
 			res, err = helperSub(ctx, cfg, dir, req, nil)
 		}
 	case "decide":
 		res, err = helperDecide(ctx, cfg, dir, req)
-	case "mcp_list", "mcp_call", "job_start", "job_list", "job_stop", "job_wait":
-		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", strings.SplitN(req.Kind, "_", 2)[0])
-	case "about", "send", "sessions", "browser":
-		err = fmt.Errorf("%s belongs to a session: run this from a command the agent started", req.Kind)
 	default:
-		err = fmt.Errorf("unknown helper %q", req.Kind)
+		if err = SessionOnlyError(req); err == nil {
+			err = fmt.Errorf("unknown helper %q", req.Kind)
+		}
 	}
 	if err != nil {
 		res.Error = err.Error()
