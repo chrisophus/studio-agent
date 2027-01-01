@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Drive the packed TUI in a real terminal (tmux) against a local Go agent."""
+from base64 import b64decode
 from contextlib import suppress
 import json
 import os
@@ -82,13 +83,35 @@ def smoke(binary, tmp):
         enter(shlex.join([*cmd, "-resume", sid]))
         wait("resumed transcript", lambda s: prompt in s and "Done. That is the whole project" in s and ready(s))
         assert json.loads(holder.read_text())["pid"] == original, "resume did not join the same agent"
+        tm("send-keys", "-t", panel, "Escape")
+        wait("copy mode", lambda s: "COPY MODE" in s and "Esc exit" in s)
+        tm("send-keys", "-t", panel, "?")
+        wait("copy search", lambda s: "Search backward" in s)
+        enter(prompt)
+        wait("copy search result", lambda s: "?" + prompt in s)
+        # OpenTUI wraps OSC 52 in tmux passthrough; a detached pane has no
+        # outer terminal, so verify the payload emitted to the pane instead.
+        output = tmp / "clipboard-output"
+        tm("pipe-pane", "-t", panel, "cat > " + shlex.quote(str(output)))
+        tm("send-keys", "-t", panel, "V", "y")
+        wait("copy yank", lambda s: "Copied to clipboard" in s)
+
+        def clipboard(_screen):
+            if output.exists():
+                return re.search(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", output.read_bytes())
+
+        copied = wait("OSC 52 clipboard payload", clipboard)
+        assert b64decode(copied[1]).decode().rstrip("\n") == "> " + prompt
+        tm("pipe-pane", "-t", panel)
+        tm("send-keys", "-t", panel, "Escape")
+        wait("left copy mode", lambda s: "COPY MODE" not in s and ready(s))
         tm("send-keys", "-t", panel, "C-d")
         wait("stop", lambda s: f"session: {sid} (continue with -resume {sid})" in s)
         end = time.monotonic() + 5
         while holder.exists() and time.monotonic() < end:
             time.sleep(0.1)
         assert not holder.exists(), "the resumed agent did not release the session"
-        print(f"Packed TUI opened, detached, rejoined agent {original}, and stopped session {sid}.")
+        print(f"Packed TUI opened, detached, rejoined agent {original}, searched and copied history, and stopped session {sid}.")
     finally:
         try:
             with suppress(sp.TimeoutExpired):

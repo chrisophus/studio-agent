@@ -52,7 +52,7 @@ export function Activity({ working, waits, label, name, canStop, canBackground, 
     fg = color.work
   }
   const actions: [key: string, full: string, short: string][] = []
-  if (working && canStop) actions.push(["Esc", "stop", "stop"])
+  if (working && canStop) actions.push(["Ctrl+C", "stop", "stop"])
   if (working && canBackground) actions.push(["Ctrl+B", "background", "bg"])
   if (details) actions.push(["Ctrl+O", `${details} details`, details])
   if (!actions.length) return <text fg={fg} wrapMode="none" truncate style={{ paddingLeft: 1, height: 1, flexShrink: 0 }}>{text + count}</text>

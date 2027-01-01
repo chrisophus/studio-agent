@@ -29,10 +29,10 @@ const sent = (r: Rig, method: string) => r.agent.got.findLast((o) => o.send?.met
 test("/help shows the keys and commands in a box that esc closes", async () => {
   const r = await opened()
   await r.type("/help")
-  await r.frame((f) => f.includes("Keys") && f.includes("send the message") && f.includes("esc closes"))
+  await r.frame((f) => f.includes("Keys") && f.includes("send the message") && f.includes("search the whole conversation") && f.includes("esc closes"))
   // The commands are further down the box.
   for (let i = 0; i < 20; i++) r.t.mockInput.pressArrow("down")
-  await r.frame((f) => f.includes("/resume [all|id]") && f.includes("steers it"))
+  await r.frame((f) => f.includes("/resume [all|id]") && f.includes("/exit"))
   r.t.mockInput.pressEscape()
   await r.frame((f) => !f.includes("esc closes"))
   await r.close()
@@ -180,7 +180,7 @@ test("a ! line runs a command; while the session works it stays in the input", a
   await r.frame((f) => f.includes("the session is working; run the command when it is done") && f.includes("!pwd"))
   assert.equal(r.agent.got.filter((o) => o.send?.method === "_studio-agent/run").length, 1)
   r.agent.answer("_studio-agent/run", { output: "x", exit: 0 })
-  await r.frame((f) => f.includes("Worked for") && !f.includes("Esc stop"))
+  await r.frame((f) => f.includes("Worked for") && !f.includes("Ctrl+C stop"))
   await r.close()
 })
 

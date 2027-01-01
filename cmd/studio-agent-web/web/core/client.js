@@ -818,6 +818,13 @@ export class Client extends Read {
   /** The agent numbers its jobs. @param {string | number} id */
   stopJob(id) { return this.hooks.call('_studio-agent/job_stop', { sessionId: this.sid, id: /^\d+$/.test(String(id)) ? Number(id) : id }); }
 
+  /** Archived text snapshots, fetched for one terminal viewer only.
+   * @param {string} sid
+   * @returns {Promise<{snapshots?: ({text: string, kind?: "user" | "agent" | "thought" | "call" | "result" | "note", fold?: "thinking" | "output", command?: string} | string)[][] | null, incomplete?: boolean}>} */
+  async copyArchive(sid) {
+    return this.hooks.call('_studio-agent/copy_archive', { sessionId: sid });
+  }
+
   /** What the context holds: lines of a name and a value, the parts with their share of what is used. */
   async contextReport() {
     const c = await this.hooks.call('_studio-agent/context', { sessionId: this.sid });

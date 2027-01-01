@@ -6,8 +6,8 @@ import { color } from "./theme.ts"
 
 const steer = { queued: "queued: the agent reads it at its next step (↑ takes it back)", read: "(steer)", next: "runs next", failed: "not sent" }
 
-export function FoldLine({ line }: { line: string }) {
-  return <text fg={color.dim} style={{ marginTop: 1 }}>{"▸ " + line}</text>
+export function FoldLine({ line, id }: { line: string; id?: string }) {
+  return <text id={id} fg={color.dim} style={{ marginTop: 1 }}>{"▸ " + line}</text>
 }
 
 /**
@@ -27,12 +27,12 @@ export function callDirs(entries: readonly Entry[]): Map<number, string> {
 }
 
 /** Drawn again only when its own entry changed: entries are never mutated. */
-export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, live, where = "" }: { entry: Entry; open: boolean; style: SyntaxStyle; cwd: string; live?: boolean; where?: string }) {
+export const EntryView = memo(function EntryView({ entry: e, id, open, closed, style, cwd, live, where = "" }: { entry: Entry; id?: string; open: boolean; closed?: boolean; style: SyntaxStyle; cwd: string; live?: boolean; where?: string }) {
   switch (e.kind) {
     case "user": {
       const images = e.parts.filter((p) => p.type === "image").length
       return (
-        <box style={{ marginTop: 1, backgroundColor: color.userBg }}>
+        <box id={id} style={{ marginTop: 1, backgroundColor: color.userBg }}>
           <text fg={color.text}>
             <span fg={color.accent}>{"> "}</span>
             {clean(partsText(e)) + (images ? `  [${images} image${images === 1 ? "" : "s"}]` : "")}
@@ -42,15 +42,15 @@ export const EntryView = memo(function EntryView({ entry: e, open, style, cwd, l
       )
     }
     case "agent":
-      return <markdown content={clean(e.text)} streaming={!!live} syntaxStyle={style} conceal style={{ marginTop: 1 }} />
+      return <markdown id={id} content={clean(e.text)} streaming={!!live} syntaxStyle={style} conceal style={{ marginTop: 1 }} />
     case "thought":
-      return <text fg={color.dim} style={{ marginTop: 1 }}><i>{clean(e.text.trim())}</i></text>
+      return <text id={id} fg={color.dim} style={{ marginTop: 1 }}><i>{clean(e.text.trim())}</i></text>
     case "note":
-      return <text fg={e.error ? color.bad : color.dim} style={{ marginTop: 1 }}>{(e.error ? "error: " : "") + clean(e.text)}</text>
+      return <text id={id} fg={e.error ? color.bad : color.dim} style={{ marginTop: 1 }}>{(e.error ? "error: " : "") + clean(e.text)}</text>
     case "perm":
-      return e.answer === undefined ? null : <text fg={color.dim} style={{ marginTop: 1 }}>{clean(e.what.split("\n")[0] ?? "") + "\n  " + e.answer[0]!.toLowerCase() + e.answer.slice(1)}</text>
+      return e.answer === undefined ? null : <text id={id} fg={color.dim} style={{ marginTop: 1 }}>{clean(e.what.split("\n")[0] ?? "") + "\n  " + e.answer[0]!.toLowerCase() + e.answer.slice(1)}</text>
     case "call":
-      return <Call call={e} open={open} cwd={cwd} where={where} />
+      return <Call id={id} call={e} open={open} closed={closed} cwd={cwd} where={where} />
   }
 })
 
@@ -58,7 +58,7 @@ const dot = () => ({ running: color.warn, completed: color.ok, failed: color.bad
 const tail = 8
 const diffLimit = 20
 
-function Call({ call, open, cwd, where }: { call: Extract<Entry, { kind: "call" }>; open: boolean; cwd: string; where: string }) {
+function Call({ id, call, open, closed, cwd, where }: { id?: string; call: Extract<Entry, { kind: "call" }>; open: boolean; closed?: boolean; cwd: string; where: string }) {
   // A leading "cd <dir> && " is left out, and the directory named when it changes; ctrl+o shows the command as run.
   const full = call.command || call.line
   const cd = splitCd(full)
@@ -71,14 +71,15 @@ function Call({ call, open, cwd, where }: { call: Extract<Entry, { kind: "call" 
   const shown = open ? lines : lines.slice(-tail)
   let left = open ? Infinity : diffLimit
   return (
-    <box style={{ marginTop: 1 }}>
+    <box id={id} style={{ marginTop: 1 }}>
       <text fg={color.text} wrapMode={open ? "word" : "none"} truncate={!open}>
         <span fg={dot()[call.status ?? "running"]}>● </span>
         <span fg={color.warn}>{"$ " + line}</span>
         {!open && where !== "" && <span fg={color.dim}>{"  in " + clean(where)}</span>}
       </text>
-      {has && <text fg={color.dim} style={{ marginLeft: 2 }}>{(shown.length < lines.length ? `… ${lines.length - shown.length} earlier lines\n` : "") + shown.join("\n")}</text>}
-      {call.diffs.map((d) => {
+      {closed && (has || call.diffs.length > 0) && <text fg={color.dim} style={{ marginLeft: 2 }}>▸ Command output</text>}
+      {!closed && has && <text fg={color.dim} style={{ marginLeft: 2 }}>{(shown.length < lines.length ? `… ${lines.length - shown.length} earlier lines\n` : "") + shown.join("\n")}</text>}
+      {!closed && call.diffs.map((d) => {
         const all = diffLines(d)
         const take = all.slice(0, Math.max(left, 0))
         left -= take.length
