@@ -2241,13 +2241,17 @@ arrow, puts it in the box, and nothing is sent until you send it.
 
 A message that starts with `/` is a command: `/fork [message]`, `/join [what
 to bring]`, `/quit` (in a fork), `/main`, `/compact [note]`, `/context`,
-`/recap`, `/background` and `/clear` are the page's own and do what the TUI's
-do; any other is sent as typed, which loads the skill of that name. Typing `/`
+`/recap`, `/background`, `/jobs [all]` and `/clear` are the page's own
+and work as they do in the TUI. Any other is sent as typed, which loads the
+skill of that name. Typing `/`
 lists the commands and skills that match. A row of chips shows under the
 title once there is something to switch to: `main`, one for each sub-agent
 and fork (a tap shows its conversation, and a message typed there goes to
-it), and one for each running job (a tap shows its state, its output so far
-and a Stop button). A sub-agent that starts or ends is noted in main.
+it), and one for each active job (a tap shows its state, output and a Stop
+button). Jobs still draining output count as active. The **Jobs** menu
+action and `/jobs` show active jobs only; use **Show all jobs** in that
+list or type `/jobs all` to see finished jobs and open their output. A
+sub-agent that starts or ends is noted in main.
 
 **The agent, and the conversation, are kept while you are away.** Each
 session's agent is one that is shared (`studio-agent share <session>`, see

@@ -307,6 +307,11 @@ func TestHeaderControlsAtPhoneSize(t *testing.T) {
 	nodeJS(t, "testdata/header.test.js")
 }
 
+// The phone-sized Jobs view hides finished jobs by default, without losing their output.
+func TestWebJobViews(t *testing.T) {
+	nodeJS(t, "testdata/jobs.test.mjs")
+}
+
 // What the hub reads for its clients (sub-agents, jobs) reaches the page as
 // a state event: when the page has read the log, and again when it changes.
 // It has no id, so the page does not read on from it.

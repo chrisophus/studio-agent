@@ -4,9 +4,8 @@
 // (client.command); what is here is about this terminal's screen: pickers,
 // lists, panels, and starting another agent program.
 import type { Link } from "./link.ts"
-import { commands, type Client } from "./core.ts"
+import { commands, jobActive, type Client } from "./core.ts"
 import type { OverlayState } from "./ui/Overlays.tsx"
-import { jobActive } from "./ui/overlays/JobPanel.tsx"
 import { quitStops } from "./ui/QuitBox.tsx"
 
 /** What a command can reach. */
@@ -31,7 +30,6 @@ export type Command = { name: string; hint?: string; description: string }
 const terminal: Command[] = [
   { name: "help", description: "Show the keys and commands" },
   { name: "agents", hint: "[n|main]", description: "List the sub-agents and jobs and switch to one" },
-  { name: "jobs", hint: "[all]", description: "List the background jobs (all: finished ones too)" },
   { name: "resume", hint: "[all|id]", description: "Go to another session of this directory (all: of every directory)" },
   { name: "quit", description: "Leave (in a fork: drop it and go back to main)" },
   { name: "exit", description: "Leave" },
@@ -86,8 +84,9 @@ export function run(ctx: Ctx, text: string): "done" | "kept" | "send" {
     ctx.open({ kind: "help" })
     return "done"
   }
-  if (text === "/jobs" || text === "/jobs all") {
-    const all = text === "/jobs all"
+  if (name === "jobs") {
+    if (arg && arg !== "all") return say(ctx, "usage: /jobs [all]"), "done"
+    const all = arg === "all"
     if (!c.jobs.length) say(ctx, "no jobs in this session")
     else if (!all && !c.jobs.some(jobActive)) say(ctx, "no active jobs")
     else ctx.open({ kind: "agents", all, at: 1 + c.subs.filter((s) => !c.view(s.sessionId).over).length })

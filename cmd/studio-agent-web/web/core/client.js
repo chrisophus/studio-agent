@@ -29,7 +29,19 @@ import { errText, kTokens, modelLabel, money, baseName, option } from './format.
  * @property {(text: string) => void} restore a steer was taken back: its text goes back to the input.
  * @property {() => void} settings the main session's settings were answered.
  * @property {() => void} context show what the context holds (contextReport).
+ * @property {(all: boolean) => void} [jobs] open the jobs list (all includes finished jobs).
  */
+
+/** A shell that exited can still have a process holding its output open.
+ * @param {{ state?: string, draining?: boolean }} job
+ */
+export const jobActive = (job) => job.state === 'running' || !!job.draining;
+
+/** The job's state in a few words. @param {{ state?: string, exit?: number, draining?: boolean }} job */
+export function jobState(job) {
+  const state = job.state === 'exited' ? 'exited ' + (job.exit ?? 0) : (job.state ?? '');
+  return state + (job.draining ? ', a process it started still runs' : '');
+}
 
 /** The client's own commands. Any other /word goes to the agent as typed, which loads the skill of that name. */
 export const commands = [
@@ -40,6 +52,7 @@ export const commands = [
   { name: 'compact', hint: '[note]', description: 'Compact the context now' },
   { name: 'context', description: 'What the context holds' },
   { name: 'recap', description: 'A sentence or two on what the session is doing' },
+  { name: 'jobs', hint: '[all]', description: 'List background jobs (all: finished ones too)' },
   { name: 'background', description: 'Move the running commands to background jobs' },
   { name: 'clear', description: 'A new session in the same directory, with the same model and effort' },
   { name: 'model', hint: '[value] [keep]', description: 'Show or set the model; keep keeps the context as it is' },
@@ -596,6 +609,10 @@ export class Client extends Read {
         break;
       case 'recap': this.recap(); break;
       case 'background': this.background(); break;
+      case 'jobs':
+        if (rest && rest !== 'all') (v || main).note('usage: /jobs [all]');
+        else this.hooks.jobs?.(rest === 'all');
+        break;
       case 'clear':
         if (main.busy) main.note('the session is working; /clear when the turn ends');
         else {
@@ -762,7 +779,7 @@ export class Client extends Read {
     };
   }
 
-  /** What can be switched to or opened: main and its agents, the running jobs, all jobs. */
+  /** What can be switched to or opened: main and its agents, the active jobs. */
   get chips() {
     const chips = [];
     const subs = this.subs.filter((s) => !this.view(s.sessionId).over);
@@ -771,9 +788,7 @@ export class Client extends Read {
         chips.push({ label: v.sid === this.sid ? 'main' : v.name, session: v.sid, on: this.shown === v.sid, busy: v.busy });
       }
     }
-    const running = this.jobs.filter((j) => j.state === 'running');
-    for (const j of running) chips.push({ label: 'job ' + j.id, job: j.id, on: false, busy: true });
-    if (this.jobs.length > running.length) chips.push({ label: 'jobs', on: false, busy: false });
+    for (const j of this.jobs.filter(jobActive)) chips.push({ label: 'job ' + j.id, job: j.id, on: false, busy: true });
     return chips;
   }
 
