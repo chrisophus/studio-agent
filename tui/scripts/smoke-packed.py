@@ -37,10 +37,6 @@ def smoke(binary, tmp):
         tm("send-keys", "-t", panel, "-l", text)
         tm("send-keys", "-t", panel, "Enter")
 
-    def idle(screen):
-        # The activity line says only "ready" before a turn; after one it says how long it took.
-        return re.search(r"^\s*ready(\s|$)", screen, re.M)
-
     def wait(label, check):
         end = time.monotonic() + 15
         while True:
@@ -71,7 +67,10 @@ def smoke(binary, tmp):
         tm("-f", "/dev/null", "new-session", "-d", "-x", "100", "-y", "28", "-s", "tui",
            "-c", str(project), "env PS1='smoke> ' sh -i")
         enter(shlex.join(cmd))
-        wait("new session", idle)
+        def ready(screen):
+            return re.search(r"^ *ready(?: · Ctrl\+O (?:show|hide) details)? *$", screen, re.MULTILINE)
+
+        wait("new session", ready)
         prompt = "hello from the packaged terminal"
         enter(prompt)
         wait("scripted reply", lambda s: "Done. That is the whole project" in s and "Worked for" in s)
@@ -81,7 +80,7 @@ def smoke(binary, tmp):
         holder = tmp / "home" / "sessions" / sid / "agent.json"
         original = json.loads(holder.read_text())["pid"]
         enter(shlex.join([*cmd, "-resume", sid]))
-        wait("resumed transcript", lambda s: prompt in s and "Done. That is the whole project" in s and idle(s))
+        wait("resumed transcript", lambda s: prompt in s and "Done. That is the whole project" in s and ready(s))
         assert json.loads(holder.read_text())["pid"] == original, "resume did not join the same agent"
         tm("send-keys", "-t", panel, "C-d")
         wait("stop", lambda s: f"session: {sid} (continue with -resume {sid})" in s)
