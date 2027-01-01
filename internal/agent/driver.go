@@ -104,7 +104,7 @@ func (s *Session) SetTier(ctx context.Context, tier string, trim bool) (CompactR
 const TrimOver = 20000
 
 // handoverNote is added to the summarizing instruction of a trim.
-const handoverNote = "Another model takes over this conversation next. Write what it needs to continue without asking again: the task, decisions and their reasons, what was done and verified, what is still open, and exact file paths, commands and names."
+var handoverNote = promptText("handover")
 
 func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *CompactResult) error {
 	if _, ok := s.cfg.Tiers[tier]; !ok {

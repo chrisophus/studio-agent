@@ -138,3 +138,27 @@ func TestPrePushGitLsFilesFails(t *testing.T) {
 		t.Fatalf("exit %d, output %q", code, out)
 	}
 }
+
+// A prompt is a markdown file built into its package, so a push that changes
+// only prompts must run that package's tests.
+func TestPrePushTestsAChangedPrompt(t *testing.T) {
+	env := goPath(t)
+	hook, _ := filepath.Abs("../../.githooks/pre-push")
+	dir := newRepo(t)
+	writeFile(t, dir, "go.mod", "module example.com/m\n\ngo 1.21\n")
+	if err := os.MkdirAll(filepath.Join(dir, "p", "prompts", "system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "p/p.go", "package p\n\nimport _ \"embed\"\n\n//go:embed prompts/system/a.md\nvar A string\n")
+	writeFile(t, dir, "p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tif A == \"\" {\n\t\tt.Fatal(\"the prompt is empty\")\n\t}\n}\n")
+	writeFile(t, dir, "p/prompts/system/a.md", "Do the work.\n")
+	mustRun(t, dir, "git", "add", ".")
+	mustRun(t, dir, "git", "commit", "-q", "-m", "base", "--no-verify")
+	mustRun(t, dir, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
+	writeFile(t, dir, "p/prompts/system/a.md", "")
+	mustRun(t, dir, "git", "commit", "-q", "-am", "empty the prompt", "--no-verify")
+	code, out := runInEnv(t, dir, env, "", "bash", hook)
+	if code == 0 || !strings.Contains(out, "the prompt is empty") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}

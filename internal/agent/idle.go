@@ -40,12 +40,10 @@ const (
 	topicResultBytes = 300
 )
 
-const relatedQuestion = "The text has a new request from a user and, after it, the recent conversation between the user and a coding agent (the user's messages, the agent's replies, its commands with short results), oldest first. " +
-	"Does the new request continue the same work as that conversation (the same task, files, bug or topic, a follow-up, a correction, an answer to or a question about the agent's last reply)? " +
-	"A short reply to what the agent last said continues the work. Answer no when it is about something different."
-
-const taskQuestion = "Does the new request ask for work: a task, a question to answer, or a change to make? " +
-	"Answer no when it is only a greeting, a test message, thanks, an acknowledgement or small talk."
+var (
+	relatedQuestion = promptText("decide/related")
+	taskQuestion    = promptText("decide/new-task")
+)
 
 // cacheTTL is how long the prompt cache of the session's tier lives.
 func (s *Session) cacheTTL() time.Duration {

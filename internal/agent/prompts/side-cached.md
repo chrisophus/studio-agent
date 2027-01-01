@@ -1,0 +1,3 @@
+[harness] SIDE THREAD NOTE. Do not run any command and do not continue the work. This conversation is a side thread: the person followed a side thought in a copy of their conversation and now returns to the main conversation, which knows nothing of the side thread. %s
+
+Write the short note that is added to the main conversation: what the side thread found or decided, what it changed (files, commands run, commits, pull requests) and what is still open. Keep every file path, command, identifier, error message and number the main conversation may need exactly as written. Leave out how the side thread got there. Do not add advice and do not answer the requests yourself. Reply with the note only.

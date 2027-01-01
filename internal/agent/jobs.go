@@ -39,9 +39,9 @@ import (
 // jobQuestions are put to the decision model about a job's new output. Each,
 // once flagged, is not asked again for that job.
 var jobQuestions = []decide.Question{
-	{Name: "ready", Ask: "Does this output show that a server or long-running program has finished starting and is now ready (listening on a port, serving, or watching for changes)?"},
-	{Name: "failure", Ask: "Does this output show a failure the agent should act on now: an error that stops the program or the build, a crash, a panic, or failing tests?"},
-	{Name: "input", Ask: "Does this output end with the program waiting for a person to type something (a prompt, a question, a confirmation or a password)?"},
+	{Name: "ready", Ask: promptText("decide/job-ready")},
+	{Name: "failure", Ask: promptText("decide/job-failure")},
+	{Name: "input", Ask: promptText("decide/job-input")},
 }
 
 // jobThreshold is the probability above which an answer becomes a notice.

@@ -46,9 +46,7 @@ const (
 
 const trimName = "trim"
 
-const trimAsk = "The text has a coding agent's conversation: an old part to judge, then its latest turns, which are still in use. " +
-	"Is a large part of the OLD part command output or exploration whose result is already recorded later (in a commit, the plan file, a PR, or a summary in a reply) and is no longer needed to continue the work? " +
-	"Count only what the latest turns and the later work do not still depend on."
+var trimAsk = promptText("decide/trim")
 
 // trimResultTokens estimates the tokens in the tool results older than the
 // last trimKeepTurns turns, scaling their bytes to the context in use. It

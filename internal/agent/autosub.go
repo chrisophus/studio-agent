@@ -34,10 +34,7 @@ const (
 
 const autoSubName = "autosub"
 
-const autoSubAsk = "The text is the start of a coding agent's work on one request. " +
-	"Is the rest of it likely a loop of exploration, such as watching CI or polling, digging through logs, searching history, or reading code to answer a question, " +
-	"whose details will not be needed afterwards, only a short result? " +
-	"Answer no when the work involves merging, judging a review, changing code, or anything that needs the conversation's earlier context."
+var autoSubAsk = promptText("decide/autosub")
 
 // checkAutoSub is the hand-off check, called after a model call with the
 // number of the prompt's model calls so far (n) and the prompt's first

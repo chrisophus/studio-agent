@@ -35,7 +35,7 @@ const (
 	maxSummaryInput = 400 * 1024
 )
 
-const summarySystem = `You compact the earlier part of a coding agent's conversation into notes that the agent continues from in place of it. Write what was asked, what was decided, what was done, and what is still open. Keep every file path, command, temporary tool and its path, identifier, error message and number that later work may need exactly as written. Do not add advice and do not answer the requests yourself. Reply with the summary only.`
+var summarySystem = promptText("compact")
 
 // contextLimit is the context size in tokens the session may reach.
 func (s *Session) contextLimit() int { return s.cfg.LimitOf(s.client.Model()) }

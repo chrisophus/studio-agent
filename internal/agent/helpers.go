@@ -159,7 +159,7 @@ func SearchTier(cfg *config.Config) string {
 	return ""
 }
 
-const searchSystem = "You answer by searching the web. Reply with only a short list of the most relevant results, one per item: the page title, its URL, and a sentence or two on what the page says about the query. No other text."
+var searchSystem = promptText("search")
 
 // maxSearchUses is how many searches one `search` may run.
 const maxSearchUses = 3

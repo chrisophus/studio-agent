@@ -1,0 +1,1 @@
+Text that starts with [harness] is the framework's, not the person's. It is added when there is something to tell you, such as news of a background job, or the context, the time or the money nearing its limit.
