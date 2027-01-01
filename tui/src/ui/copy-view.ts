@@ -71,9 +71,11 @@ export function locateCopy(rows: CopyRow[], id: string, query: string, renderer:
       const before = text.slice(0, offset).split("\n")
       const cell = measureEditText(before.at(-1)!, { widthMethod: renderer.widthMethod })
       const info = node.lineInfo
-      const index = info.lineSources.findLastIndex((source, i) => source === before.length - 1 && info.lineStartCols[i]! <= cell)
+      const source = before.length - 1
+      const base = lineStart(info, info.lineSources.indexOf(source))
+      const index = info.lineSources.findLastIndex((s, i) => s === source && lineStart(info, i) - base <= cell)
       const first = candidates.find((r) => r.node === node)
-      return first && index >= 0 ? { row: first.row + index, col: first.col + cell - info.lineStartCols[index]! } : undefined
+      return first && index >= 0 ? { row: first.row + index, col: first.col + cell - (lineStart(info, index) - base) } : undefined
     }
     for (const found of text.matchAll(pattern)) {
       const start = point(found.index)
@@ -86,6 +88,10 @@ export function locateCopy(rows: CopyRow[], id: string, query: string, renderer:
   return firstHit ?? candidates[0]
 }
 
+/** Where visual line `i` starts. The native text layout counts this from the
+ * start of the whole text for lines after the first, not of the logical line. */
+const lineStart = (info: { lineStartCols: number[] }, i: number) => info.lineStartCols[i] ?? 0
+
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 export function rowCells(row: CopyRow, renderer: CliRenderer) {
   const { node } = row
@@ -93,7 +99,7 @@ export function rowCells(row: CopyRow, renderer: CliRenderer) {
   if (!(node instanceof TextBufferRenderable)) return Array.from({ length: row.width }, (_, i) => ({ col: row.col + i, word: i === 0, text: "" }))
   const info = node.lineInfo
   const line = node.plainText.split("\n")[info.lineSources[row.line]!] ?? ""
-  const start = info.lineStartCols[row.line] ?? 0
+  const start = lineStart(info, row.line) - lineStart(info, info.lineSources.indexOf(info.lineSources[row.line]!))
   const cells: { col: number; word: boolean; text: string }[] = []
   let col = 0
   let kind = ""

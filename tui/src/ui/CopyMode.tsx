@@ -82,6 +82,23 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
     renderer.requestRender()
   }
 
+  // A point as an entry plus a position inside it: folds and archived blocks
+  // inserted above change every numeric row, but not which line a point is on.
+  const within = (r: CopyRow, id: string) => { for (let n: Renderable | null = r.node; n; n = n.parent as Renderable | null) if (n.id === id) return true; return false }
+  function anchorAt(rows: CopyRow[], at: Point) {
+    const node = rows.findLast((r) => compare(r, at) <= 0)?.node
+    let id: string | undefined
+    for (let n: Renderable | null = node ?? null; n && !id; n = n.parent as Renderable | null) if (/^(entry|fold|archive)-/.test(n.id)) id = n.id
+    const inside = id ? rows.filter((r) => within(r, id!)) : []
+    return { id, offset: Math.max(0, inside.findLastIndex((r) => compare(r, at) <= 0)), col: at.col }
+  }
+  function resolveAnchor(rows: CopyRow[], a: ReturnType<typeof anchorAt>): (Point & { width: number }) | undefined {
+    const same = a.id ? rows.filter((r) => within(r, a.id!)) : []
+    const landed = same[Math.min(a.offset, same.length - 1)]
+    // Keep the column when the same entry is still there.
+    return landed && { row: landed.row, col: Math.min(a.col, landed.col + landed.width - 1), width: landed.width }
+  }
+
   function find(value: string, direction: Direction, repeat: boolean) {
     const box = scroll.current
     if (!box) return
@@ -94,7 +111,14 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       for (let n: Renderable | null = row?.node ?? null; n; n = n.parent as Renderable | null) {
         const i = n.id.startsWith("archive-") ? Number(n.id.slice(8)) : blocks.findIndex((b) => b.entryId !== undefined && entryKey(b.entryId) === n!.id)
         if (i >= 0) {
-          from = index.starts[i]! + (direction === 1 ? -1 : blocks[i]!.text.length)
+          // Start at the cursor inside its block: a long reply holds many matches.
+          const key = n.id
+          const base = index.starts[i]!
+          const positions = [...blocks[i]!.text.matchAll(literalCopyPattern(value))].map((m, k) => ({ at: m.index, hit: locateCopy(rows, key, value, renderer, k) }))
+          const placed = positions.filter((m) => m.hit?.end)
+          const after = placed.find((m) => compare(m.hit!, at) > 0)
+          const before = placed.findLast((m) => compare(m.hit!, at) < 0)
+          from = direction === 1 ? (after ? base + after.at - 1 : base + blocks[i]!.text.length) : before ? base + before.at + 1 : base
           break
         }
       }
@@ -113,18 +137,28 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       if (match.index >= found[0] - index.starts[i]!) break
       occurrence++
     }
-    mark.current = undefined // reveal() shifts rows above; a numeric mark would go stale
+    // reveal() shifts the rows above; keep the mark by entry and position.
+    const markAnchor = mark.current && anchorAt(rows, mark.current.point)
     reveal(block, i)
-    box.afterLayout(() => {
+    // A revealed fold or archived block may not be rendered yet on the first
+    // layout: without a located match, wait for the next one (a few times).
+    const settle = (tries: number) => box.afterLayout(() => {
       if (!mounted.current || box.isDestroyed) return
       const currentRows = copyRows(box)
       const hit = locateCopy(currentRows, block.entryId === undefined ? archiveKey(i) : entryKey(block.entryId), value, renderer, occurrence)
+      if (!hit?.end && tries > 0) { settle(tries - 1); renderer.requestRender(); return }
       if (!hit) return
       place(box, hit)
+      if (mark.current && markAnchor) {
+        const landed = resolveAnchor(currentRows, markAnchor)
+        if (landed) mark.current = { ...mark.current, point: { row: landed.row, col: landed.col } }
+        else { mark.current = undefined; setVisual(false) }
+      }
       if (mark.current) select(box, currentRows, mark.current.point, hit, mark.current.lines)
       else if (hit.end) select(box, currentRows, hit, hit.end, false)
       else clear()
     })
+    settle(4)
   }
 
   usePaste((p) => { if (!search) p.preventDefault() })
@@ -160,21 +194,15 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       setVisual(false)
       // Remember the cursor as an entry plus a position inside it: folds above
       // it change every numeric row, but not which line the cursor is on.
-      let anchor: string | undefined
-      for (let n: Renderable | null = node ?? null; n && !anchor; n = n.parent as Renderable | null) if (/^(entry|fold|archive)-/.test(n.id)) anchor = n.id
-      const within = (r: CopyRow, id: string) => { for (let n: Renderable | null = r.node; n; n = n.parent as Renderable | null) if (n.id === id) return true; return false }
-      const inside = anchor ? rows.filter((r) => within(r, anchor!)) : []
-      const offset = Math.max(0, inside.findLastIndex((r) => compare(r, at) <= 0))
+      const anchor = anchorAt(rows, at)
       const targets = fold(node, key)
       box.afterLayout(() => {
         if (!mounted.current || box.isDestroyed) return
         const current = copyRows(box)
-        const same = anchor ? current.filter((r) => within(r, anchor!)) : []
-        const landed = same[Math.min(offset, same.length - 1)]
+        const landed = resolveAnchor(current, anchor)
         const target = landed ?? targets?.map((id) => locateCopy(current, id, "", renderer)).find(Boolean)
         if (!target) return
-        // Keep the column when the same entry is still there.
-        place(box, landed ? { row: landed.row, col: Math.min(at.col, landed.col + landed.width - 1) } : target)
+        place(box, landed ? { row: landed.row, col: landed.col } : target)
       })
       setNotice("")
       return

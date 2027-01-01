@@ -267,6 +267,8 @@ test("repeat search advances between hits in the same rendered reply", async () 
     await r.frame((f) => f.includes("second hit"))
     r.t.mockInput.pressEscape()
     await r.frame((f) => f.includes("COPY MODE"))
+    r.t.mockInput.pressKey("G")
+    r.t.mockInput.pressKey("$")
     r.t.mockInput.pressKey("?")
     await r.frame((f) => f.includes("Search backward"))
     await r.type("hit")
@@ -402,6 +404,103 @@ test("copy mode moves and yanks inside a rendered Markdown table", async () => {
     keys("v", "l", "l", "y")
     await r.frame((f) => f.includes("Copied to clipboard"))
     assert.equal(copied, "lph")
+  } finally {
+    await r.close()
+  }
+})
+
+test("a first search starts at the cursor inside its reply, not at the reply's edge", async () => {
+  const r = await rig()
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (text) => { copied = text; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "word first\n\nmiddle paragraph\n\nword last" } })
+    await r.frame((f) => f.includes("word last"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...ks: string[]) => ks.forEach((k) => r.t.mockInput.pressKey(k))
+    const search = async (k: string) => {
+      keys(k)
+      await r.frame((f) => f.includes("Search "))
+      await r.type("word")
+      r.t.mockInput.pressEnter()
+      await r.frame((f) => f.includes(k + "word"))
+    }
+    const yank = async () => {
+      copied = undefined
+      keys("V", "y")
+      await r.frame(() => copied !== undefined)
+      return copied
+    }
+    const middle = async () => {
+      keys("g", "g")
+      for (let n = 0; n < 6; n++) {
+        keys("j")
+        await r.frame(() => true)
+        const y = r.t.renderer.getCursorState().y
+        if (r.t.captureCharFrame().split("\n")[y - 1]?.includes("middle")) return
+      }
+      assert.fail("cursor never reached the middle paragraph")
+    }
+    await middle()
+    await search("/")
+    assert.equal(await yank(), "word last\n")
+    await middle()
+    await search("?")
+    assert.equal(await yank(), "word first\n")
+  } finally {
+    await r.close()
+  }
+})
+
+test("searching in visual mode keeps the mark and extends the selection to the match", async () => {
+  const r = await rig()
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (text) => { copied = text; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "alpha\n\nbeta\n\ngamma target\n\nomega" } })
+    await r.frame((f) => f.includes("omega"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...ks: string[]) => ks.forEach((k) => r.t.mockInput.pressKey(k))
+    keys("g", "g", "V", "/")
+    await r.frame((f) => f.includes("Search forward"))
+    await r.type("target")
+    r.t.mockInput.pressEnter()
+    await r.frame((f) => f.includes("/target") && f.includes("VISUAL"))
+    keys("y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "alpha\nbeta\ngamma target\n")
+  } finally {
+    await r.close()
+  }
+})
+
+test("a search that opens a fold above keeps the visual mark on its line", async () => {
+  const r = await rig()
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (text) => { copied = text; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: "echo hidden" })
+    r.say({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content: [{ type: "content", content: { type: "text", text: "first hidden line\nneedle line\nlast hidden line\n" } }] })
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "marked reply" } })
+    await r.frame((f) => f.includes("marked reply") && !f.includes("needle"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...ks: string[]) => ks.forEach((k) => r.t.mockInput.pressKey(k))
+    keys("G", "V", "?")
+    await r.frame((f) => f.includes("Search backward"))
+    await r.type("needle")
+    r.t.mockInput.pressEnter()
+    await r.frame((f) => f.includes("needle line") && f.includes("VISUAL"))
+    // The cursor and the mark move once the opened fold has been laid out.
+    for (let n = 0; n < 8; n++) await r.frame(() => true)
+    keys("y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "needle line\nlast hidden line\nmarked reply\n")
   } finally {
     await r.close()
   }
