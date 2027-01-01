@@ -494,7 +494,7 @@ func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath s
 	go s.reapJob(j, func() error { err := <-waitc; close(exited); return err })
 	go s.watchJob(j, jobQuiet, jobMaxWait, jobMinGap)
 	if timedOutS > 0 {
-		return fmt.Sprintf("[timed out after %ds with a sub-agent still at work, so the command was not killed but moved to the background as job %d; its output so far is above. You are told when it ends, with the sub-agent's reply, in the status line or when `studio-agent job wait %d` returns. Carry on with work that does not need it. %s]", timedOutS, id, id, s.jobLife(id)), nil
+		return fmt.Sprintf("[timed out after %ds with a sub-agent still at work, so the command was not killed but moved to the background as job %d; its output so far is above. You are told when it ends, with the sub-agent's reply, in a [harness] note after your command results or when `studio-agent job wait %d` returns. Carry on with work that does not need it. %s]", timedOutS, id, id, s.jobLife(id)), nil
 	}
 	return fmt.Sprintf("[moved to the background as job %d by the user, so the turn can go on: it keeps running, and its output so far is above. You are told when it exits, even if your turn has ended by then. Carry on with work that does not need its result, or end your turn; do not `studio-agent job wait %d` on it unless nothing else can go on. `studio-agent job stop %d` stops it.]", id, id, id), nil
 }

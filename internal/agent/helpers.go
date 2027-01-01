@@ -632,7 +632,7 @@ func (s *Session) startSubJob(req HelperRequest) HelperResult {
 	if err != nil {
 		return fail(err)
 	}
-	return HelperResult{Stdout: fmt.Sprintf("%s started: a sub-agent is at work on the task. You are told when it ends, with its reply, in the status line or when `studio-agent job wait %d` returns. Carry on with work that does not need it. %s\n", j.label(), j.id, s.jobLife(j.id))}
+	return HelperResult{Stdout: fmt.Sprintf("%s started: a sub-agent is at work on the task. You are told when it ends, with its reply, in a [harness] note after your command results or when `studio-agent job wait %d` returns. Carry on with work that does not need it. %s\n", j.label(), j.id, s.jobLife(j.id))}
 }
 
 // ensureHelpers starts the socket server if it is not running. A failure

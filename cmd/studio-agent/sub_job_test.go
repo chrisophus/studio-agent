@@ -47,8 +47,8 @@ func promptOutputs(t *testing.T, s *agent.Session, text string) map[string]strin
 	return outputs
 }
 
-// nextPromptSees waits for a job's news and returns the message that gives it
-// to the model with the next prompt.
+// nextPromptSees waits for a job's news, sends a prompt and returns what is new
+// to the model in it: the messages after its own last reply.
 func nextPromptSees(t *testing.T, s *agent.Session, f *fakellm.Model) string {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); !s.HasJobNotices(); time.Sleep(20 * time.Millisecond) {
@@ -59,7 +59,11 @@ func nextPromptSees(t *testing.T, s *agent.Session, f *fakellm.Model) string {
 	n := f.Requests()
 	promptOutputs(t, s, "anything new?")
 	msgs := f.Messages(n)
-	return msgs[len(msgs)-1]
+	i := len(msgs)
+	for i > 0 && !strings.Contains(msgs[i-1], `"role":"assistant"`) {
+		i--
+	}
+	return strings.Join(msgs[i:], "\n")
 }
 
 // A command that reaches its timeout with a sub-agent at work in it becomes a
