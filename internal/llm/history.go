@@ -148,10 +148,14 @@ func (c *openaiClient) History(messages []json.RawMessage) []Part {
 	var parts []Part
 	for _, raw := range messages {
 		var m struct {
-			Role       string          `json:"role"`
-			Content    json.RawMessage `json:"content"`
-			Reasoning  string          `json:"reasoning_content"`
-			ToolCallID string          `json:"tool_call_id"`
+			Role      string          `json:"role"`
+			Content   json.RawMessage `json:"content"`
+			Reasoning string          `json:"reasoning_content"`
+			Details   []struct {
+				Text    string `json:"text"`
+				Summary string `json:"summary"`
+			} `json:"reasoning_details"`
+			ToolCallID string `json:"tool_call_id"`
 			ToolCalls  []struct {
 				ID       string `json:"id"`
 				Function struct {
@@ -194,6 +198,11 @@ func (c *openaiClient) History(messages []json.RawMessage) []Part {
 		case "assistant":
 			if m.Reasoning != "" {
 				parts = append(parts, Part{Kind: PartThought, Text: m.Reasoning})
+			}
+			for _, d := range m.Details {
+				if text := d.Text + d.Summary; text != "" {
+					parts = append(parts, Part{Kind: PartThought, Text: text})
+				}
 			}
 			if text := textOf(m.Content); text != "" {
 				parts = append(parts, Part{Kind: PartText, Text: text})

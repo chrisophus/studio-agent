@@ -68,7 +68,7 @@ func TestOpenAIHistory(t *testing.T) {
 		`{"role":"tool","tool_call_id":"c1","content":"/w\n[exit code: 0]"}`,
 		`{"role":"assistant","content":null}`,
 		`{"role":"user","content":"[harness] Before this prompt ends"}`,
-		`{"role":"assistant","content":[{"type":"text","text":"Done."}]}`,
+		`{"role":"assistant","content":[{"type":"text","text":"Done."}],"reasoning_details":[{"type":"reasoning.text","text":"t"},{"type":"reasoning.encrypted","data":"E"},{"type":"reasoning.summary","summary":"s"}]}`,
 	)))
 	want := `user "hello"
 user "see" +image/jpeg:BBB
@@ -77,6 +77,8 @@ text "Looking."
 call c1 "pwd" 0 ""
 result c1 false "/w\n[exit code: 0]"
 note "[harness] Before this prompt ends"
+thought "t"
+thought "s"
 text "Done."`
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)

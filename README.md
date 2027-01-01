@@ -235,9 +235,12 @@ What it does that `"api": "openai"` does not: the model's reasoning is kept
 between the calls of a turn. Every request sends `store: false` and
 `include: ["reasoning.encrypted_content"]`, so nothing is stored with OpenAI
 and each reply carries its reasoning in a form only the API can read; the
-agent keeps it in the transcript and sends it back with the next request. On
-chat completions a reasoning model starts its thinking over after each
-command.
+agent keeps it in the transcript and sends it back with the next request.
+Chat completions itself has no field for that. OpenRouter adds one,
+`reasoning_details`: a reply that has it is kept and sent back the same way, so
+the model still knows after a command why it ran it. Set `"thinking": "off"` on
+a tier whose server refuses the field. With any other server a reasoning model
+starts its thinking over after each command.
 
 - `effort` is sent as `reasoning.effort`. `"thinking_display": "on"` adds
   `reasoning.summary: "auto"`, so a client can show the thinking; it is off by

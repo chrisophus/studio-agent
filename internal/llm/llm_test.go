@@ -728,7 +728,8 @@ func TestPriceKnownAndOutputCap(t *testing.T) {
 }
 
 // Reasoning beside the content is reported under either name servers give it,
-// once when both come, streamed or whole, and stays out of the kept message.
+// once when both come, streamed or whole. It stays out of the kept message:
+// only reasoning_details is known to be read back.
 func TestOpenAIReasoningNames(t *testing.T) {
 	for _, fields := range []string{`"reasoning_content":"why"`, `"reasoning":"why"`, `"reasoning":"why","reasoning_content":"why"`} {
 		for _, stream := range []string{"", "off"} {
