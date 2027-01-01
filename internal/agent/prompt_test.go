@@ -87,8 +87,11 @@ func TestPromptModes(t *testing.T) {
 			t.Errorf("task prompt has %q", want)
 		}
 	}
-	if size := "the current context size"; !strings.Contains(task, size) || strings.Contains(inter, size) {
-		t.Error("only the task prompt should say the status line has the context size")
+	if line := "appends one line with the turn number"; !strings.Contains(task, line) || strings.Contains(inter, line) {
+		t.Error("only the task prompt should promise a line after each turn")
+	}
+	if !strings.Contains(inter, "Text that starts with [harness] is the framework's") {
+		t.Error("the interactive prompt should say whose text the notes are")
 	}
 	for name, p := range map[string]string{"task": task, "interactive": inter} {
 		if n := len(strings.Fields(core(p))); n < 150 || n > 250 {

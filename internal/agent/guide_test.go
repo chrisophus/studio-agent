@@ -359,9 +359,13 @@ func TestAutoTierEscalatesOnThreeFailuresOfOneCommand(t *testing.T) {
 	if s.Meta.Escalated != want {
 		t.Errorf("meta: %+v", s.Meta)
 	}
-	// The conversation carried over, and the reasoning did not.
+	// The conversation carried over with its reasoning: both tiers are Claude's
+	// and the system prompt is the same, so the blocks are still valid.
 	msgs := strings.Join(strong.Messages(0), "\n")
-	if !strings.Contains(msgs, "make it pass") || strings.Contains(msgs, `"thinking"`) {
+	if medium.System(0) != strong.System(0) {
+		t.Error("the move changed the system prompt")
+	}
+	if !strings.Contains(msgs, "make it pass") || !strings.Contains(msgs, `"thinking":"one"`) || strings.Contains(msgs, "reasoning was removed") {
 		t.Errorf("strong was sent: %s", msgs)
 	}
 	// The strong model is told, before its first call, that it is new here.
@@ -447,8 +451,8 @@ func TestAutoTierEscalatesAtTheTurnCount(t *testing.T) {
 	if len(*moves) != 2 || (*moves)[1].Reason != "escalate: 3 turns" {
 		t.Errorf("moves: %+v", *moves)
 	}
-	if strings.Contains(strings.Join(strong.Messages(0), "\n"), `"thinking"`) {
-		t.Error("reasoning blocks were sent to the strong model")
+	if !strings.Contains(strings.Join(strong.Messages(0), "\n"), `"thinking":"a"`) {
+		t.Error("reasoning blocks were not sent to the strong model")
 	}
 }
 

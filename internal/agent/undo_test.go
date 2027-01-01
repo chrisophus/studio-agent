@@ -105,8 +105,11 @@ func TestUndoPutsBackATurnsFilesAndLeavesTheRepositoryAlone(t *testing.T) {
 	}
 	ask(t, s, "go on")
 	msgs := f.Messages(f.Requests() - 1)
-	if last := msgs[len(msgs)-1]; !strings.Contains(last, "The user undid the file changes") || !strings.Contains(last, "dir/b.txt") {
-		t.Errorf("the model was not told: %s", last)
+	if note := msgs[len(msgs)-2]; !strings.Contains(note, "The user undid the file changes") || !strings.Contains(note, "dir/b.txt") {
+		t.Errorf("the model was not told: %s", note)
+	}
+	if last := msgs[len(msgs)-1]; !strings.Contains(last, "go on") || strings.Contains(last, "[harness]") {
+		t.Errorf("the person's message: %s", last)
 	}
 }
 

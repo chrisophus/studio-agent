@@ -69,7 +69,7 @@ func TestLoopRunsCommandsAndEnds(t *testing.T) {
 	if !strings.Contains(msgs[1], `"thinking":"plan"`) || !strings.Contains(msgs[1], `"signature":"sig"`) {
 		t.Errorf("assistant message lost its reasoning: %s", msgs[1])
 	}
-	for _, want := range []string{`wrote\n[exit code: 0]`, `[exit code: 3]`, `[harness] turn 1 | context 135 of 300000 tokens | last call cached 100, written 5 | total in 115 (cached 100) out 20 | $`} {
+	for _, want := range []string{`wrote\n[exit code: 0]`, `[exit code: 3]`, `[harness] turn 1 | last call cached 100, written 5 | total in 115 (cached 100) out 20 | $`} {
 		if !strings.Contains(msgs[2], want) {
 			t.Errorf("results message lacks %q: %s", want, msgs[2])
 		}
@@ -301,7 +301,7 @@ func TestCancelKillsEveryRunningCall(t *testing.T) {
 
 func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	dir := t.TempDir()
-	log := filepath.Join(dir, "o.log")
+	log := filepath.Join(dir, "out", "o.log")
 	out, _, run := runBash(context.Background(), "head -c 300000 /dev/zero | tr '\\0' 'a'; echo END", dir, "", nil, 20, os.Environ(), log, nil, nil, nil)
 	if len(out) > outputCap+500 {
 		t.Errorf("output is %d bytes", len(out))
@@ -309,8 +309,15 @@ func TestLongOutputIsCutWithAPointerToTheFile(t *testing.T) {
 	if !run.Cut || run.OutputBytes != 300004 {
 		t.Errorf("run = %+v", run)
 	}
-	if !strings.Contains(out, log) || !strings.Contains(out, "END\n[exit code: 0]") {
+	// The file is named through the session's variable, and a command that
+	// follows it finds the whole output.
+	ref := "$" + SessionEnv + "/out/o.log"
+	if !strings.Contains(out, "the whole output is in "+ref+" ") || strings.Contains(out, dir) || !strings.Contains(out, "END\n[exit code: 0]") {
 		t.Errorf("want a pointer to the file and the tail: %.200s … %s", out, out[len(out)-100:])
+	}
+	size, exit, _ := runBash(context.Background(), `wc -c < "`+ref+`"`, dir, "", nil, 20, append(os.Environ(), SessionEnv+"="+dir), filepath.Join(dir, "out", "size.log"), nil, nil, nil)
+	if exit != 0 || !strings.Contains(size, "300004") {
+		t.Errorf("following the pointer: exit %d, %q", exit, size)
 	}
 }
 
@@ -345,6 +352,57 @@ func TestForkContinuesFromTheSamePoint(t *testing.T) {
 	}
 	if f.System(0) != f.System(2) || strings.Contains(f.System(0), s.Dir) {
 		t.Errorf("the system prompt should be the same for every session")
+	}
+}
+
+// A refusal comes as HTTP 200 and may hold a complete command before it. None
+// of it is run, and none of it is in the next request.
+func TestRefusedReplyIsNotRunOrKept(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "First I will", Commands: []string{"echo ran > refused.txt"}, Stop: "refusal"},
+		fakellm.Step{Text: "ok"},
+	)
+	s := newSession(t, f)
+	res, err := s.Prompt(context.Background(), "go", nil, Events{})
+	if err != nil || res.Stop != llm.StopRefusal || res.Text != "" {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Meta.Cwd, "refused.txt")); err == nil {
+		t.Error("a command of the refused reply ran")
+	}
+	if _, err := s.Prompt(context.Background(), "something else", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := f.Messages(1); len(msgs) != 2 || strings.Contains(strings.Join(msgs, ""), "First I will") {
+		t.Errorf("the refused reply was sent back: %v", msgs)
+	}
+}
+
+// A reply with no text and no command is not an answer: the prompt does not
+// end as done, and the next request does not carry the empty turn.
+func TestEmptyReplyIsNotDone(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{"echo a"}},
+		fakellm.Step{Thinking: "nothing to say"},
+		fakellm.Step{Text: "ok"},
+	)
+	s := newSession(t, f)
+	res, err := s.Prompt(context.Background(), "go", nil, Events{})
+	if err != nil || res.Stop != StopEmpty || res.Text != "" {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	found := false
+	for _, e := range readEvents(t, s) {
+		found = found || e.Type == "empty_reply"
+	}
+	if !found {
+		t.Error("no empty_reply event")
+	}
+	if _, err := s.Prompt(context.Background(), "go on", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := strings.Join(f.Messages(2), "\n"); strings.Contains(msgs, "nothing to say") || strings.Contains(msgs, "(no reply)") {
+		t.Errorf("the empty reply was sent back: %s", msgs)
 	}
 }
 
@@ -680,10 +738,11 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	}
 	// Put references to both files into the transcript, as notes do.
 	note, _ := json.Marshal(map[string]any{"role": "user", "content": "see " + filepath.Join(s.Dir, "out/0001-0.log") + " and " + filepath.Join(s.Dir, "edits/0001.json") + " and " + filepath.Join(s.Dir, "jobs/1.log")})
-	s.messages = append(s.messages, note)
 	thinking := `{"type":"thinking","thinking":"full output is in ` + filepath.Join(s.Dir, "out/0001-0.log") + `","signature":"sig"}`
 	s.messages = append(s.messages,
 		json.RawMessage(`{"role":"assistant","content":[`+thinking+`]}`),
+		note,
+		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"after the note","signature":"sig"},{"type":"text","text":"noted"}]}`),
 		json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"in `+filepath.Join(s.Dir, "out/0001-0.log")+`"}]}`))
 	if err := s.save(); err != nil {
 		t.Fatal(err)
@@ -702,6 +761,11 @@ func TestForkSurvivesDeletingTheOriginal(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), thinking[:20]) || strings.Count(string(raw), orig) != 1 || !strings.Contains(string(raw), `"thinking":"full output is in `+orig) {
 		t.Fatalf("only the thinking block should still name the original: %s", raw)
+	}
+	// The note was rewritten, so the reasoning after it no longer fits what
+	// came before it; the reply it belonged to stays.
+	if strings.Contains(string(raw), "after the note") || !strings.Contains(string(raw), "noted") {
+		t.Errorf("reasoning after the first rewritten message should be gone: %s", raw)
 	}
 	raw = []byte(strings.Replace(string(raw), orig, "ORIG", 1))
 	re := regexp.MustCompile(regexp.QuoteMeta(fork.Dir) + `/[\w./-]+`)

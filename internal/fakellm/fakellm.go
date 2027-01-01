@@ -26,6 +26,8 @@ type Step struct {
 	// Usage, when set, is the token counts the reply reports instead of
 	// the fixed defaults (10 uncached, 100 read, 5 written, 20 out).
 	Usage *Usage
+	// Stop, when set, is the stop reason in place of end_turn or tool_use.
+	Stop string
 	// Delay holds the reply back this long, or until the request is
 	// cancelled, when it fails.
 	Delay time.Duration
@@ -193,6 +195,9 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	stop := "end_turn"
 	if len(st.Commands) > 0 {
 		stop = "tool_use"
+	}
+	if st.Stop != "" {
+		stop = st.Stop
 	}
 	ev(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": u.Out,
 		"server_tool_use": map[string]any{"web_search_requests": u.Searches}}})
