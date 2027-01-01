@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { isDeepStrictEqual } from "node:util"
-import { parseColor, ScrollBoxRenderable, TextAttributes } from "@opentui/core"
+import { parseColor, ScrollBoxRenderable, TextAttributes, TextTableRenderable } from "@opentui/core"
 import { findCopy, mergeCopy } from "../src/copy.ts"
 import { palette } from "../src/ui/theme.ts"
 import { rig } from "./rig.ts"
@@ -315,6 +315,65 @@ test("visual highlight uses one background across prompts, prose, and inline cod
     r.t.mockInput.pressEscape()
     await r.frame((f) => !f.includes("COPY MODE"))
     assert.deepEqual([r.t.renderer.selectionBg, r.t.renderer.selectionFg], beforeColors)
+  } finally {
+    await r.close()
+  }
+})
+
+test("copy mode keeps the cursor on the same entry when a fold command relayouts it", async () => {
+  const r = await rig({ height: 20 })
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (s) => { copied = s; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hidden thought line one\nhidden thought line two\nhidden thought line three" } })
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "visible reply" } })
+    await r.frame((f) => f.includes("visible reply"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...keys: string[]) => keys.forEach((k) => r.t.mockInput.pressKey(k))
+    keys("G")
+    await r.frame((f) => f.includes("visible reply"))
+    keys("z", "R")
+    await r.frame((f) => f.includes("hidden thought line three"))
+    keys("V", "y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "visible reply\n")
+  } finally {
+    await r.close()
+  }
+})
+
+test("copy mode moves and yanks inside a rendered Markdown table", async () => {
+  const r = await rig()
+  try {
+    let copied: string | undefined
+    r.t.renderer.copyToClipboardOSC52 = (s) => { copied = s; return true }
+    r.agent.open()
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "| one | two |\n| --- | --- |\n| alpha | beta |" } })
+    await r.frame((f) => f.includes("alpha"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    const keys = (...keys: string[]) => keys.forEach((k) => r.t.mockInput.pressKey(k))
+    // G is the table's bottom border; k reaches the "alpha" row at its first grapheme.
+    keys("G", "k")
+    await r.frame((f) => f.includes("COPY MODE"))
+    const box = r.t.renderer.root.findDescendantById("conversation")
+    assert.ok(box instanceof ScrollBoxRenderable)
+    const findTable = (node: import("@opentui/core").Renderable): TextTableRenderable | undefined =>
+      node instanceof TextTableRenderable ? node : node.getChildren().map(findTable).find(Boolean)
+    const table = findTable(box)
+    assert.ok(table, "the reply is rendered as a table")
+    assert.equal(r.t.renderer.getCursorState().x, 3, "the cursor is on the first character of the alpha row")
+    assert.equal(r.t.renderer.getCursorState().y, table.y + 3 + 1, "the cursor is on the alpha row")
+    keys("l")
+    await r.frame((f) => f.includes("COPY MODE"))
+    keys("v", "y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "l")
+    keys("v", "l", "l", "y")
+    await r.frame((f) => f.includes("Copied to clipboard"))
+    assert.equal(copied, "lph")
   } finally {
     await r.close()
   }

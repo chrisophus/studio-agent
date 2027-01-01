@@ -1,5 +1,5 @@
 import { literalCopyPattern } from "../copy.ts"
-import { measureEditText, Selection, TextBufferRenderable, type CliRenderer, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
+import { measureEditText, Selection, TextBufferRenderable, TextTableRenderable, type CliRenderer, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
 
 export type Point = { row: number; col: number }
 export type CopyRow = { node: Renderable; row: number; col: number; width: number; line: number }
@@ -30,9 +30,9 @@ export function selectRows(box: ScrollBoxRenderable, rows: CopyRow[], a: Point, 
     // The block cursor already marks a single cell. A native mouse click at
     // equal endpoints doesn't select text, so read that grapheme directly.
     const row = rows.find((r) => r.row === first.row && r.col <= first.col && first.col < r.col + r.width)
-    if (row?.node instanceof TextBufferRenderable) {
-      const glyph = rowCells(row, renderer).findLast((cell) => cell.col <= first.col)
-      return { nodes: new Set<Renderable>(), text: glyph?.text ?? "" }
+    if (row) {
+      const glyph = rowCells(row, renderer).findLast((cell) => cell.col <= first.col && first.col < cell.col + measureEditText(cell.text, { widthMethod: renderer.widthMethod }))
+      if (glyph) return { nodes: new Set<Renderable>(), text: glyph.text }
     }
   }
   const top = box.viewport.screenY - box.scrollTop
@@ -89,6 +89,7 @@ export function locateCopy(rows: CopyRow[], id: string, query: string, renderer:
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 export function rowCells(row: CopyRow, renderer: CliRenderer) {
   const { node } = row
+  if (node instanceof TextTableRenderable) return tableRowCells(node, row, renderer)
   if (!(node instanceof TextBufferRenderable)) return Array.from({ length: row.width }, (_, i) => ({ col: row.col + i, word: i === 0, text: "" }))
   const info = node.lineInfo
   const line = node.plainText.split("\n")[info.lineSources[row.line]!] ?? ""
@@ -104,4 +105,51 @@ export function rowCells(row: CopyRow, renderer: CliRenderer) {
     col += measureEditText(segment, { widthMethod: renderer.widthMethod })
   }
   return cells.length ? cells : [{ col: row.col, word: true, text: "" }]
+}
+
+/** The graphemes of one screen row of a table, in screen columns. The table
+ * selects its cells itself: a fresh press at [x, x+1) names the grapheme at
+ * column x (a native drag by one column selects two characters, and equal
+ * endpoints none). A cell's first column starts its offsets at zero; the last
+ * column of a cell's box repeats the whole cell instead, which is told apart
+ * by the next column not moving on to its second character. */
+function tableRowCells(table: TextTableRenderable, row: CopyRow, renderer: CliRenderer) {
+  const y = table.y + row.line
+  const probe = (x: number) => {
+    const selection = new Selection(table, { x, y }, { x: x + 1, y }, "cell")
+    selection.isStart = true
+    if (!table.onSelectionChanged(selection)) return undefined
+    const range = table.getSelection()!
+    return { start: range.start, end: range.end, text: [...graphemes.segment(table.getSelectedText())][0]?.segment ?? "" }
+  }
+  const probes = Array.from({ length: table.width }, (_, i) => probe(table.x + i))
+  table.onSelectionChanged(null)
+  const cells: { col: number; word: boolean; text: string }[] = []
+  let kind = ""
+  const push = (col: number, glyph: string) => {
+    const next = /\s/u.test(glyph) ? "space" : /[\p{L}\p{N}_]/u.test(glyph) ? "word" : "punct"
+    cells.push({ col, word: next !== "space" && next !== kind, text: glyph })
+    kind = next
+  }
+  for (let col = table.x; col < table.x + table.width; col++) {
+    const at = probes[col - table.x]
+    const after = probes[col - table.x + 1]
+    // A cell of one character is followed by its border at once; the whole-cell
+    // repeat at the end of a wider cell is followed by another cell or by the
+    // table's edge.
+    const next = probes[col - table.x + 2]
+    const single = at?.start === 0 && at.end === 1 && after?.start !== 0 && next?.start !== 0
+    const edge = table.x + table.width - 2
+    if (!at || at.start !== 0 || col >= edge || !(after && (after.start === 1 || after.end > at.end) || single)) continue
+    // Walk the cell by the measured widths of its characters, as the table
+    // draws them, until a column names the next cell's first character.
+    for (let c = col; c < table.x + table.width; c++) {
+      const here = probes[c - table.x]
+      if (!here || (c > col && here.start === 0)) break
+      if (here.text) push(c, here.text)
+      if (!here.text || c + 1 >= table.x + table.width) break
+      c += measureEditText(here.text, { widthMethod: renderer.widthMethod }) - 1
+    }
+  }
+  return cells
 }

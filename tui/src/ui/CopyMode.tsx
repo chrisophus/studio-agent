@@ -157,10 +157,14 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       clear()
       mark.current = undefined
       setVisual(false)
+      // The cursor follows its entry, not its row: folds above it move it.
+      const offset = rows[i]?.node === node ? { node, line: rows[i]!.line, col: at.col - rows[i]!.col } : undefined
       const targets = fold(node, key)
       if (targets) box.afterLayout(() => {
         if (!mounted.current) return
         const current = copyRows(box)
+        const same = offset && current.find((r) => r.node === offset.node && r.line === offset.line)
+        if (same) return place(box, { row: same.row, col: Math.min(same.col + offset.col, same.col + same.width) })
         const target = targets.map((id) => locateCopy(current, id, "", renderer)).find(Boolean)
         if (target) place(box, target)
       })
@@ -200,7 +204,10 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
       const step = k.ctrl || key.startsWith("page") ? Math.max(1, Math.floor(box.viewport.height * (["u", "d"].includes(key) ? 0.5 : 0.9))) : 1
       const y = row.row + (up ? -step : step)
       const dest = (up ? rows.findLast((r) => r.row <= y) : rows.find((r) => r.row >= y)) ?? (up ? rows[0] : rows.at(-1))!
-      const col = rowCells(dest, renderer).findLast((c) => c.col <= at.col)?.col ?? dest.col
+      const cells = rowCells(dest, renderer)
+      // Keep the column like Vim, clamped to where the row has text (a table's
+      // border and padding are not cells the cursor can sit on).
+      const col = cells.findLast((c) => c.col <= at.col)?.col ?? cells.find((c) => c.col > at.col)?.col ?? dest.col
       next = { row: dest.row, col }
     } else if (doubleG || key === "G") {
       next = doubleG ? rows[0] : rows.at(-1)
