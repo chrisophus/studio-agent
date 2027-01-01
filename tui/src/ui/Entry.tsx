@@ -42,7 +42,7 @@ export const EntryView = memo(function EntryView({ entry: e, id, open, closed, s
       )
     }
     case "agent":
-      return <markdown id={id} content={clean(e.text)} streaming={!!live} syntaxStyle={style} conceal style={{ marginTop: 1 }} />
+      return <markdown id={id} fg={color.text} content={clean(e.text)} streaming={!!live} syntaxStyle={style} conceal style={{ marginTop: 1 }} />
     case "thought":
       return <text id={id} fg={color.dim} style={{ marginTop: 1 }}><i>{clean(e.text.trim())}</i></text>
     case "note":
