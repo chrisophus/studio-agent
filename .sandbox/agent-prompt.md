@@ -31,3 +31,7 @@ before changing how the loop, the transcript or the model clients behave.
   child); the count is at least 32 (a clipped box fails it). Also compare the
   header's height with its value before the change. The pull request states what was measured.
   `cmd/studio-agent-web/testdata/header.test.js` is the model for such a test.
+- When you add a studio-agent subcommand or helper kind, run it outside a session (no `STUDIO_AGENT_SOCKET`)
+  and add or update a test that asserts the message it gives there. A session-only kind goes in
+  `agent.SessionOnlyKinds`; `TestEveryHelperKindIsKnown` (cmd/studio-agent/helper_kinds_test.go) fails for a
+  kind `main.go` sends that is in neither that list nor its sessionless list.

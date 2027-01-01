@@ -429,6 +429,11 @@ func helper(ctx context.Context, req agent.HelperRequest) error {
 			return err
 		}
 	} else {
+		// No session here: a kind only a session answers fails before the
+		// config is read.
+		if err := agent.SessionOnlyError(req); err != nil {
+			return err
+		}
 		cfg, err := config.Load()
 		if err != nil {
 			return err
