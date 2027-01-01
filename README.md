@@ -419,9 +419,11 @@ During the session it moves to strong, once, when either holds:
 - the prompt has taken `decision.auto_escalate_turns` model turns (default 60)
   without ending.
 
-The move happens between two model calls. The conversation carries over, with
-reasoning blocks removed as for any change of model, and the system prompt is
-written again for the strong tier. It never moves down, and a session started
+The move happens between two model calls. The conversation carries over, and the
+system prompt is written again for the strong tier. Between two Claude tiers the
+reasoning blocks stay, as long as the prompt comes out the same: the API gives the new
+model those it can read and drops the others without charge. Otherwise they are
+removed. It never moves down, and a session started
 with a named tier never moves. It also stays put when there is no strong tier
 or when the two tiers use different `api` formats, since the saved conversation
 could not be read by the other client. `auto_threshold` is no longer used; a config
@@ -469,8 +471,8 @@ chunks of one model reply carry one `messageId`, and the next reply a new one.
 options, and `session/set_config_option` changes them between prompts: `model`
 (one value per configured tier, named `<tier>: <model id>`; `auto` is not
 offered) and `effort` (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
-Setting `model` moves the session to that tier, keeping the conversation and
-dropping earlier reasoning blocks (they belong to the other model); the tier
+Setting `model` moves the session to that tier, keeping the conversation, and
+earlier reasoning blocks as in the move to strong (see above); the tier
 event has reason `driver`. Before it moves, the outgoing model trims the
 conversation like `_studio-agent/compact` does (same kept turns, the cheap tier
 as fallback), with a note written for a hand-over to another model, when the

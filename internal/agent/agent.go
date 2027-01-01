@@ -1660,10 +1660,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 		}
 		if reason := s.escalation(failures, promptTurns); reason != "" {
-			if err := s.escalate(reason, ev); err != nil {
+			kept, err := s.escalate(reason, ev)
+			if err != nil {
 				return Result{}, err
 			}
-			if fallback != nil {
+			if fallback != nil && !kept {
 				// The fallback holds the medium model's reasoning blocks too.
 				fallback = s.client.StripThinking(fallback, 0)
 			}

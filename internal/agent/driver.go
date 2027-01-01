@@ -87,7 +87,8 @@ func (s *Session) SetEffort(effort string) error {
 const ReasonDriver = "driver"
 
 // SetTier moves the session to a tier at a driver's request. The conversation
-// is kept; reasoning blocks are dropped, as they belong to the other model.
+// is kept; its reasoning blocks are dropped when the new model's API cannot
+// take them (see keepsReasoning).
 //
 // Unless trim is false, the outgoing model first compacts the conversation
 // (as Compact does, with a note written for a hand-over) when the context is
@@ -128,7 +129,7 @@ func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *
 	if _, err := s.newClient(tier); err != nil {
 		return err
 	}
-	from := s.Meta.Tier
+	from, system := s.Meta.Tier, s.Meta.System
 	switch {
 	case s.client == nil:
 	case !trim:
@@ -146,7 +147,7 @@ func (s *Session) setTierTrim(ctx context.Context, tier string, trim bool, res *
 		return err
 	}
 	s.Meta.TierPinned = true
-	if s.client != nil {
+	if s.client != nil && !s.keepsReasoning(system) {
 		s.messages = s.client.StripThinking(s.messages, 0)
 	}
 	s.event("tier", map[string]any{"tier": tier, "from": from, "reason": ReasonDriver})
