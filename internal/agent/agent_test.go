@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -178,13 +179,29 @@ func TestTimeoutKillsTheCommandAndItsChildren(t *testing.T) {
 	}
 }
 
+// cancelOnceMade calls cancel when the session's commands have made all the
+// files in its directory, so when they run. After a fixed wait instead, a slow
+// machine may not have called the model yet, and the next prompt then runs the
+// commands that should have been cancelled.
+func cancelOnceMade(ctx context.Context, cancel func(), s *Session, files ...string) {
+	for ; ctx.Err() == nil; time.Sleep(10 * time.Millisecond) {
+		if !slices.ContainsFunc(files, func(f string) bool {
+			_, err := os.Stat(filepath.Join(s.Meta.Cwd, f))
+			return err != nil
+		}) {
+			cancel()
+		}
+	}
+}
+
 func TestCancelStopsARunningCommand(t *testing.T) {
-	f := fakellm.New(t, fakellm.Step{Commands: []string{"sleep 30", "echo never"}}, fakellm.Step{Text: "next"})
+	f := fakellm.New(t, fakellm.Step{Commands: []string{"touch started; sleep 30", "echo never"}}, fakellm.Step{Text: "next"})
 	s := newSession(t, f)
 	// One at a time, so the second call is still waiting when the cancel comes.
 	s.cfg.MaxParallel = 1
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	defer cancel()
+	go cancelOnceMade(ctx, cancel, s, "started")
 	start := time.Now()
 	res, err := s.Prompt(ctx, "go", nil, Events{})
 	if err != nil || res.Stop != "cancelled" {
@@ -275,12 +292,13 @@ func TestMaxParallelOneRunsCallsInTurn(t *testing.T) {
 
 func TestCancelKillsEveryRunningCall(t *testing.T) {
 	f := fakellm.New(t,
-		fakellm.Step{Commands: []string{"sleep 30", "sleep 30", "sleep 30"}},
+		fakellm.Step{Commands: []string{"touch a; sleep 30", "touch b; sleep 30", "touch c; sleep 30"}},
 		fakellm.Step{Text: "next"},
 	)
 	s := newSession(t, f)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(500 * time.Millisecond); cancel() }()
+	defer cancel()
+	go cancelOnceMade(ctx, cancel, s, "a", "b", "c")
 	start := time.Now()
 	res, err := s.Prompt(ctx, "go", nil, Events{})
 	if err != nil || res.Stop != "cancelled" {
