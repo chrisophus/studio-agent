@@ -57,6 +57,30 @@ test("running commands put their status and keyboard hints together above the in
   }
 })
 
+test("narrow terminals keep stop, background, and details shortcuts visible", async () => {
+  for (const width of [42, 24, 14]) {
+    const r = await rig({ resume: "s1", width })
+    try {
+      r.agent.open()
+      await r.frame((f) => f.includes("ready"))
+      await r.type("go")
+      await r.frame((f) => f.includes("Esc"))
+      r.say({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking ".repeat(60) } })
+      r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", status: "in_progress", rawInput: { command: "ls" } })
+      const frame = await r.frame((f) => f.includes("$ ls"))
+      const activity = frame.slice(frame.indexOf("$ ls"), frame.indexOf("──"))
+      assert.match(activity, /\bEsc\b/, frame)
+      assert.match(activity, /Ctrl\+B/, frame)
+      assert.match(activity, /Ctrl\+O/, frame)
+      assert.doesNotMatch(activity, /tokens/, frame)
+      r.say({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" })
+      await r.frame((f) => f.includes("Ctrl+O") && !f.includes("Ctrl+B"))
+    } finally {
+      await r.close()
+    }
+  }
+})
+
 test("a new session is the client's to start; quitting asks when something still runs", async () => {
   const r = await rig({})
   assert.deepEqual(r.agent.runs, [["share"]])

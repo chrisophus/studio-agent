@@ -102,7 +102,7 @@ export function App({ link, quit }: AppProps) {
   const chips = client.chips
   const last = entries[entries.length - 1]
   const label = status.now.at(-1) ?? ""
-  const detailsHint = !boxed && rows.some((r) => r.fold || r.entry?.kind === "call") ? `Ctrl+O ${expanded ? "hide" : "show"} details` : ""
+  const details = !boxed && rows.some((r) => r.fold || r.entry?.kind === "call") ? (expanded ? "hide" : "show") : undefined
   const runningCommand = !!v?.busy && entries.some((e) => e.kind === "call" && !!e.command && e.status === "running")
   return (
     <box style={{ flexDirection: "column", height: "100%" }}>
@@ -118,7 +118,7 @@ export function App({ link, quit }: AppProps) {
         )}
         {over !== "" && <text fg={color.bad} style={{ marginTop: 1 }}>{"error: " + over + (link.stderr() ? "\n" + link.stderr().split("\n").slice(-8).join("\n") : "")}</text>}
       </scrollbox>
-      <Activity key={client.sid} working={status.working} waits={!!question} label={label === "working…" && runningCommand ? "running command" : label} canStop={!boxed && !!v?.busy} canBackground={!boxed && runningCommand && v?.sid === client.sid} detailsHint={detailsHint} chars={streamed(v)} name={v && v.sid !== client.sid ? v.name : ""} />
+      <Activity key={client.sid} working={status.working} waits={!!question} label={label === "working…" && runningCommand ? "running command" : label} canStop={!boxed && !!v?.busy} canBackground={!boxed && runningCommand && v?.sid === client.sid} details={details} chars={streamed(v)} name={v && v.sid !== client.sid ? v.name : ""} />
       {flash !== "" && <text fg={color.warn} style={{ paddingLeft: 1, flexShrink: 0 }}>{flash}</text>}
       {quitting ? (
         <QuitBox client={client} quit={quit} close={() => setQuitting(false)} />
