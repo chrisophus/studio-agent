@@ -36,8 +36,9 @@ type Model struct {
 	Model     string `json:"model"`
 	Effort    string `json:"effort,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
-	// Thinking "off" leaves the thinking field out of Anthropic requests,
-	// and the reasoning fields out of Responses requests.
+	// Thinking "off" leaves the thinking field out of Anthropic requests, and
+	// the reasoning fields out of Responses requests. Current Claude models
+	// still think without the field: lower Effort to get less of it.
 	Thinking string `json:"thinking,omitempty"`
 	// Stream "off" asks the chat completions and Responses formats for the
 	// reply whole, for a proxy that cannot stream. Anthropic replies always
@@ -177,7 +178,7 @@ var knownWindows = []struct {
 }{
 	{"claude-opus-5-5", 1_000_000},
 	{"claude-sonnet-5-5", 1_000_000},
-	{"claude-haiku-5-5", 200_000},
+	{"claude-haiku-5-5", 1_000_000},
 	{"claude-fable-5-2", 1_000_000},
 	{"gpt-6-luna", 256_000},
 }
@@ -408,7 +409,7 @@ type Layouter interface {
 }
 
 // WebSearchTool is the type of Anthropic's web search server tool.
-const WebSearchTool = "web_search_20260209"
+const WebSearchTool = "web_search_20260318"
 
 // SearchFee is what one web search costs, in dollars ($10 per 1000).
 const SearchFee = 0.01
@@ -651,12 +652,12 @@ func New(m Model) (Client, error) {
 // BashTool is the one tool the agent has.
 const (
 	BashName = "bash"
-	BashDesc = "Run a command with bash -lc in the working directory. Returns combined stdout and stderr and the exit code. " +
-		"timeout_s defaults to 120; set it from 1 to 86400 for long work."
+	BashDesc = "Run a command with bash -lc. Each call is a new shell in the working directory: a cd or an exported variable does not carry over to the next call, and standard input is empty. " +
+		"Returns stdout and stderr together, then the exit code. Of output over 60,000 bytes only the first and last 30,000 come back, with the path of the file that holds all of it."
 )
 
 // BashSchema is the tool's JSON schema.
-var BashSchema = json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":86400}},"required":["command"]}`)
+var BashSchema = json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"The shell command or script to run."},"timeout_s":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds until the command is killed and its output so far returned. Left out, the configured default applies: 120 unless it was changed. Set it for longer work."}},"required":["command"]}`)
 
 func parseBashInput(raw []byte) (cmd string, timeout int, bad string) {
 	var in struct {

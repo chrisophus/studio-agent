@@ -167,6 +167,7 @@ func helperSearch(ctx context.Context, cfg *config.Config, dir string, req Helpe
 	if n <= 0 {
 		n = 5
 	}
+	system := searchSystem + " The current date is " + time.Now().Format("January 2, 2006") + "."
 	query := fmt.Sprintf("Search the web for: %s\n\nList at most %d results.", strings.TrimSpace(req.Text), n)
 	// A 403 permission_error means the tool is blocked for that tier's model;
 	// the next tier is tried. Any other error ends the search.
@@ -176,7 +177,7 @@ func helperSearch(ctx context.Context, cfg *config.Config, dir string, req Helpe
 		if err != nil {
 			return HelperResult{}, err
 		}
-		reply, err := client.(llm.Searcher).Search(ctx, searchSystem, query, maxSearchUses)
+		reply, err := client.(llm.Searcher).Search(ctx, system, query, maxSearchUses)
 		if err != nil {
 			if llm.ToolBlocked(err) {
 				blocked = append(blocked, fmt.Sprintf("the %s tier (%s): %v", tier, client.Model().Model, err))

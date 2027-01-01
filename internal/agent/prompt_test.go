@@ -87,6 +87,9 @@ func TestPromptModes(t *testing.T) {
 			t.Errorf("task prompt has %q", want)
 		}
 	}
+	if size := "the current context size"; !strings.Contains(task, size) || strings.Contains(inter, size) {
+		t.Error("only the task prompt should say the status line has the context size")
+	}
 	for name, p := range map[string]string{"task": task, "interactive": inter} {
 		if n := len(strings.Fields(core(p))); n < 150 || n > 250 {
 			t.Errorf("%s core is %d words, want about 200", name, n)

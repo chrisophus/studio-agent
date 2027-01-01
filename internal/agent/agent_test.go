@@ -878,3 +878,14 @@ func TestDiffMessagesIgnoresEscapes(t *testing.T) {
 // json.dump writes é as \u00e9 and < and & as they are. A change to how
 // edits are compared is only exercised when this message goes through both.
 const editFirstMessage = "fix <b> & café"
+
+// The bash tool's description names the output cap in words; it must move with
+// the cap.
+func TestBashDescriptionStatesTheOutputCap(t *testing.T) {
+	thousands := func(n int) string { return fmt.Sprintf("%d,%03d", n/1000, n%1000) }
+	for _, want := range []string{"over " + thousands(outputCap) + " bytes", "first and last " + thousands(outputCap/2)} {
+		if !strings.Contains(llm.BashDesc, want) {
+			t.Errorf("the bash tool's description lacks %q: %s", want, llm.BashDesc)
+		}
+	}
+}

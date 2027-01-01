@@ -11,9 +11,9 @@ import (
 // Harnesses" (arXiv 2612.02442, Appendix B): say what the loop does and
 // decide nothing else. What follows it are facts about this environment, and
 // one paragraph on approach (approachPrompt).
-const taskPrompt = `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.`
+const taskPrompt = `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Near the context limit or between prompts, it may replace older turns with a summary. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible.`
 
-const interactivePrompt = `You are an agent working with a person, who can see your work and interrupt it. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the request and how you use your context are yours to manage. Ask when the request is ambiguous or before something hard to undo; otherwise carry on, giving it your best effort.`
+const interactivePrompt = `You are an agent working with a person, who can see your work and interrupt it. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Near the context limit or between prompts, it may replace older turns with a summary. How you approach the request and how you use your context are yours to manage. Ask when the request is ambiguous or before something hard to undo; otherwise carry on.`
 
 const contextPrompt = `
 
@@ -21,7 +21,7 @@ Tool: bash; calls made in one reply run at the same time.
 
 Your editable context is stored in %[1]s. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as %[2]s to %[1]s; you will see it on the next turn.
 
-After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time, and the time and the money left when the driver has set a limit for the turn. `
+After each turn the framework appends one line with the turn number, %[3]stokens and cost so far, and elapsed time, and the time and the money left when the driver has set a limit for the turn. `
 
 // approachPrompt says how to approach four kinds of work. Kept sessions
 // showed the agent opening every task the same way: it never showed a bug
@@ -31,7 +31,7 @@ After each turn the framework appends one line with the turn number, the current
 // which kind of work it has; it had not been asked to work differently.
 const approachPrompt = `
 
-How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. When code compares or hashes data that another program can rewrite, test it with that program's own serialization (for example a Python json.dump round-trip), not only with what this program writes. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
+How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
 
 // previousPrompt is said to a session that continues an earlier one
 // (Options.Previous). A driver starts a fresh session for a later round of the
@@ -95,12 +95,13 @@ func onPath(name, path string) bool {
 // changing it mid-session would invalidate the model's earlier reasoning.
 func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, hasDecision, hasSearch bool, mcp []string, extra ...string) string {
 	var b strings.Builder
-	head, end := taskPrompt, taskEnd
+	// The line of an interactive session has no context size (see footer).
+	head, end, size := taskPrompt, taskEnd, "the current context size, "
 	if mode == ModeInteractive {
-		head, end = interactivePrompt, interactiveEnd
+		head, end, size = interactivePrompt, interactiveEnd, ""
 	}
 	b.WriteString(head)
-	fmt.Fprintf(&b, contextPrompt, transcriptPath, imagePart)
+	fmt.Fprintf(&b, contextPrompt, transcriptPath, imagePart, size)
 	b.WriteString(end)
 
 	b.WriteString("\n\nAlso on PATH in this environment:\n")

@@ -60,10 +60,11 @@ see "Models".
   a context limit with a warning and an automatic compaction is the safety
   net (see "The context limit").
 - **A meter.** After each turn the framework appends one line: turn number,
-  context size and its limit, tokens and dollars so far, minutes elapsed, and the time left
-  when the driver has set a limit (see "The status line").
+  context size and its limit (not in an interactive session), tokens and dollars so far,
+  minutes elapsed, and the time left when the driver has set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
-  each tool installed in the environment. No workflow and no rules.
+  each tool installed in the environment and one paragraph on how to approach a bug, a
+  proposed fix, outside facts and long work.
 - **Instruction files.** When a session starts, the agent reads notes into the
   system prompt, after the tool lines, each under a line naming its path:
   `AGENTS.md` in the directory of the settings file (`~/.config/studio-agent/`
@@ -106,7 +107,8 @@ Under ACP a session is `interactive` when `session/new` has
 `_meta.mode: "interactive"`, or the config file has `"mode": "interactive"`
 (for a person using Toad or Zed). `_meta.mode` wins over the config file;
 without either the mode is `task`. Anything else is refused. Everything after
-the core (tools, instruction files) is the same in both. The mode is in
+the core (tools, instruction files) is the same in both, and the status line of an
+`interactive` session has no context size (see "The status line"). The mode is in
 `meta.json` (`mode`).
 
 No permission system: the sandbox the agent runs in is the boundary. Run it
@@ -174,7 +176,7 @@ error says to set `key_env`.
 }
 ```
 
-Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"`), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks; a Responses tier asks for them only with `"on"`), `stream` (`"off"`
+Other per-tier fields: `base_url_env` (below), `max_tokens`, `thinking` (`"off"` leaves the field out of the request; current Claude models still think then, so lower `effort` to get less of it), `thinking_display` (`"off"`: an Anthropic tier otherwise asks for reasoning summaries, which current models leave out unless asked, so an ACP client can show the model thinking as thought chunks; a Responses tier asks for them only with `"on"`), `stream` (`"off"`
 asks a chat completions or Responses proxy that cannot stream for the whole reply),
 `price` (dollars per million tokens, for models the built-in table does not
 know; `cache_write_1h` sets the one-hour cache write price; `long` is optional
@@ -289,7 +291,7 @@ model themselves.
 and prints a short list of up to `-n` results, each with a title, a URL and a
 sentence or two on what the page says about the query. A tier with
 `"api": "anthropic"` searches with Anthropic's web search server tool
-(`web_search_20260209`, at most 3 searches); a tier with `"api": "openai"` or
+(`web_search_20260318`, at most 3 searches); a tier with `"api": "openai"` or
 `"responses"` on OpenRouter searches with OpenRouter's web search server tool
 (`openrouter:web_search`, the same at most 3) when it sets
 `"search": "openrouter"`. Only those tiers can run it: when the cheap tier
@@ -836,7 +838,10 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 The line the model reads after each command round is
 `[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`
 (`$?` when a model has no price),
-where Y is the context limit (see "The context limit").
+where Y is the context limit (see "The context limit"). In an `interactive` session the
+`context X of Y tokens` part is left out: a message the person sends during a turn comes right
+after this line, and next to a token countdown some models take it for injected text. The
+warning near the limit still gives both numbers.
 
 After the model call that follows a transcript edit, one more line says what
 the edit did: `[harness] your transcript edit removed about N tokens;
@@ -922,7 +927,7 @@ person is willing to carry; it defaults to **300000**. A tier may set its own
 window: it is never more than the model's window when that is known (the
 agent has a table of known models' windows), and a model it does not know
 takes the configured value as is. `usage_update` sends it as `size` and the
-status line shows `context X of Y tokens`. A negative limit is refused.
+status line of a `task` session shows `context X of Y tokens`. A negative limit is refused.
 
 Two steps keep a long conversation under it, both measured by the context the
 last model call reported:

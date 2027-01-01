@@ -102,7 +102,7 @@ func (s *Session) about() string {
 	if sb := currentSandbox(); sb != nil {
 		home, _ := os.UserHomeDir()
 		b.WriteString("- In a bubblewrap sandbox, a new one per command: anything a command starts ends with it (use `job start` or `browser` for what must last).\n")
-		fmt.Fprintf(&b, "- Writable: the working directory %s, its git directory, this session's directory%s.\n", s.Meta.Cwd, listOr(sb.RW, ", and "))
+		fmt.Fprintf(&b, "- Writable: the working directory %s, its git directory when it is a git worktree, this session's directory%s. Git's config and hooks are read-only.\n", s.Meta.Cwd, listOr(sb.RW, ", and "))
 		fmt.Fprintf(&b, "- The system is read-only. The home directory %s is empty in the box: files under it, other projects and credentials there (gh's login, ssh keys, cloud configs) cannot be seen%s. A path that exists on the host can therefore be missing here; that is the sandbox, not the disk.\n", home, listOr(sb.RO, "; readable anyway: "))
 		if len(sb.Hide) > 0 {
 			fmt.Fprintf(&b, "- Hidden (show empty): %s.\n", strings.Join(sb.Hide, ", "))
