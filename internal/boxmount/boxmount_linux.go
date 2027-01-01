@@ -250,3 +250,23 @@ func mountPoint(root int, dest string, file bool) (int, error) {
 	}
 	return at, nil
 }
+
+// tops are the destinations that lie inside no other: the ones bwrap binds,
+// each with all that is mounted below it.
+func tops(ops []Op) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range ops {
+		inside := seen[o.Dest]
+		for _, p := range ops {
+			inside = inside || p.Dest != o.Dest && strings.HasPrefix(o.Dest, strings.TrimSuffix(p.Dest, "/")+"/")
+		}
+		if !inside {
+			seen[o.Dest] = true
+			out = append(out, o.Dest)
+		}
+	}
+	return out
+}
+
+func clean(p string) string { return filepath.Clean("/" + p) }
