@@ -59,9 +59,9 @@ see "Models".
   shorten anything, and its version is what gets sent next. If it does not,
   a context limit with a warning and an automatic compaction is the safety
   net (see "The context limit").
-- **A meter.** After each turn the framework appends one line: turn number,
-  context size and its limit (not in an interactive session), tokens and dollars so far,
-  minutes elapsed, and the time left when the driver has set a limit (see "The status line").
+- **A meter.** After each turn of a `task` session the framework appends one line: turn
+  number, tokens and dollars so far, minutes elapsed, and the time left when the driver has
+  set a limit (see "The status line").
 - **A short prompt.** About 200 words, the paper's, followed by one line for
   each tool installed in the environment and one paragraph on how to approach a bug, a
   proposed fix, outside facts and long work.
@@ -107,8 +107,8 @@ Under ACP a session is `interactive` when `session/new` has
 `_meta.mode: "interactive"`, or the config file has `"mode": "interactive"`
 (for a person using Toad or Zed). `_meta.mode` wins over the config file;
 without either the mode is `task`. Anything else is refused. Everything after
-the core (tools, instruction files) is the same in both, and the status line of an
-`interactive` session has no context size (see "The status line"). The mode is in
+the core (tools, instruction files) is the same in both, and the model of an
+`interactive` session gets no status line (see "The status line"). The mode is in
 `meta.json` (`mode`).
 
 No permission system: the sandbox the agent runs in is the boundary. Run it
@@ -840,13 +840,14 @@ Run it as a user that can lose nothing you mind losing, or in a container.
 
 ### The status line
 
-The line the model reads after each command round is
-`[harness] turn N | context X of Y tokens | last call cached A, written B | total in … out … | $… | X min elapsed`
-(`$?` when a model has no price),
-where Y is the context limit (see "The context limit"). In an `interactive` session the
-`context X of Y tokens` part is left out: a message the person sends during a turn comes right
-after this line, and next to a token countdown some models take it for injected text. The
-warning near the limit still gives both numbers.
+The line the model of a `task` session reads after each command round is
+`[harness] turn N | last call cached A, written B | total in … out … | $… | X min elapsed`
+(`$?` when a model has no price). It has no context size: a model that reads a count next to
+a limit tends to wrap up before the compaction that would let it go on. The warning near the
+limit gives both numbers (see "The context limit"). In an `interactive` session only the
+driver gets the line: a message the person sends during a turn comes right after the command
+results, and with the framework's text there on every step some models take it for injected
+text. The notes described below still reach the model there.
 
 After the model call that follows a transcript edit, one more line says what
 the edit did: `[harness] your transcript edit removed about N tokens;
@@ -931,15 +932,14 @@ person is willing to carry; it defaults to **300000**. A tier may set its own
 `context_limit`, which wins over the file's. It is a budget, not the model's
 window: it is never more than the model's window when that is known (the
 agent has a table of known models' windows), and a model it does not know
-takes the configured value as is. `usage_update` sends it as `size` and the
-status line of a `task` session shows `context X of Y tokens`. A negative limit is refused.
+takes the configured value as is. `usage_update` sends it as `size`. A negative limit is refused.
 
 Two steps keep a long conversation under it, both measured by the context the
 last model call reported:
 
 1. **The warning** (`"compact_warn"`, default `0.6`). When a call reports a
-   context at or above that share of the limit, the next status line adds a
-   sentence saying the context is at N% of its limit and that the model should
+   context at or above that share of the limit, the next command results come with a
+   `[harness]` note saying the context is at N% of its limit and that the model should
    shorten its transcript (it can already edit `transcript.json`). It is said
    once per crossing: not again until the context has dropped below the level
    and risen to it again.

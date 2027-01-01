@@ -40,13 +40,14 @@ func lastMessage(f *fakellm.Model, i int) string {
 	return m[len(m)-1]
 }
 
-// An interactive session's status line has no context size: a message the
-// person sends during a turn comes right after it. The warning still has both
-// numbers, and a task session's line keeps them.
-func TestStatusLineContextSizeByMode(t *testing.T) {
+// The status line has no context size, and an interactive session's model does
+// not read the line at all: a message the person sends during a turn comes
+// right after it. The warning has both numbers in either mode, and the driver
+// gets the line in both.
+func TestStatusLineByMode(t *testing.T) {
 	for _, c := range []struct {
 		mode string
-		want bool
+		want bool // the model reads the line
 	}{{ModeTask, true}, {ModeInteractive, false}} {
 		f := fakellm.New(t,
 			fakellm.Step{Commands: []string{"echo a"}, Usage: ctxUsage(100)},
@@ -55,15 +56,19 @@ func TestStatusLineContextSizeByMode(t *testing.T) {
 		)
 		s := limitSession(t, f, fakellm.New(t))
 		s.Meta.Mode = c.mode
-		if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		var footers []string
+		if _, err := s.Prompt(context.Background(), "go", nil, Events{Step: func(l string) { footers = append(footers, l) }}); err != nil {
 			t.Fatal(err)
 		}
 		m := lastMessage(f, 1)
-		if got := strings.Contains(m, "context 100 of 1000 tokens"); got != c.want {
-			t.Errorf("%s: context size shown = %v, want %v: %s", c.mode, got, c.want, m)
+		if got := strings.Contains(m, footerMark+"1 | last call cached") && strings.Contains(m, "min elapsed"); got != c.want {
+			t.Errorf("%s: status line shown = %v, want %v: %s", c.mode, got, c.want, m)
 		}
-		if !strings.Contains(m, footerMark+"1 | ") || !strings.Contains(m, "last call cached") || !strings.Contains(m, "min elapsed") {
-			t.Errorf("%s: the status line lost a field: %s", c.mode, m)
+		if strings.Contains(m, "of 1000 tokens") || (!c.want && strings.Contains(m, "[harness]")) {
+			t.Errorf("%s: the results carry more than they should: %s", c.mode, m)
+		}
+		if len(footers) != 2 || !strings.HasPrefix(footers[0], footerMark+"1 | ") {
+			t.Errorf("%s: the driver was given %q", c.mode, footers)
 		}
 		if m := lastMessage(f, 2); !strings.Contains(m, "at 70% of its limit (700 of 1000 tokens)") {
 			t.Errorf("%s: no warning with the numbers: %s", c.mode, m)
@@ -90,7 +95,7 @@ func TestWarningFiresOncePerCrossing(t *testing.T) {
 			t.Errorf("results after call %d: warning shown = %v, want %v: %s", i+1, got, want, lastMessage(f, i+1))
 		}
 	}
-	if m := lastMessage(f, 1); !strings.Contains(m, "70% of its limit") || !strings.Contains(m, "transcript.json") || !strings.Contains(m, "context 700 of 1000 tokens") {
+	if m := lastMessage(f, 1); !strings.Contains(m, "70% of its limit") || !strings.Contains(m, "transcript.json") || !strings.Contains(m, "(700 of 1000 tokens)") {
 		t.Errorf("warning text: %s", m)
 	}
 	events, _ := ReadEvents(s.Dir)
@@ -440,7 +445,7 @@ func TestCompactionKeepsFewerTurnsWhenSixDoNotFit(t *testing.T) {
 	}
 }
 
-func TestStatusLineShowsTierLimit(t *testing.T) {
+func TestTierLimitWins(t *testing.T) {
 	f := fakellm.New(t, fakellm.Step{Commands: []string{"echo a"}}, fakellm.Step{Text: "done"})
 	s := newSession(t, f)
 	s.cfg.ContextLimit = 5000
@@ -451,8 +456,8 @@ func TestStatusLineShowsTierLimit(t *testing.T) {
 	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	if m := lastMessage(f, 1); !strings.Contains(m, "context 135 of 800 tokens") {
-		t.Errorf("the tier's own limit should win: %s", m)
+	if got := s.Context().Limit; got != 800 {
+		t.Errorf("context limit = %d, the tier's own 800 should win", got)
 	}
 }
 

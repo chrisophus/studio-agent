@@ -797,7 +797,7 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 		}
 		fmt.Fprintf(&b, "%s started; output goes to %s\n", j.label(), sessionRef(j.log))
 		if s.cfg.Decision != nil {
-			b.WriteString("A decision model reads its output as it comes. You are told, in the status line or when `studio-agent job wait` returns, when it looks ready, shows a failure, waits for input")
+			b.WriteString("A decision model reads its output as it comes. You are told, in a [harness] note after your command results or when `studio-agent job wait` returns, when it looks ready, shows a failure, waits for input")
 			if j.watch != "" {
 				b.WriteString(", or shows: " + j.watch)
 			}

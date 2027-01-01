@@ -1113,20 +1113,27 @@ const StopCostLimit = "cost_limit"
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
 
-// footer is the line after a command round. An interactive session's leaves out
-// the context size: a person's message sent during the turn comes right after
-// it, and next to a token countdown some models read that message as injected
-// text. The warning (watchContext) still gives the size when it matters.
+// footer is the line after a command round, for the driver and, in a task
+// session, the model (see modelFooter). It has no context size: a model that
+// reads a count next to a limit tends to wrap up before the compaction that
+// would let it go on. The warning (watchContext) gives the size when it matters.
 func (s *Session) footer() string {
 	u := s.Meta.Usage
 	l := s.lastUsage
-	size := ""
-	if s.Meta.Mode != ModeInteractive {
-		size = fmt.Sprintf("context %d of %d tokens | ", s.Meta.Context, s.contextLimit())
-	}
-	return fmt.Sprintf(footerMark+"%d | %slast call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
-		s.Meta.Turn, size, l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+	return fmt.Sprintf(footerMark+"%d | last call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
+		s.Meta.Turn, l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.CostText(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()), s.bud.field(s.Cost()))
+}
+
+// modelFooter is what of the footer the model reads: none of it in an
+// interactive session. A message the person sends during a turn comes right
+// after the command results, and with the framework's text there on every step
+// some models take that message for injected text. Notes still come there.
+func (s *Session) modelFooter(footer string) string {
+	if s.Meta.Mode == ModeInteractive {
+		return ""
+	}
+	return footer
 }
 
 // executable finds the agent's own binary. Tests replace it with a stand-in.
@@ -1904,7 +1911,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()
-		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
+		results := s.client.ToolResults(reply.Calls, outputs, note+s.modelFooter(footer))
 		if edited != nil {
 			edit.resultsTokens = estimateTokens(before, reply.Message, s.Meta.Context, results)
 		}

@@ -34,7 +34,7 @@ func (s *Session) about() string {
 		fmt.Fprintf(&b, "- This session continues the earlier one in $%s (%s); its conversation was not carried over and is there to read from.\n", PreviousEnv, s.Meta.Previous)
 	}
 	if s.client != nil {
-		fmt.Fprintf(&b, "- Context limit %d tokens; the status line warns before it and the session compacts near it.\n", s.contextLimit())
+		fmt.Fprintf(&b, "- Context limit %d tokens; a [harness] note warns before it and the session compacts near it.\n", s.contextLimit())
 	}
 	fmt.Fprintf(&b, "- A command times out after %ds unless the call gives its own timeout.\n", s.cfg.DefaultTimeoutS)
 
