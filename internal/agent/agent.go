@@ -1772,8 +1772,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if ev.Usage != nil {
 			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn, CostUnknown: s.CostUnknown()})
 		}
+		if reply.Stop == llm.StopRefusal && len(reply.Calls) > 0 {
+			// No command of a refused reply runs, whatever API it came from, and
+			// a call cannot stay in the conversation without its result.
+			reply.Message, reply.Calls = nil, nil
+		}
 		before := s.messages
-		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		if len(reply.Message) > 0 {
+			s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		}
 		s.noteConvo()
 		s.publishContext()
 

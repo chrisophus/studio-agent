@@ -348,6 +348,29 @@ func TestForkContinuesFromTheSamePoint(t *testing.T) {
 	}
 }
 
+// A refusal comes as HTTP 200 and may hold a complete command before it. None
+// of it is run, and none of it is in the next request.
+func TestRefusedReplyIsNotRunOrKept(t *testing.T) {
+	f := fakellm.New(t,
+		fakellm.Step{Text: "First I will", Commands: []string{"echo ran > refused.txt"}, Stop: "refusal"},
+		fakellm.Step{Text: "ok"},
+	)
+	s := newSession(t, f)
+	res, err := s.Prompt(context.Background(), "go", nil, Events{})
+	if err != nil || res.Stop != llm.StopRefusal || res.Text != "" {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Meta.Cwd, "refused.txt")); err == nil {
+		t.Error("a command of the refused reply ran")
+	}
+	if _, err := s.Prompt(context.Background(), "something else", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := f.Messages(1); len(msgs) != 2 || strings.Contains(strings.Join(msgs, ""), "First I will") {
+		t.Errorf("the refused reply was sent back: %v", msgs)
+	}
+}
+
 // The turn footer is cut from replayed text, wherever the wire format put it.
 func TestWithoutFooter(t *testing.T) {
 	for in, want := range map[string]string{
