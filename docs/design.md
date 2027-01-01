@@ -203,6 +203,15 @@ ordinary `session/prompt` path; a continued turn is charged to the parent's
 ledger as `sub`. The sub-agent's `meta.json` carries `parent`, which keeps it
 out of `session/list` and makes a reloaded one refuse unasked confirmations.
 
+The command that asked for a sub-agent holds its helper connection open until
+the reply, and a closed connection cancels the sub-agent, so killing the command
+at its timeout threw the work away (three reviews at once were lost that way,
+at the default 120 seconds). So at a timeout `runBash` asks `fgCmd.keep`, which
+says whether a `sub` request from this command is still being answered, and then
+hands the process to a job as ctrl+b does. `sub -nowait` is a job that runs the
+same command without the flag: one mechanism, so `job wait` works under drivers
+that end the process with the turn.
+
 The agent can also message these sessions (`studio-agent send`, `sessions`; README, "Sending to forks and sub-agents"). It goes through the process that holds them, not the session files: a steer is an in-memory queue of a running turn and a file cannot reach it, and the process is also the one that knows whether the receiver is busy. The helper socket carries the request to the sender's server (`Peers`, implemented in `internal/acpserver/peers.go`), which calls its own `Prompt` with `steer`, so a busy receiver queues the message and an idle one starts a turn, by the code a person's message takes. The receiver may be a parent, fork or sub-agent of the sender only; other sessions are refused. A reply to a `-nowait` send is a message to the sender (a steer, or a woken turn), as a job's news is, and is not itself answered. A wait that would close a cycle of waiting sessions is refused.
 
 The same backend drives any other ACP agent, which is why the protocol was

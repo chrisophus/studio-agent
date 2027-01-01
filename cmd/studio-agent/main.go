@@ -141,7 +141,9 @@ func usage() {
   studio-agent ask -tier T [-system S] "<prompt>"
                                           one reply from a model; stdin is added to the prompt
   studio-agent search [-n 5] "<query>"    search the web: title, URL and a summary per result
-  studio-agent sub [-tier T [-why R]] "<task>"  a separate agent works on a task and prints its reply
+  studio-agent sub [-nowait] [-tier T [-why R]] "<task>"
+                                          a separate agent works on a task and prints its reply;
+                                          -nowait runs it as a background job
   studio-agent decide "<question>" ...    a decision model reads stdin and prints each
                                           question's probability of yes
   studio-agent mcp list [server]          the tools of the session's MCP servers, with schemas
@@ -483,6 +485,7 @@ func cmdSub(ctx context.Context, args []string) error {
 	tier := fs.String("tier", config.Medium, "which model runs the sub-agent")
 	why := fs.String("why", "", "why the strong tier is needed (required with -tier strong)")
 	dir := fs.String("C", ".", "the directory to work in")
+	noWait := fs.Bool("nowait", false, "run the sub-agent as a background job and return at once; the agent is told its reply when it ends")
 	_ = fs.Parse(args)
 	if err := agent.CheckSubTier(*tier, *why); err != nil {
 		return err
@@ -498,7 +501,7 @@ func cmdSub(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Why: *why, Cwd: cwd, Text: task})
+	return helper(ctx, agent.HelperRequest{Kind: "sub", Tier: *tier, Why: *why, Cwd: cwd, Text: task, NoWait: *noWait})
 }
 
 func cmdSend(ctx context.Context, args []string) error {
@@ -669,20 +672,7 @@ func jobCommand(args []string) string {
 	if len(args) == 1 {
 		return args[0]
 	}
-	q := make([]string, len(args))
-	for i, a := range args {
-		q[i] = shellQuote(a)
-	}
-	return strings.Join(q, " ")
-}
-
-func shellQuote(a string) string {
-	if a != "" && strings.IndexFunc(a, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:,+@%", r))
-	}) < 0 {
-		return a
-	}
-	return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	return agent.ShellJoin(args)
 }
 
 func cmdStats(args []string) error {

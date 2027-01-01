@@ -100,3 +100,60 @@ func TestBackgroundWithNoJobSlotKeepsWaiting(t *testing.T) {
 		t.Errorf("out=%q exit=%d run=%+v", out, exit, run)
 	}
 }
+
+// A command that should outlive its timeout is killed after all when every job
+// slot is taken, and the model is told why.
+func TestTimeoutWithNoJobSlotKills(t *testing.T) {
+	s := newSession(t, fakellm.New(t))
+	t.Cleanup(s.Close)
+	js := s.jobSet()
+	js.mu.Lock()
+	js.starting = maxJobs
+	js.mu.Unlock()
+	dir := t.TempDir()
+	fg := newFgCmd()
+	fg.keep = func() bool { return true }
+	began := time.Now()
+	out, exit, run := runBash(context.Background(), "echo begun; sleep 30", dir, "", nil, 1, os.Environ(), filepath.Join(dir, "o.log"), nil, fg, s.adoptJob)
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the command ran on for %s", took)
+	}
+	if run.Backgrounded || !run.TimedOut || exit != -1 || !strings.Contains(out, "begun") || !strings.Contains(out, "the command was killed with the sub-agent at work in it") || !strings.Contains(out, "8 jobs are running already") {
+		t.Errorf("out=%q exit=%d run=%+v", out, exit, run)
+	}
+}
+
+// A turn that is cancelled kills its commands, also one a sub-agent is at work in.
+func TestCancelKillsACommandKeptAtItsTimeout(t *testing.T) {
+	s := newSession(t, fakellm.New(t))
+	t.Cleanup(s.Close)
+	dir := t.TempDir()
+	fg := newFgCmd()
+	fg.keep = func() bool { return true }
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	_, _, run := runBash(ctx, "sleep 30", dir, "", nil, 20, os.Environ(), filepath.Join(dir, "o.log"), nil, fg, s.adoptJob)
+	if run.Backgrounded || !run.Cancelled || len(s.RunningJobs()) != 0 {
+		t.Errorf("run=%+v jobs=%q", run, s.RunningJobs())
+	}
+}
+
+// A sub-agent's job is not read by the decision model, which would take a reply
+// that reports a failure for one; its exit gives the model the whole reply.
+func TestASubAgentsJobIsNotJudged(t *testing.T) {
+	fastWatch(t)
+	d := fakellm.NewDecisions(t, map[string]float64{"failure": 0.95})
+	s := jobSession(t, d)
+	j, err := s.launchJob(&job{name: "sub", command: "echo FAILED: the first finding; sleep 1; seq 1000 1400; echo the last", sub: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-j.done
+	notes := s.takeNotices(j.id)
+	if len(notes) != 1 || !strings.Contains(notes[0], "exited with code 0") || !strings.Contains(notes[0], "FAILED: the first finding") || !strings.Contains(notes[0], "the last") {
+		t.Errorf("notices: %q", notes)
+	}
+	if inputs, _ := d.Calls(); len(inputs) != 0 {
+		t.Errorf("the decision model was asked about it: %q", inputs)
+	}
+}
