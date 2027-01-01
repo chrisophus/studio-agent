@@ -45,7 +45,7 @@ func (b *box) args(cwd string, reveal ...string) []string {
 		}
 	}
 	return append(args, "--bind", b.dir, b.dir, "--chdir", cwd,
-		"--setenv", "TMPDIR", "/tmp", "--setenv", "GOCACHE", b.cache(),
+		"--setenv", "TMPDIR", "/tmp", "--setenv", "GOTMPDIR", "/tmp", "--setenv", "GOCACHE", b.cache(),
 		"--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--")
 }
 
