@@ -490,3 +490,22 @@ func TestResponsesInputPairsCalls(t *testing.T) {
 		t.Errorf("len = %d", len(got))
 	}
 }
+
+// A placeholder for an unanswered call sits right after its call, so the
+// user's newest prompt stays the last item.
+func TestPairCallsPlaceholderFollowsCall(t *testing.T) {
+	in := responsesInput([]json.RawMessage{
+		json.RawMessage(`{"role":"user","content":"hi"}`),
+		json.RawMessage(`{"role":"assistant","output":[{"type":"function_call","call_id":"a","name":"bash","arguments":"{}"}]}`),
+		json.RawMessage(`{"role":"user","content":"continue"}`),
+	})
+	if len(in) != 4 {
+		t.Fatalf("got %d items: %s", len(in), in)
+	}
+	if !strings.Contains(string(in[2]), `"call_id":"a"`) || !strings.Contains(string(in[2]), "function_call_output") {
+		t.Errorf("item 2 = %s, want the placeholder", in[2])
+	}
+	if !strings.Contains(string(in[3]), "continue") {
+		t.Errorf("last item = %s, want the user prompt", in[3])
+	}
+}

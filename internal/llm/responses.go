@@ -170,6 +170,17 @@ func pairCalls(in []json.RawMessage) []json.RawMessage {
 	open := map[string]bool{} // calls seen whose output has not come
 	var order []string
 	out := make([]json.RawMessage, 0, len(in))
+	// flush gives each call still unanswered its placeholder, right after the
+	// run of calls and outputs it belongs to, so the newest user prompt stays last.
+	flush := func() {
+		for _, id := range order {
+			if open[id] {
+				out = append(out, mustJSON(map[string]any{"type": "function_call_output", "call_id": id, "output": "(no result was recorded for this call)"}))
+				delete(open, id)
+			}
+		}
+		order = nil
+	}
 	for _, raw := range in {
 		var p probe
 		_ = json.Unmarshal(raw, &p)
@@ -184,17 +195,14 @@ func pairCalls(in []json.RawMessage) []json.RawMessage {
 				out = append(out, raw)
 				continue
 			}
+			flush()
 			out = append(out, mustJSON(map[string]any{"role": "user", "content": "[harness] A tool result whose call is not in the conversation (call " + p.CallID + "):\n" + p.Output}))
-		}
-		if p.Type != "function_call" && p.Type != "function_call_output" {
+		default:
+			flush()
 			out = append(out, raw)
 		}
 	}
-	for _, id := range order {
-		if open[id] {
-			out = append(out, mustJSON(map[string]any{"type": "function_call_output", "call_id": id, "output": "(no result was recorded for this call)"}))
-		}
-	}
+	flush()
 	return out
 }
 
