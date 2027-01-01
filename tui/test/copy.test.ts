@@ -505,3 +505,28 @@ test("a search that opens a fold above keeps the visual mark on its line", async
     await r.close()
   }
 })
+
+test("a first search in a reply with hundreds of matches lands on the nearest one quickly", async () => {
+  const r = await rig()
+  try {
+    r.agent.open()
+    const text = Array.from({ length: 300 }, (_, n) => `paragraph ${n + 1} here the config file is read by the server`).join("\n\n")
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } })
+    await r.frame((f) => f.includes("paragraph 300"))
+    r.t.mockInput.pressEscape()
+    await r.frame((f) => f.includes("COPY MODE"))
+    r.t.mockInput.pressKey("G")
+    r.t.mockInput.pressKey("?")
+    await r.frame((f) => f.includes("Search backward"))
+    await r.t.mockInput.typeText("e")
+    const start = Date.now()
+    r.t.mockInput.pressEnter()
+    await r.frame((f) => f.includes("?e") && f.split("\n")[r.t.renderer.getCursorState().y - 1]?.includes("paragraph 299"))
+    const took = Date.now() - start
+    assert.ok(took < 2000, `the search took ${took} ms`)
+    // Nearest before the cursor (col 0 of paragraph 300) is the last `e` of paragraph 299.
+    assert.equal(r.t.renderer.getCursorState().x - 1, "paragraph 299 here the config file is read by the server".length - 1)
+  } finally {
+    await r.close()
+  }
+})

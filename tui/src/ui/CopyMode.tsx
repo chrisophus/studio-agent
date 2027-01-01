@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { Renderable, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useKeyboard, usePaste, useRenderer } from "@opentui/react"
 import { findCopy, literalCopyPattern, type CopyBlock } from "../copy.ts"
-import { copyRows, locateCopy, rowCells, selectRows, type CopyRow, type Point } from "./copy-view.ts"
+import { copyRows, locateAllCopy, locateCopy, rowCells, selectRows, type CopyRow, type Point } from "./copy-view.ts"
 import { color } from "./theme.ts"
 
 type Direction = 1 | -1
@@ -114,8 +114,9 @@ export function CopyMode({ scroll, blocks, close, reveal, fold, loading, incompl
           // Start at the cursor inside its block: a long reply holds many matches.
           const key = n.id
           const base = index.starts[i]!
-          const positions = [...blocks[i]!.text.matchAll(literalCopyPattern(value))].map((m, k) => ({ at: m.index, hit: locateCopy(rows, key, value, renderer, k) }))
-          const placed = positions.filter((m) => m.hit?.end)
+          const found = [...blocks[i]!.text.matchAll(literalCopyPattern(value))]
+          const all = locateAllCopy(rows, key, value, renderer)
+          const placed = found.map((m, k) => ({ at: m.index, hit: all[k] ?? all[0] })).filter((m) => m.hit?.end)
           const after = placed.find((m) => compare(m.hit!, at) > 0)
           const before = placed.findLast((m) => compare(m.hit!, at) < 0)
           from = direction === 1 ? (after ? base + after.at - 1 : base + blocks[i]!.text.length) : before ? base + before.at + 1 : base

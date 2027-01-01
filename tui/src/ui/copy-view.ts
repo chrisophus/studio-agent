@@ -56,36 +56,49 @@ export function selectRows(box: ScrollBoxRenderable, rows: CopyRow[], a: Point, 
 /** Find a literal in what a selectable actually renders; it need not coincide
  * with the Markdown source (e.g. a heading prefix or a link destination). */
 export function locateCopy(rows: CopyRow[], id: string, query: string, renderer: CliRenderer, occurrence = 0): (Point & { end?: Point }) | undefined {
+  if (!query) return rowsWithin(rows, id)[0]
+  const hits = locateAllCopy(rows, id, query, renderer)
+  return hits[occurrence] ?? hits[0] ?? rowsWithin(rows, id)[0]
+}
+
+function rowsWithin(rows: CopyRow[], id: string) {
   const within = (node: Renderable) => {
     for (let p: Renderable | null = node; p; p = p.parent as Renderable | null) if (p.id === id) return true
     return false
   }
-  const candidates = rows.filter((row) => within(row.node))
-  if (!query) return candidates[0]
+  return rows.filter((row) => within(row.node))
+}
+
+/** Every match of a literal in what the entry `id` renders, in order, each as
+ * its start and last character. Each node's text is split into lines once. */
+export function locateAllCopy(rows: CopyRow[], id: string, query: string, renderer: CliRenderer): (Point & { end?: Point })[] {
+  const candidates = rowsWithin(rows, id)
   const pattern = literalCopyPattern(query)
-  let firstHit: (Point & { end?: Point }) | undefined
+  const hits: (Point & { end?: Point })[] = []
   for (const node of new Set(candidates.map((row) => row.node))) {
     if (!(node instanceof TextBufferRenderable)) continue
     const text = node.plainText
+    const found = [...text.matchAll(pattern)]
+    if (!found.length) continue
+    const lines = text.split("\n")
+    const offsets: number[] = []
+    for (let at = 0, n = 0; n < lines.length; at += lines[n]!.length + 1, n++) offsets.push(at)
+    const info = node.lineInfo
+    const first = candidates.find((r) => r.node === node)
     const point = (offset: number) => {
-      const before = text.slice(0, offset).split("\n")
-      const cell = measureEditText(before.at(-1)!, { widthMethod: renderer.widthMethod })
-      const info = node.lineInfo
-      const source = before.length - 1
+      let source = offsets.findLastIndex((o) => o <= offset)
+      if (source < 0) source = 0
+      const cell = measureEditText(text.slice(offsets[source]!, offset), { widthMethod: renderer.widthMethod })
       const base = lineStart(info, info.lineSources.indexOf(source))
       const index = info.lineSources.findLastIndex((s, i) => s === source && lineStart(info, i) - base <= cell)
-      const first = candidates.find((r) => r.node === node)
       return first && index >= 0 ? { row: first.row + index, col: first.col + cell - (lineStart(info, index) - base) } : undefined
     }
-    for (const found of text.matchAll(pattern)) {
-      const start = point(found.index)
-      if (!start) continue
-      const hit = { ...start, end: point(found.index + found[0].length - 1) }
-      if (occurrence-- === 0) return hit
-      firstHit ??= hit
+    for (const m of found) {
+      const start = point(m.index)
+      if (start) hits.push({ ...start, end: point(m.index + m[0].length - 1) })
     }
   }
-  return firstHit ?? candidates[0]
+  return hits
 }
 
 /** Where visual line `i` starts. The native text layout counts this from the
