@@ -40,6 +40,37 @@ func lastMessage(f *fakellm.Model, i int) string {
 	return m[len(m)-1]
 }
 
+// An interactive session's status line has no context size: a message the
+// person sends during a turn comes right after it. The warning still has both
+// numbers, and a task session's line keeps them.
+func TestStatusLineContextSizeByMode(t *testing.T) {
+	for _, c := range []struct {
+		mode string
+		want bool
+	}{{ModeTask, true}, {ModeInteractive, false}} {
+		f := fakellm.New(t,
+			fakellm.Step{Commands: []string{"echo a"}, Usage: ctxUsage(100)},
+			fakellm.Step{Commands: []string{"echo b"}, Usage: ctxUsage(700)}, // crosses 60%
+			fakellm.Step{Text: "done", Usage: ctxUsage(700)},
+		)
+		s := limitSession(t, f, fakellm.New(t))
+		s.Meta.Mode = c.mode
+		if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+			t.Fatal(err)
+		}
+		m := lastMessage(f, 1)
+		if got := strings.Contains(m, "context 100 of 1000 tokens"); got != c.want {
+			t.Errorf("%s: context size shown = %v, want %v: %s", c.mode, got, c.want, m)
+		}
+		if !strings.Contains(m, footerMark+"1 | ") || !strings.Contains(m, "last call cached") || !strings.Contains(m, "min elapsed") {
+			t.Errorf("%s: the status line lost a field: %s", c.mode, m)
+		}
+		if m := lastMessage(f, 2); !strings.Contains(m, "at 70% of its limit (700 of 1000 tokens)") {
+			t.Errorf("%s: no warning with the numbers: %s", c.mode, m)
+		}
+	}
+}
+
 func TestWarningFiresOncePerCrossing(t *testing.T) {
 	f := fakellm.New(t,
 		fakellm.Step{Commands: []string{"echo a"}, Usage: ctxUsage(700)}, // crosses 60%

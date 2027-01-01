@@ -137,7 +137,7 @@ running between turns and a studio restart loses at most the turn in flight.
 | which build runs | `studio-agent version`; `agentInfo.version` and `_meta.commit`, `modified` in `initialize`; `commit` on `run -json`'s first event and the `prompt` start event |
 | where a prompt's time went | `_meta.modelSeconds`, `commandSeconds`, `cacheReadShare`, `tier` and `checksFlagged` on the prompt response; per call, `events.jsonl` in the session and `studio-agent stats` |
 | which ticket a session was for | `_meta.ticket`, `sandbox`, `project`, `repo`, `pullRequest`, `requester` on `session/new`, kept as `labels` in `meta.json` (strings up to 200 characters, no control characters) |
-| which prompt mode a session runs | `mode` in `meta.json`: `task` (`run`, the default) or `interactive` (`_meta.mode` on `session/new`, or `"mode"` in the config file); only the core paragraph differs, in whether a tool-less reply ends the task or hands the turn back to the person |
+| which prompt mode a session runs | `mode` in `meta.json`: `task` (`run`, the default) or `interactive` (`_meta.mode` on `session/new`, or `"mode"` in the config file); the core paragraph differs, in whether a tool-less reply ends the task or hands the turn back to the person, and the status line of an interactive session has no context size |
 | which instruction files the prompt holds | `instructions` in `meta.json` and an `instructions` event: each path read and its size (`omitted` when the 40 kB cap left it out); see README, "What the agent is" |
 | which slash commands a client offers | one `available_commands_update` per skill after the `session/new` response (and with the first prompt) and before the `session/load` response; a prompt starting with `/<skill>` is expanded by the agent (`expandSkill`), the TUI only completes names |
 | which skills the session indexed | `skills` and `skill_dirs` in `meta.json`; the prompt lists the model-invocable ones; see README, "What the agent is" |
@@ -591,7 +591,7 @@ loop and uses the same classification.
 
 ## Requirement: the web client's header acts on main
 
-Settings and actions in the page's shared header are scoped to the main session (`st.sid`). A side-thread
+Settings and actions in the page's shared header are scoped to the main session (`client.sid`). A side-thread
 view (a fork or sub-agent) shows the model button under the title as read-only text, never as a control: a
 control must show only when the shown session is the one it acts on. Not yet true: the menu's Model and
 Effort selects still act on main (labelled "Current session") while a fork is shown; making them follow the

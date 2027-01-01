@@ -345,7 +345,7 @@ func TestContextLimitDefaultsOverrideAndWindow(t *testing.T) {
 	}
 	c = load(t, `{"context_limit": 150000, "compact_warn": 0.5, "compact_at": 0.8,
 		"tiers": {"medium": {"model": "claude-sonnet-5-5", "context_limit": 90000},
-		          "cheap": {"model": "claude-haiku-5-5", "context_limit": 900000},
+		          "cheap": {"model": "claude-haiku-5-5", "context_limit": 2000000},
 		          "strong": {"model": "some-new-model"}}}`)
 	if got := c.LimitOf(c.Tiers[Strong]); got != 150000 {
 		t.Errorf("unknown model, config limit: %d", got)
@@ -353,7 +353,7 @@ func TestContextLimitDefaultsOverrideAndWindow(t *testing.T) {
 	if got := c.LimitOf(c.Tiers[Medium]); got != 90000 {
 		t.Errorf("tier limit should win: %d", got)
 	}
-	if got := c.LimitOf(c.Tiers[Cheap]); got != 200000 {
+	if got := c.LimitOf(c.Tiers[Cheap]); got != 1000000 {
 		t.Errorf("limit above the model's window should be cut to it: %d", got)
 	}
 	if c.WarnFraction() != 0.5 || c.CompactFraction() != 0.8 {

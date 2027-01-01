@@ -1104,11 +1104,19 @@ const StopCostLimit = "cost_limit"
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
 
+// footer is the line after a command round. An interactive session's leaves out
+// the context size: a person's message sent during the turn comes right after
+// it, and next to a token countdown some models read that message as injected
+// text. The warning (watchContext) still gives the size when it matters.
 func (s *Session) footer() string {
 	u := s.Meta.Usage
 	l := s.lastUsage
-	return fmt.Sprintf(footerMark+"%d | context %d of %d tokens | last call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
-		s.Meta.Turn, s.Meta.Context, s.contextLimit(), l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+	size := ""
+	if s.Meta.Mode != ModeInteractive {
+		size = fmt.Sprintf("context %d of %d tokens | ", s.Meta.Context, s.contextLimit())
+	}
+	return fmt.Sprintf(footerMark+"%d | %slast call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
+		s.Meta.Turn, size, l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.CostText(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()), s.bud.field(s.Cost()))
 }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisophus/studio-agent/internal/config"
 	"github.com/chrisophus/studio-agent/internal/fakellm"
@@ -56,8 +57,11 @@ func TestSearchRequestAndLedger(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	tools := f.Tools(0)
-	if !strings.Contains(tools, `"web_search_20260209"`) || !strings.Contains(tools, `"max_uses":3`) {
+	if !strings.Contains(tools, `"web_search_20260318"`) || !strings.Contains(tools, `"max_uses":3`) {
 		t.Errorf("tools = %s", tools)
+	}
+	if sys := f.System(0); !strings.Contains(sys, "The current date is ") || !strings.Contains(sys, time.Now().Format("2006")) {
+		t.Errorf("the search is not told today's date: %s", sys)
 	}
 	msg := strings.Join(f.Messages(0), "\n")
 	if !strings.Contains(msg, "golang") || !strings.Contains(msg, "at most 3") {
