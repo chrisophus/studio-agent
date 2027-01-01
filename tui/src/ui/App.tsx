@@ -123,7 +123,7 @@ export function App({ link, quit }: AppProps) {
       {quitting ? (
         <QuitBox client={client} quit={quit} close={() => setQuitting(false)} />
       ) : question ? (
-        <Question key={question.id} question={question} more={questions.length - 1} open={expanded} answer={(id) => client.answer(question.key, id)} stop={() => client.stop()} />
+        <Question key={question.id} question={question} more={questions.length - 1} answer={(id) => client.answer(question.key, id)} stop={() => client.stop()} />
       ) : overlay.kind !== "none" ? (
         <Overlay ctx={ctx} state={overlay} close={() => setOverlay({ kind: "none" })} />
       ) : null}
