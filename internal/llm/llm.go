@@ -36,8 +36,9 @@ type Model struct {
 	Model     string `json:"model"`
 	Effort    string `json:"effort,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
-	// Thinking "off" leaves the thinking field out of Anthropic requests, and
-	// the reasoning fields out of Responses requests. Current Claude models
+	// Thinking "off" leaves the thinking field out of Anthropic requests and
+	// the reasoning fields out of Responses requests, and sends no reasoning
+	// back on chat completions. Current Claude models
 	// still think without the field: lower Effort to get less of it.
 	Thinking string `json:"thinking,omitempty"`
 	// Stream "off" asks the chat completions and Responses formats for the

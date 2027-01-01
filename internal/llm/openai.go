@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -55,8 +56,20 @@ func toolMessages(calls []ToolCall, outputs []string, note string) []json.RawMes
 	return out
 }
 
-func (c *openaiClient) StripThinking(messages []json.RawMessage, _ int) []json.RawMessage {
-	return messages
+// StripThinking removes the reasoning of the replies in messages[from:]. Text
+// in the clear could stay, but reasoning that is signed or encrypted is tied
+// to the history before it, and both come in the same field.
+func (c *openaiClient) StripThinking(messages []json.RawMessage, from int) []json.RawMessage {
+	out := slices.Clone(messages)
+	for i := max(from, 0); i < len(out); i++ {
+		var msg map[string]json.RawMessage
+		if json.Unmarshal(out[i], &msg) != nil || msg[detailsField] == nil {
+			continue
+		}
+		delete(msg, detailsField)
+		out[i] = mustJSON(msg)
+	}
+	return out
 }
 
 func (c *openaiClient) Send(ctx context.Context, system string, messages []json.RawMessage, withBash bool, ev Events) (*Reply, error) {
@@ -140,6 +153,9 @@ func (c *openaiClient) chat(ctx context.Context, body map[string]any, ev Events)
 			}
 			return err
 		}
+		if c.m.Thinking == "off" {
+			r.Details = nil
+		}
 		reply = r.reply()
 		if (!stream || whole) && ev.Thought != nil && r.Thought != "" {
 			ev.Thought(r.Thought)
@@ -167,13 +183,83 @@ type chatToolCall struct {
 
 // chatReasoning is the reasoning text beside a reply's content. DeepSeek's own
 // API calls it reasoning_content, OpenRouter reasoning; a server that sends
-// both sends the same text twice.
+// both sends the same text twice. OpenRouter also sends reasoning_details, the
+// form it takes back with the next request.
 type chatReasoning struct {
-	ReasoningContent string `json:"reasoning_content"`
-	Reasoning        string `json:"reasoning"`
+	ReasoningContent string            `json:"reasoning_content"`
+	Reasoning        string            `json:"reasoning"`
+	Details          []json.RawMessage `json:"reasoning_details"`
 }
 
 func (r chatReasoning) text() string { return cmp.Or(r.ReasoningContent, r.Reasoning) }
+
+// detailsField is where OpenRouter gives a reply's reasoning and reads it back.
+// Without it a model starts each request of a turn knowing what it ran and
+// what came out, but not why it ran it.
+const detailsField = "reasoning_details"
+
+// detailJoiner rebuilds reasoning_details from a stream, where a block of text
+// comes in many pieces. A block must go back as the model wrote it, so the
+// joined text is the only change; anything else is kept as it came.
+type detailJoiner struct{ blocks []*detailBlock }
+
+type detailBlock struct {
+	whole  json.RawMessage            // a block that does not come in pieces
+	key    string                     // the field its text is in
+	text   strings.Builder            // that text so far
+	fields map[string]json.RawMessage // the other fields
+}
+
+func (j *detailJoiner) add(piece json.RawMessage) {
+	var f map[string]json.RawMessage
+	if json.Unmarshal(piece, &f) != nil || f == nil {
+		return
+	}
+	var key, text string
+	switch string(f["type"]) {
+	case `"reasoning.text"`:
+		key = "text"
+	case `"reasoning.summary"`:
+		key = "summary"
+	default:
+		j.blocks = append(j.blocks, &detailBlock{whole: piece})
+		return
+	}
+	_ = json.Unmarshal(f[key], &text)
+	delete(f, key)
+	if n := len(j.blocks); n > 0 {
+		b := j.blocks[n-1]
+		// A signature ends its block.
+		signed := isSet(b.fields["signature"]) && text != ""
+		if b.key == key && !signed && string(b.fields["index"]) == string(f["index"]) {
+			b.text.WriteString(text)
+			for k, v := range f {
+				if isSet(v) {
+					b.fields[k] = v
+				}
+			}
+			return
+		}
+	}
+	b := &detailBlock{key: key, fields: f}
+	b.text.WriteString(text)
+	j.blocks = append(j.blocks, b)
+}
+
+func isSet(v json.RawMessage) bool { return v != nil && string(v) != "null" }
+
+func (j *detailJoiner) details() []json.RawMessage {
+	var out []json.RawMessage
+	for _, b := range j.blocks {
+		if b.key == "" {
+			out = append(out, b.whole)
+			continue
+		}
+		b.fields[b.key] = mustJSON(b.text.String())
+		out = append(out, mustJSON(b.fields))
+	}
+	return out
+}
 
 // chatUsage is chat completions' token counts. ServerTools is OpenRouter's
 // report of the server tools it ran for the request.
@@ -191,7 +277,8 @@ type chatUsage struct {
 // chatReply is the assistant's reply, whether it came whole or streamed.
 type chatReply struct {
 	Text         string
-	Thought      string // a whole reply's reasoning; a streamed one's is reported as it arrives
+	Thought      string            // a whole reply's reasoning; a streamed one's is reported as it arrives
+	Details      []json.RawMessage // the reasoning to send back, in order
 	Refusal      string
 	ToolCalls    []chatToolCall
 	FinishReason string
@@ -217,6 +304,9 @@ func (r *chatReply) reply() *Reply {
 			}
 			reply.Calls = append(reply.Calls, call)
 		}
+	}
+	if len(r.Details) > 0 {
+		msg[detailsField] = r.Details
 	}
 	reply.Message = mustJSON(msg)
 	switch {
@@ -258,7 +348,7 @@ func readOpenAIReply(body io.Reader) (*chatReply, error) {
 		return nil, fmt.Errorf("the model's reply had no choices: %.500s", raw)
 	}
 	ch := r.Choices[0]
-	out := &chatReply{Thought: ch.Message.text(), Refusal: ch.Message.Refusal, ToolCalls: ch.Message.ToolCalls, FinishReason: ch.FinishReason, Usage: r.Usage}
+	out := &chatReply{Thought: ch.Message.text(), Details: ch.Message.Details, Refusal: ch.Message.Refusal, ToolCalls: ch.Message.ToolCalls, FinishReason: ch.FinishReason, Usage: r.Usage}
 	_ = json.Unmarshal(ch.Message.Content, &out.Text)
 	return out, nil
 }
@@ -271,6 +361,7 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 	out := &chatReply{}
 	var text, refusal strings.Builder
 	var calls []*chatToolCall
+	var details detailJoiner
 	done := false
 	rd := bufio.NewReaderSize(body, 1<<16)
 	for {
@@ -317,6 +408,9 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 				d := ch.Delta
 				if t := d.text(); t != "" && ev.Thought != nil {
 					ev.Thought(t)
+				}
+				for _, piece := range d.Details {
+					details.add(piece)
 				}
 				if d.Content != "" {
 					text.WriteString(d.Content)
@@ -369,7 +463,7 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 	if !done && out.FinishReason == "" {
 		return out, &retryError{err: fmt.Errorf("the model's reply ended early")}
 	}
-	out.Text, out.Refusal = text.String(), refusal.String()
+	out.Text, out.Refusal, out.Details = text.String(), refusal.String(), details.details()
 	for _, call := range calls {
 		if call != nil {
 			out.ToolCalls = append(out.ToolCalls, *call)

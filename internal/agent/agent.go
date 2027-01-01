@@ -1786,7 +1786,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					fallback = nil
 					_ = s.save()
 					continue
-				case !strippedAll && strings.Contains(apiErr.Body, "thinking"):
+				case !strippedAll && (strings.Contains(apiErr.Body, "thinking") || strings.Contains(apiErr.Body, "reasoning_details")):
 					// Earlier reasoning no longer matches the history (an
 					// edit, or a different model). Drop it once and go on.
 					s.messages = s.client.StripThinking(s.messages, 0)

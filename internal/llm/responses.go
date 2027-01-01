@@ -23,7 +23,8 @@ import (
 //
 // The reply's items are kept as the API gave them, reasoning included: with
 // store false and reasoning.encrypted_content the API reads its own reasoning
-// back on the next request, which chat completions cannot do.
+// back on the next request. Chat completions has no such field of its own;
+// OpenRouter adds one (see detailsField).
 type responsesClient struct{ m Model }
 
 func (c *responsesClient) Model() Model { return c.m }
