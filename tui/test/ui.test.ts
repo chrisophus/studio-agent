@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { KeyCodes } from "@opentui/core/testing"
 import { parseFlags, sessionId } from "../src/flags.ts"
 import { rig } from "./rig.ts"
 
@@ -33,6 +34,63 @@ test("a session the hub opened: a prompt, a question, and the answer", async () 
   r.agent.answer("session/prompt", { stopReason: "end_turn" })
   await r.frame((f) => f.includes("Worked for"))
   await r.close()
+})
+
+test("long permission details can be expanded and scrolled without answering", async () => {
+  const r = await rig({ resume: "s1", height: 24 })
+  try {
+    r.agent.open()
+    await r.frame((f) => f.includes("ready"))
+    const details = Array.from({ length: 220 }, (_, i) => `echo detail ${i + 1}`).join("\n")
+    r.agent.entry({
+      jsonrpc: "2.0", id: 7, method: "session/request_permission",
+      params: {
+        sessionId: "s1",
+        toolCall: { toolCallId: "c1", title: "Allow: multiline command", content: [{ type: "content", content: { type: "text", text: details } }] },
+        options: [{ optionId: "yes", name: "Allow once", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+      },
+    })
+    await r.frame((f) => /ctrl\+o show/i.test(f) && f.includes("2) Reject"))
+    r.t.mockInput.pressKey("o", { ctrl: true })
+    await r.frame((f) => /ctrl\+o hide/i.test(f) && f.includes("2) Reject"))
+    r.t.mockInput.pressKey("\x1b[6~")
+    await r.frame((f) => !f.includes("echo detail 1 ") && f.includes("2) Reject"))
+    r.t.mockInput.pressKey(KeyCodes.END)
+    await r.frame((f) => f.includes("echo detail 220") && f.includes("2) Reject"))
+    r.t.mockInput.pressEnter()
+    await r.t.flush()
+    assert.equal(r.agent.got.some((o) => o.send?.id === 7), false)
+    r.t.mockInput.pressKey("o", { ctrl: true })
+    await r.frame((f) => /ctrl\+o show/i.test(f) && f.includes("echo detail 1 ") && !f.includes("echo detail 220"))
+    await r.t.mockInput.typeText("n")
+    await r.frame(() => r.agent.got.some((o) => o.send?.id === 7))
+    assert.deepEqual(r.agent.got.find((o) => o.send?.id === 7).send.result, { outcome: { outcome: "selected", optionId: "no" } })
+  } finally {
+    await r.close()
+  }
+})
+
+test("wrapped permission details can be read in a narrow terminal", async () => {
+  const r = await rig({ resume: "s1", width: 42, height: 16 })
+  try {
+    r.agent.open()
+    await r.frame((f) => f.includes("ready"))
+    const title = `Allow: echo ${"word ".repeat(100)}tail-marker`
+    r.agent.entry({
+      jsonrpc: "2.0", id: 7, method: "session/request_permission",
+      params: {
+        sessionId: "s1", toolCall: { toolCallId: "c1", title },
+        options: [{ optionId: "yes", name: "Allow once", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+      },
+    })
+    await r.frame((f) => f.includes("Ctrl+O show details") && f.includes("2) Reject") && !f.includes("tail-marker"))
+    r.t.mockInput.pressKey("o", { ctrl: true })
+    await r.frame((f) => f.includes("Ctrl+O hide details"))
+    r.t.mockInput.pressKey(KeyCodes.END)
+    await r.frame((f) => f.includes("tail-marker") && f.includes("2) Reject"))
+  } finally {
+    await r.close()
+  }
 })
 
 test("running commands put their status and keyboard hints together above the input", async () => {
