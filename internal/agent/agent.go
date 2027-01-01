@@ -612,8 +612,17 @@ func forkOf(cfg *config.Config, src *Session, side bool) (*Session, error) {
 	}
 	from, to := jsonEscaped(dir), jsonEscaped(s.Dir)
 	s.messages = make([]json.RawMessage, len(src.messages))
+	changed := -1
 	for i, m := range src.messages {
 		s.messages[i] = rewritePaths(m, from, to)
+		if changed < 0 && !sameJSON(m, s.messages[i]) {
+			changed = i
+		}
+	}
+	if changed >= 0 && s.client != nil {
+		// Reasoning written after the first rewritten message was tied to the
+		// text before the rewrite, as after any edit of the transcript.
+		s.messages = s.client.StripThinking(s.messages, changed)
 	}
 	s.Meta.ForkedFrom, s.Meta.ForkedAt, s.Meta.ForkedMark = src.Meta.ID, len(s.messages), markOf(s.messages)
 	// Where the fork's own events begin, after the copied ones if any.
@@ -1101,23 +1110,34 @@ func (s *Session) Cost() float64 { return s.Meta.Cost + s.helperCost() }
 // StopCostLimit is the stop of a prompt that ended at its spend limit.
 const StopCostLimit = "cost_limit"
 
+// StopEmpty is the stop of a prompt whose last model reply had no text and no
+// command.
+const StopEmpty = "empty_reply"
+
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
 
-// footer is the line after a command round. An interactive session's leaves out
-// the context size: a person's message sent during the turn comes right after
-// it, and next to a token countdown some models read that message as injected
-// text. The warning (watchContext) still gives the size when it matters.
+// footer is the line after a command round, for the driver and, in a task
+// session, the model (see modelFooter). It has no context size: a model that
+// reads a count next to a limit tends to wrap up before the compaction that
+// would let it go on. The warning (watchContext) gives the size when it matters.
 func (s *Session) footer() string {
 	u := s.Meta.Usage
 	l := s.lastUsage
-	size := ""
-	if s.Meta.Mode != ModeInteractive {
-		size = fmt.Sprintf("context %d of %d tokens | ", s.Meta.Context, s.contextLimit())
-	}
-	return fmt.Sprintf(footerMark+"%d | %slast call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
-		s.Meta.Turn, size, l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
+	return fmt.Sprintf(footerMark+"%d | last call cached %d, written %d | total in %d (cached %d) out %d | %s | %.1f min elapsed%s%s",
+		s.Meta.Turn, l.CacheRead, l.CacheWrite, u.In+u.CacheRead+u.CacheWrite, u.CacheRead, u.Out,
 		s.CostText(), float64(s.Meta.ActiveMS)/60000, s.clk.field(time.Now()), s.bud.field(s.Cost()))
+}
+
+// modelFooter is what of the footer the model reads: none of it in an
+// interactive session. A message the person sends during a turn comes right
+// after the command results, and with the framework's text there on every step
+// some models take that message for injected text. Notes still come there.
+func (s *Session) modelFooter(footer string) string {
+	if s.Meta.Mode == ModeInteractive {
+		return ""
+	}
+	return footer
 }
 
 // executable finds the agent's own binary. Tests replace it with a stand-in.
@@ -1592,26 +1612,32 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.ensureHelpers()
 	defer func() { s.noHelpers = "" }()
 	defer s.settleHelpers()
-	// What background jobs said while the agent was idle comes with the prompt.
+	// What happened while the agent was idle comes with the prompt, in messages
+	// of its own before it: the harness's words in one block with the person's
+	// can make the model doubt who wrote the request.
 	request := text
 	s.noteAsk(text, ev.Person)
+	var notes []string
 	if note := s.jobNote(); note != "" {
-		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 		if strings.HasPrefix(request, "[harness]") {
-			// The harness line says nothing: the summary keeps what the news needs.
+			// The harness started this turn for the news. Its line says
+			// nothing: the summary keeps what the news needs.
+			text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 			request = note
+		} else {
+			notes = append(notes, note)
 		}
 	}
-	if note := s.undoneNote(); note != "" {
-		text = strings.TrimRight(text, "\n") + "\n\n" + note
-	}
-	if note := s.typedNote(); note != "" {
-		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
-	}
+	notes = append(notes, s.undoneNote(), s.typedNote())
 	s.compactIdle(ctx, request, ev)
 	s.checkTrim(ctx)
 	s.autoSubPending = ""
 	s.autoSubOffered.Store(false)
+	for _, note := range notes {
+		if note = strings.TrimRight(note, "\n"); note != "" {
+			s.messages = append(s.messages, s.client.UserMessage(note, nil))
+		}
+	}
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	promptFirst := s.messages[len(s.messages)-1]
 	if err := s.save(); err != nil {
@@ -1660,10 +1686,11 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 			}
 		}
 		if reason := s.escalation(failures, promptTurns); reason != "" {
-			if err := s.escalate(reason, ev); err != nil {
+			kept, err := s.escalate(reason, ev)
+			if err != nil {
 				return Result{}, err
 			}
-			if fallback != nil {
+			if fallback != nil && !kept {
 				// The fallback holds the medium model's reasoning blocks too.
 				fallback = s.client.StripThinking(fallback, 0)
 			}
@@ -1772,8 +1799,15 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		if ev.Usage != nil {
 			ev.Usage(SessionUsage{Cost: s.Cost(), Total: s.Meta.Usage, Context: s.Meta.Context, Limit: int64(s.contextLimit()), Turns: s.Meta.Turn, CostUnknown: s.CostUnknown()})
 		}
+		if reply.Stop == llm.StopRefusal && len(reply.Calls) > 0 {
+			// No command of a refused reply runs, whatever API it came from, and
+			// a call cannot stay in the conversation without its result.
+			reply.Message, reply.Calls = nil, nil
+		}
 		before := s.messages
-		s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		if len(reply.Message) > 0 {
+			s.messages = append(append([]json.RawMessage(nil), before...), reply.Message)
+		}
 		s.noteConvo()
 		s.publishContext()
 
@@ -1783,6 +1817,23 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 					"[harness] Your reply reached the output limit and was cut off. Continue from where it stopped.", nil))
 				_ = s.save()
 				continue
+			}
+			if reply.Stop == llm.StopEnd && strings.TrimSpace(reply.Text) == "" {
+				// The turn ended with no answer. The reply is not kept: the
+				// next one would be written after an empty turn.
+				s.messages = before
+				s.event("empty_reply", nil)
+				if !s.closeSteering(true) {
+					// A message that came as the turn ended is answered next.
+					_ = s.save()
+					continue
+				}
+				err := s.save()
+				if answering && held != "" {
+					// It was only to answer a finish check.
+					return Result{Text: held, Stop: reply.Stop}, err
+				}
+				return Result{Stop: StopEmpty, Detail: "the model ended its turn with no text and no command"}, err
 			}
 			if !jobsTold && reply.Stop == llm.StopEnd {
 				jobsTold = true
@@ -1881,7 +1932,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		note += s.jobNote()
 		note, s.editNote = note+s.editNote, ""
 		footer := s.footer()
-		results := s.client.ToolResults(reply.Calls, outputs, note+footer)
+		results := s.client.ToolResults(reply.Calls, outputs, note+s.modelFooter(footer))
 		if edited != nil {
 			edit.resultsTokens = estimateTokens(before, reply.Message, s.Meta.Context, results)
 		}

@@ -52,16 +52,16 @@ func TestCompactIdleTable(t *testing.T) {
 		turns  int
 		asked  bool
 	}{
-		{"cold, other topic", 25_000, cold, 0.1, "topic", 2, true},
-		{"cold, other topic, small", 15_000, cold, 0.1, "", 0, false},
-		{"cold, same topic, big", 70_000, cold, 0.9, "idle", 6, true},
-		{"cold, same topic, middling", 40_000, cold, 0.9, "", 0, true},
-		{"warm, other topic", 35_000, warm, 0.1, "topic", 2, true},
-		{"warm, other topic, small", 25_000, warm, 0.1, "", 0, false},
-		{"warm, same topic", 90_000, warm, 0.9, "", 0, true},
-		{"cold, model down, big", 120_000, cold, -1, "idle", 6, true},
-		{"cold, model down, middling", 80_000, cold, -1, "", 0, true},
-		{"warm, model down", 120_000, warm, -1, "", 0, true},
+		{"cold, other topic", 160_000, cold, 0.1, "topic", 2, true},
+		{"cold, other topic, small", 140_000, cold, 0.1, "", 0, false},
+		{"cold, same topic, big", 160_000, cold, 0.9, "idle", 6, true},
+		{"cold, same topic, small", 140_000, cold, 0.9, "", 0, false},
+		{"warm, other topic", 160_000, warm, 0.1, "topic", 2, true},
+		{"warm, other topic, small", 140_000, warm, 0.1, "", 0, false},
+		{"warm, same topic", 160_000, warm, 0.9, "", 0, true},
+		{"cold, model down, big", 160_000, cold, -1, "idle", 6, true},
+		{"cold, model down, small", 140_000, cold, -1, "", 0, false},
+		{"warm, model down", 160_000, warm, -1, "", 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, f, d := idleSession(t, c.ctx, c.ago, c.p)
@@ -114,7 +114,7 @@ func TestCompactIdleTable(t *testing.T) {
 }
 
 func TestCompactIdleOffAndFirstPrompt(t *testing.T) {
-	s, f, d := idleSession(t, 90_000, 10*time.Minute, 0.1)
+	s, f, d := idleSession(t, 160_000, 10*time.Minute, 0.1)
 	s.cfg.NoIdleCompact = true
 	s.compactIdle(context.Background(), "other", Events{})
 	s.cfg.NoIdleCompact = false
@@ -126,7 +126,7 @@ func TestCompactIdleOffAndFirstPrompt(t *testing.T) {
 }
 
 func TestCompactIdleDecisionInputHasTheAgentsLastReply(t *testing.T) {
-	s, _, d := idleSession(t, 25_000, 10*time.Minute, 0.1)
+	s, _, d := idleSession(t, 160_000, 10*time.Minute, 0.1)
 	s.compactIdle(context.Background(), "file them with the agent label", Events{})
 	inputs, _ := d.Calls()
 	if len(inputs) != 1 {
@@ -169,7 +169,7 @@ func TestNewestEntries(t *testing.T) {
 }
 
 func TestCompactIdleSkipsQuestionWithNothingToCut(t *testing.T) {
-	s, _, d := idleSession(t, 70_000, 10*time.Minute, 0.9)
+	s, _, d := idleSession(t, 160_000, 10*time.Minute, 0.9)
 	// Keep only the last three turns' messages.
 	var turns []int
 	for i, m := range s.messages {
@@ -185,7 +185,7 @@ func TestCompactIdleSkipsQuestionWithNothingToCut(t *testing.T) {
 }
 
 func TestCompactIdleRelatedWithFewTurnsDoesNothing(t *testing.T) {
-	s, f, _ := idleSession(t, 70_000, 10*time.Minute, 0.9)
+	s, f, _ := idleSession(t, 160_000, 10*time.Minute, 0.9)
 	var turns []int
 	for i, m := range s.messages {
 		if strings.Contains(string(m), `"assistant"`) {
@@ -211,14 +211,14 @@ func TestCompactIdleRelatedWithFewTurnsDoesNothing(t *testing.T) {
 func TestCompactIdleHarnessTurnIsRelated(t *testing.T) {
 	coldSummaries(t)
 	const wake = "[harness] A background job has news."
-	s, f, d := idleSession(t, 25_000, 10*time.Minute, 0.1)
+	s, f, d := idleSession(t, 140_000, 10*time.Minute, 0.1)
 	before, reqs := len(s.messages), f.Requests()
 	s.compactIdle(context.Background(), wake, Events{})
 	if inputs, _ := d.Calls(); len(inputs) != 0 || s.Meta.Compactions != 0 || len(s.messages) != before || f.Requests() != reqs {
-		t.Errorf("at 25k: %d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
+		t.Errorf("at 140k: %d decision calls, %d compactions", len(inputs), s.Meta.Compactions)
 	}
 
-	s, f, d = idleSession(t, 70_000, 10*time.Minute, 0.1)
+	s, f, d = idleSession(t, 160_000, 10*time.Minute, 0.1)
 	s.cfg.ContextLimit = 1_000_000
 	s.compactIdle(context.Background(), "[harness] Background jobs:\njob 1 exited with code 0", Events{})
 	var ev *Event
@@ -229,10 +229,10 @@ func TestCompactIdleHarnessTurnIsRelated(t *testing.T) {
 		}
 	}
 	if inputs, _ := d.Calls(); len(inputs) != 0 {
-		t.Errorf("at 70k: %d decision calls", len(inputs))
+		t.Errorf("at 160k: %d decision calls", len(inputs))
 	}
 	if s.Meta.Compactions != 1 || ev == nil || ev.Reason != "idle" || ev.TurnsKept != 6 {
-		t.Fatalf("at 70k: compactions %d, event %+v", s.Meta.Compactions, ev)
+		t.Fatalf("at 160k: compactions %d, event %+v", s.Meta.Compactions, ev)
 	}
 	if req := f.System(f.Requests() - 1); !strings.Contains(req, "job 1 exited with code 0") {
 		t.Errorf("summary request lacks the job notice: %s", req)
@@ -250,9 +250,9 @@ func TestCompactIdleTrivialMessageIsNotATopic(t *testing.T) {
 		ago    time.Duration
 		reason string
 	}{
-		{"warm", 35_000, time.Minute, ""},
-		{"cold, middling", 40_000, 10 * time.Minute, ""},
-		{"cold, big", 70_000, 10 * time.Minute, "idle"},
+		{"warm", 160_000, time.Minute, ""},
+		{"cold, small", 140_000, 10 * time.Minute, ""},
+		{"cold, big", 160_000, 10 * time.Minute, "idle"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _, d := idleSession(t, c.ctx, c.ago, 0.01)

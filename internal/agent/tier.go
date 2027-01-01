@@ -178,31 +178,46 @@ func (s *Session) escalation(failures map[string]int, promptTurns int) string {
 	return ""
 }
 
+// keepsReasoning says whether the reasoning in the conversation can stay after
+// a move from a tier that had the system prompt system. Claude's API takes the
+// blocks of another Claude model: the new model reads those it can (Opus 5.5
+// reads Sonnet 5.5's and Haiku 5.5's) and the API drops the rest without
+// charge. But a block is tied to all that came before it, so a system prompt
+// that changed in the move makes them invalid.
+func (s *Session) keepsReasoning(system string) bool {
+	return anthropicAPI(s.client.Model().API) && s.Meta.System == system
+}
+
 // escalate moves the session to the strong tier. The conversation carries
-// over; reasoning blocks are dropped, as they belong to the other model.
-func (s *Session) escalate(reason string, ev Events) error {
+// over, with its reasoning blocks when kept is true (see keepsReasoning).
+func (s *Session) escalate(reason string, ev Events) (kept bool, err error) {
 	setup := Setup{}
 	if s.Meta.Setup != nil {
 		setup = *s.Meta.Setup
 	}
-	from := s.Meta.Tier
+	from, system := s.Meta.Tier, s.Meta.System
 	if err := s.setTier(config.Strong, setup); err != nil {
-		return err
+		return false, err
 	}
-	s.messages = s.client.StripThinking(s.messages, 0)
+	kept = s.keepsReasoning(system)
+	reasoning := "You may not be shown all of its reasoning"
+	if !kept {
+		s.messages = s.client.StripThinking(s.messages, 0)
+		reasoning = "Its reasoning was removed"
+	}
 	s.Meta.Escalated = reason
-	// Neither model would know otherwise: the new one inherits plans without
-	// the thinking behind them (asked for by the agent itself, 2026-12-06).
+	// Neither model would know otherwise: the new one inherits plans that are
+	// not its own (asked for by the agent itself, 2026-12-06).
 	// It goes in as a message, before the new model's first call: a status
 	// line would only reach it one call later.
 	s.messages = append(s.messages, s.client.UserMessage(fmt.Sprintf(
-		"[harness] this session just moved from the %s model to the %s model (%s). You are the %s model. The reasoning of the earlier turns was removed, because it was the other model's: the commands and results above are what happened, the plans behind them are not shown, so check a half-finished step before you continue it.",
-		from, config.Strong, strings.TrimPrefix(reason, "escalate: "), config.Strong), nil))
+		"[harness] this session just moved from the %s model to the %s model (%s). You are the %s model, and the turns above are the other model's. %s, so check a half-finished step before you continue it.",
+		from, config.Strong, strings.TrimPrefix(reason, "escalate: "), config.Strong, reasoning), nil))
 	s.event("tier", map[string]any{"tier": config.Strong, "from": from, "reason": reason})
 	if ev.Tier != nil {
 		ev.Tier(TierChoice{Tier: config.Strong, From: from, Reason: reason})
 	}
-	return s.save()
+	return kept, s.save()
 }
 
 // wireFormat names the API a tier speaks; an empty one is "anthropic".
