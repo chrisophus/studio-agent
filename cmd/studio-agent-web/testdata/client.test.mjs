@@ -16,7 +16,7 @@ function rig({ open = true, answers = {} } = {}) {
     send(msg, key) { sent.push({ ...msg, key }); c.sent(msg); },
     call: async (method) => answers[method] || {},
     changed() {}, jump() {},
-    ...Object.fromEntries(['opened', 'forget', 'connect', 'ended', 'alert', 'pick', 'restore', 'settings', 'context'].map((n) => [n, hook(n)])),
+    ...Object.fromEntries(['opened', 'forget', 'connect', 'ended', 'alert', 'pick', 'restore', 'settings', 'context', 'jobs'].map((n) => [n, hook(n)])),
   });
   const r = {
     c, sent, did,
@@ -396,4 +396,27 @@ test('a suggestion is asked for when a turn ends with a reply, and dropped by th
   typed = '';
   await turn(() => r.c.view('main').note('stopped'));
   assert.equal(s.for('main'), '', 'nor after a stopped turn');
+});
+
+
+test('only active jobs get chips, even before a finished job is acknowledged', () => {
+  const { c } = rig();
+  c.state({ jobs: [
+    { id: 1, state: 'running' },
+    { id: 2, state: 'exited', draining: true },
+    { id: 3, state: 'exited', done: false },
+    { id: 4, state: 'exited', done: true },
+  ] });
+  assert.deepEqual(c.chips.map(({ job, busy }) => [job, busy]), [[1, true], [2, true]]);
+  c.state({ jobs: [{ id: 3, state: 'exited', done: false }] });
+  assert.deepEqual(c.chips, []);
+});
+
+test('/jobs and /jobs all open local web views rather than sending prompts', () => {
+  const { c, sent, did } = rig();
+  assert.deepEqual(c.suggest('/job').map(({ name }) => name), ['jobs']);
+  c.submit('/jobs');
+  c.submit('/jobs all');
+  assert.deepEqual(did.filter(([name]) => name === 'jobs'), [['jobs', false], ['jobs', true]]);
+  assert.deepEqual(sent, []);
 });

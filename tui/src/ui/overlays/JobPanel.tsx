@@ -3,21 +3,11 @@
 import { useEffect, useState } from "react"
 import type { RGBA } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
-import { errText, secs, type Client } from "../../core.ts"
+import { errText, jobActive, jobState, secs, type Client } from "../../core.ts"
 import { clean } from "../../text.ts"
 import { color } from "../theme.ts"
 
 export type Job = { id: number | string; name?: string; command?: string; watch?: string; state?: string; exit?: number; seconds?: number; draining?: boolean; log?: string; output?: string }
-
-/** A shell that exited can still have a process holding its output open. */
-export const jobActive = (j: Job): boolean => j.state === "running" || !!j.draining
-
-/** The job's state in a few words. */
-export function jobState(j: Job): string {
-  let s = j.state === "exited" ? `exited ${j.exit ?? 0}` : (j.state ?? "")
-  if (j.draining) s += ", a process it started still runs"
-  return s
-}
 
 const refresh = 1000
 

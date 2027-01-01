@@ -325,8 +325,9 @@ The agent tracks whether a client could still need to surface a job's news:
 `JobDetail.done` is set once the job has ended, none of its notices wait for
 the model, and a turn has ended since the model was given the last one (the
 turn counter in the job set; a stop by the user is done at once, its notice
-being quiet). The web client counts done jobs; the TUI lists finished jobs
-only in `/jobs all`, keeping jobs with a live process visible. The job, its
+being quiet). Both UIs hide finished jobs from their default views and keep
+jobs with a live process visible. `/jobs all` shows finished jobs in either
+client; the web Jobs list also has a **Show all jobs** button. The job, its
 log and `job wait` stay.
 
 ## Commands the person types

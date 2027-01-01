@@ -1,7 +1,7 @@
 // The page: what is drawn around a conversation, and what the user does. The
 // client it shows is core/client.js, which knows neither the page nor the
 // connection; link.js connects the two, and draw.js draws the conversations.
-import { Client } from './core/client.js';
+import { Client, jobActive, jobState } from './core/client.js';
 import { errText, secs } from './core/format.js';
 import { Suggester } from './core/suggest.js';
 import { Drawing, h, sessionList } from './draw.js';
@@ -23,6 +23,7 @@ const client = new Client({ name: 'studio-agent-web', version: 'dev' }, {
   pick: () => openSheet(),
   settings: () => fillSettings(),
   context: () => openContext(),
+  jobs: openJobs,
   changed() {
     // Every change, not once a frame: a turn's start and end must both be seen.
     sugg.update(client, () => !input.value, refresh);
@@ -121,7 +122,7 @@ function drawStatus() {
 function setText(node, text) { if (node.textContent !== text || node.children?.length) node.textContent = text; }
 
 // The chips under the header switch between main and its agents, and open
-// the running jobs. They show only when there is something to switch to.
+// the active jobs. They show only when there is something to switch to.
 let chipsDrawn = '';
 function drawChips() {
   const bar = $('chips'), chips = client.chips;
@@ -130,7 +131,7 @@ function drawChips() {
   bar.hidden = !chips.length;
   bar.replaceChildren(...chips.map((c) => {
     const b = h('button', 'chip' + (c.on ? ' on' : '') + (c.busy ? ' busy' : ''), c.label);
-    b.onclick = () => { if (c.session) client.show(c.session); else if (c.job) openJob(c.job); else openJobs(); };
+    b.onclick = () => { if (c.session) client.show(c.session); else if (c.job !== undefined) openJob(c.job); };
     return b;
   }));
 }
@@ -359,19 +360,20 @@ for (const b of $('actions').querySelectorAll('button')) {
 const row = (k, v) => { const r = h('div', 'kv'); r.appendChild(h('span', 'k', k)); r.appendChild(h('span', 'v', v)); return r; };
 
 function openJobs(all) {
-  openPanel('Jobs', 'p-dyn');
+  openPanel(all ? 'All jobs' : 'Jobs', 'p-dyn');
   const box = $('p-dyn');
   box.textContent = '';
-  const finished = client.jobs.filter((j) => j.done).length; // the agent has dealt with these
-  for (const j of client.jobs.filter((x) => all === true || !x.done)) {
+  const jobs = all ? client.jobs : client.jobs.filter(jobActive);
+  if (!jobs.length) box.appendChild(h('div', 'note', all ? 'No jobs in this session.' : 'No active jobs.'));
+  for (const j of jobs) {
     const b = h('button', 'item');
-    b.appendChild(h('span', 't', 'job ' + j.id + ' · ' + j.state + ' · ' + secs(j.seconds || 0)));
+    b.appendChild(h('span', 't', 'job ' + j.id + ' · ' + jobState(j) + ' · ' + secs(j.seconds || 0)));
     b.appendChild(h('span', 's', j.command || j.name || ''));
     b.onclick = () => openJob(j.id);
     box.appendChild(b);
   }
-  if (finished && all !== true) {
-    const b = h('button', 'item', '… ' + finished + ' finished job' + (finished === 1 ? '' : 's'));
+  if (!all) {
+    const b = h('button', 'item', 'Show all jobs');
     b.onclick = () => openJobs(true);
     box.appendChild(b);
   }
@@ -388,14 +390,14 @@ function openJob(id) {
     if (!j) { box.textContent = 'This job is gone.'; return; }
     const out = box.querySelector('pre'), top = out ? out.scrollTop : -1;
     box.textContent = '';
-    box.appendChild(row('state', j.state + (j.state === 'exited' ? ' (' + j.exit + ')' : '') + ' · ' + secs(j.seconds || 0)));
+    box.appendChild(row('state', jobState(j) + ' · ' + secs(j.seconds || 0)));
     box.appendChild(row('command', j.command || ''));
     if (j.watch) box.appendChild(row('watch', j.watch));
     if (j.log) box.appendChild(row('log', j.log));
     const pre = h('pre', 'out', j.output || '(no output yet)');
     box.appendChild(pre);
     pre.scrollTop = top < 0 ? pre.scrollHeight : top;
-    if (j.state === 'running') {
+    if (jobActive(j)) {
       const stop = h('button', 'danger', 'Stop this job');
       stop.onclick = async () => {
         stop.disabled = true;

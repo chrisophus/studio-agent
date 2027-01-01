@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
-import { errText, money, option, type Client } from "../core.ts"
+import { errText, jobActive, jobState, money, option, type Client } from "../core.ts"
 import { age, openSession, ownCommands, type Ctx, type SessionItem } from "../commands.ts"
 import { clean, shortDir } from "../text.ts"
 import { ListBox, type Row } from "./overlays/List.tsx"
-import { JobPanel, jobActive, jobState, type Job } from "./overlays/JobPanel.tsx"
+import { JobPanel, type Job } from "./overlays/JobPanel.tsx"
 import { color } from "./theme.ts"
 
 /** Which one is open, and what it shows. */
