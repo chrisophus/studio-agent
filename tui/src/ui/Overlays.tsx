@@ -7,7 +7,7 @@ import { errText, money, option, type Client } from "../core.ts"
 import { age, openSession, ownCommands, type Ctx, type SessionItem } from "../commands.ts"
 import { clean, shortDir } from "../text.ts"
 import { ListBox, type Row } from "./overlays/List.tsx"
-import { JobPanel, jobState, type Job } from "./overlays/JobPanel.tsx"
+import { JobPanel, jobActive, jobState, type Job } from "./overlays/JobPanel.tsx"
 import { color } from "./theme.ts"
 
 /** Which one is open, and what it shows. */
@@ -152,7 +152,7 @@ function Sessions({ ctx, all, list, close }: { ctx: Ctx; all: boolean; list: Ses
 
 // ---- /agents and /jobs ---
 
-type Target = { session: string } | { job: number | string } | undefined
+type Target = { session: string } | { job: number | string }
 
 /** The rows of the agents list, and what each opens. */
 export function agentRows(client: Client, all: boolean): { rows: Row[]; targets: Target[] } {
@@ -168,16 +168,10 @@ export function agentRows(client: Client, all: boolean): { rows: Row[]; targets:
     targets.push({ session: s.sessionId })
   }
   const jobs = client.jobs as Job[]
-  const running = (j: Job) => j.state === "running" || !!j.draining
-  const shown = all ? jobs : jobs.filter(running)
+  const shown = all ? jobs : jobs.filter(jobActive)
   for (const j of shown) {
     rows.push({ text: [`job ${j.id}${j.name ? ` (${j.name})` : ""}`, jobState(j), j.seconds !== undefined ? Math.round(j.seconds) + "s" : "", clean(j.command ?? "").split("\n")[0]].filter(Boolean).join(" · ") })
     targets.push({ job: j.id })
-  }
-  const hidden = jobs.length - shown.length
-  if (hidden > 0) {
-    rows.push({ text: `… ${hidden} finished job${hidden === 1 ? "" : "s"} (/jobs all)`, dim: true })
-    targets.push(undefined)
   }
   return { rows, targets }
 }
@@ -186,7 +180,7 @@ function Agents({ ctx, all, start, close }: { ctx: Ctx; all: boolean; start: num
   const c = ctx.client
   const [at, setAt] = useState(start)
   const { rows, targets } = agentRows(c, all)
-  const last = Math.max(0, targets.findLastIndex((t) => t !== undefined))
+  const last = targets.length - 1
   const cur = Math.min(at, last)
   useKeyboard((k) => {
     if (k.name === "escape" || (k.ctrl && k.name === "c")) close()

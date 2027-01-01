@@ -10,6 +10,7 @@ import { Activity } from "./Activity.tsx"
 import { QuitBox, quitStops } from "./QuitBox.tsx"
 import { Composer, type ComposerHandle } from "./Composer.tsx"
 import { Overlay, type OverlayState } from "./Overlays.tsx"
+import { jobActive } from "./overlays/JobPanel.tsx"
 import { run, type Ctx } from "../commands.ts"
 import { useBackground } from "./hooks.ts"
 import { color, markdownStyles, setMode, type Mode } from "./theme.ts"
@@ -99,7 +100,10 @@ export function App({ link, quit }: AppProps) {
     }
   })
 
-  const chips = client.chips
+  const chips = [
+    ...client.chips.filter((c) => c.session),
+    ...client.jobs.filter(jobActive).map((j) => ({ label: `job ${j.id}`, on: false, busy: true })),
+  ]
   const last = entries[entries.length - 1]
   const label = status.now.at(-1) ?? ""
   const details = !boxed && rows.some((r) => r.fold || r.entry?.kind === "call") ? (expanded ? "hide" : "show") : undefined

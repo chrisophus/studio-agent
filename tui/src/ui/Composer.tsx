@@ -10,6 +10,7 @@ import { history } from "../history.ts"
 import { completeFile, fileTyped, FileList } from "../files.ts"
 import { droppedImages, loadImages } from "../images.ts"
 import { Menu, type Item } from "./Menu.tsx"
+import { jobActive } from "./overlays/JobPanel.tsx"
 import { color } from "./theme.ts"
 
 const inputKeys = [
@@ -160,7 +161,7 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
         const next = hist.walk(k.name, text)
         if (next !== undefined) handle.current?.set(next)
         // Only with something to list: else each press would add a note that there is none.
-        else if (k.name === "down" && !text && (client.jobs.length || client.subs.some((s) => !client.views.get(s.sessionId)?.over))) run(ctx, "/agents")
+        else if (k.name === "down" && !text && (client.jobs.some(jobActive) || client.subs.some((s) => !client.views.get(s.sessionId)?.over))) run(ctx, "/agents")
         // Arrows the input has no use for move the conversation by a line.
         else scroll?.(k.name === "up" ? -1 : 1)
         return

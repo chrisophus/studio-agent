@@ -2059,19 +2059,19 @@ told when it exits. With no free job slot the command stays in the foreground.
 The hub asks the agent for the session's sub-agents and jobs every 2 seconds
 and tells its clients when they change. A dim line under the status line
 names what can be switched to or opened: `main` and each sub-agent while the
-session has any, `job 1` for each running job, and `jobs` when some have
-finished. The one on screen is highlighted, and those at work are marked `●`.
+session has any, and `job 1` for each active job, including jobs with a process
+still holding their output open. The one on screen is highlighted, and those
+at work are marked `●`.
 
 The agents and jobs list (`/agents`, `/jobs`, or `down` from an empty input)
 has a line for main, one for each sub-agent and fork
-(`agent 1 · done · 4 turns · $0.03 · <task>`), and one for each running job
+(`agent 1 · done · 4 turns · $0.03 · <task>`), and one for each active job
 (`job 1 · running · 65s · make test`). Enter or `→` on a job opens its
 details: state, runtime, command, watch, log path and the end of its output
 in a box (as many lines as fit, up to 20; the whole output is in the log),
 asked for again each second. `x` stops a running job, `←` goes back to the
-list, and `esc`, `enter` or `space` close it. A line
-`… 2 finished jobs (/jobs all)` counts the others, and `/jobs all` lists them
-too. Nothing is lost: the log stays, and `studio-agent job wait <id>` works. A
+list, and `esc`, `enter` or `space` close it. Finished jobs appear only in
+`/jobs all`. Their logs stay, and `studio-agent job wait <id>` still works. A
 job the user stops does not start a turn; the agent is told with the next
 message (`job 1 ...: stopped by the user`). The TUI gets a job's details from
 `_studio-agent/jobs` with `"details": true` and `"output": true`, and stops one
