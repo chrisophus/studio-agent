@@ -2376,6 +2376,14 @@ user namespaces, then fails if any `--sandbox` test skipped. It also runs
 second job, `tui`, checks the terminal client's types, runs its tests, packs
 it with Bun as a release does, and starts the packed file.
 
+When every changed file is a `.md` file under `internal/agent/prompts/`,
+`scripts/ci-scope.sh` makes both jobs run a reduced CI: only
+`go test -count=1 ./internal/agent ./internal/acpserver` (the packages whose tests
+read a prompt), without `-race`. The other steps are skipped, and the jobs still
+report success or failure. An empty or unreadable list of changed files, a
+`workflow_dispatch` run and any other change run everything. `release.yml` always
+runs all its checks.
+
 ### Releases
 
 Pushing a tag `v*` runs `.github/workflows/release.yml`, which runs GoReleaser

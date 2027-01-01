@@ -15,12 +15,39 @@ concurrency:
 permissions:
   contents: read
 
+# A change that only edits prompt wording (.md files under internal/agent/prompts/)
+# cannot cause a data race, a lint finding or a new dependency, so it runs a reduced
+# CI: only the tests that read a prompt, without -race. Those are the tests of
+# internal/agent (which embeds the prompts) and internal/acpserver (which checks them
+# over ACP); garbling every prompt broke tests in those two packages and no others
+# (cmd/studio-agent and internal/preview passed). The jobs still run and report, with
+# their other steps skipped, because Sandbox Studio waits for CI on the head commit.
+# scripts/ci-scope.sh decides; an empty or unreadable list of changed files, a
+# workflow_dispatch run and every other change run all of CI. release.yml is unchanged.
 jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+      - name: Scope
+        id: scope
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          rev=""
+          case "$EVENT" in
+            pull_request) rev=HEAD^1 ;; # the merge commit's first parent is the base
+            push)
+              # The commit before the push, when it can be fetched.
+              if [ -n "$BEFORE" ] && git fetch --no-tags --depth=1 origin "$BEFORE"; then rev=$BEFORE; fi ;;
+          esac
+          scope=$(scripts/ci-scope.sh --diff "$rev")
+          echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -33,10 +60,12 @@ jobs:
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: gofmt
+        if: steps.scope.outputs.scope == 'full'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
       - name: Shell scripts
+        if: steps.scope.outputs.scope == 'full'
         run: |
           sh -n install.sh
           # The self-hosted runner may not have shellcheck; run it when present.
@@ -46,30 +75,42 @@ jobs:
             echo "::warning::shellcheck not installed on this runner; skipped"
           fi
       - name: Vet
+        if: steps.scope.outputs.scope == 'full'
         run: go vet ./...
       - name: Build
+        if: steps.scope.outputs.scope == 'full'
         run: go build ./...
       # The same lines in two places of the agent's own code (scripts/dupl.sh).
       - name: No code twice
+        if: steps.scope.outputs.scope == 'full'
         run: scripts/dupl.sh
       # Unchecked errors, dead code and staticcheck's findings (.golangci.yml).
       - name: golangci-lint
+        if: steps.scope.outputs.scope == 'full'
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.13.2
       # Known vulnerabilities in the dependencies and the standard library that
       # this code reaches. The tool is pinned; its database is not.
       - name: Govulncheck
+        if: steps.scope.outputs.scope == 'full'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Test
+        if: steps.scope.outputs.scope == 'full'
         run: go test -race -count=1 ./...
+      # Prompt-only change: the tests that read a prompt (see the comment above the jobs).
+      - name: Test (prompts only)
+        if: steps.scope.outputs.scope == 'reduced'
+        run: go test -count=1 ./internal/agent ./internal/acpserver
       - name: GoReleaser config
+        if: steps.scope.outputs.scope == 'full'
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           distribution: goreleaser
           version: "v2.20.7"
           args: check
       - name: Sandbox tests ran, none skipped
+        if: steps.scope.outputs.scope == 'full'
         run: |
           go test -count=1 -v ./internal/agent ./cmd/studio-agent -run Sandbox | tee sandbox.txt
           ! grep -q -- '--- SKIP' sandbox.txt
@@ -84,25 +125,50 @@ jobs:
         working-directory: tui
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+      - name: Scope
+        id: scope
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          rev=""
+          case "$EVENT" in
+            pull_request) rev=HEAD^1 ;; # the merge commit's first parent is the base
+            push)
+              # The commit before the push, when it can be fetched.
+              if [ -n "$BEFORE" ] && git fetch --no-tags --depth=1 origin "$BEFORE"; then rev=$BEFORE; fi ;;
+          esac
+          scope=$(scripts/ci-scope.sh --diff "$rev")
+          echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: steps.scope.outputs.scope == 'full'
         with:
           go-version-file: go.mod
           cache: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.scope == 'full'
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: tui/package-lock.json
       - run: npm ci
+        if: steps.scope.outputs.scope == 'full'
       - name: Types
+        if: steps.scope.outputs.scope == 'full'
         run: npm run check
       - name: Test
+        if: steps.scope.outputs.scope == 'full'
         run: npm test
       # What a release does with it: packed into one file with Bun, which must start.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.scope.outputs.scope == 'full'
         with:
           bun-version: "1.5.0"
       - name: Pack
+        if: steps.scope.outputs.scope == 'full'
         run: |
           VERSION=1.2.3 scripts/pack.sh
           [ "$(dist/studio-agent-tui version)" = "studio-agent-tui 1.2.3 (typescript)" ]
@@ -110,6 +176,7 @@ jobs:
           TARGET=darwin-arm64 scripts/pack.sh dist/darwin
           file dist/darwin | grep -q 'Mach-O 64-bit.*arm64'
       - name: Packed TUI detach and resume
+        if: steps.scope.outputs.scope == 'full'
         run: |
           if ! command -v tmux >/dev/null; then
             sudo apt-get update
