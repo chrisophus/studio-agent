@@ -112,7 +112,7 @@ jobs:
       - name: Sandbox tests ran, none skipped
         if: steps.scope.outputs.scope == 'full'
         run: |
-          go test -count=1 -v ./internal/agent ./cmd/studio-agent -run Sandbox | tee sandbox.txt
+          go test -count=1 -v ./internal/agent ./cmd/studio-agent ./bench -run Sandbox | tee sandbox.txt
           ! grep -q -- '--- SKIP' sandbox.txt
 
   # The TypeScript terminal client (tui/): its types and its tests, one of

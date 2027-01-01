@@ -1723,7 +1723,17 @@ timeout, with a `task.json` beside its scripts:
 For each settings file, task and repeat, the runner builds `studio-agent`
 (or uses `-agent`), makes a fresh work directory with `setup.sh`, runs
 `studio-agent run -json` there with that config (`STUDIO_AGENT_CONFIG`) and a
-`STUDIO_AGENT_HOME` of its own, then `check.sh`. A run is `pass` or `fail` by
+`STUDIO_AGENT_HOME` of its own, then `check.sh`. The agent and the check,
+which runs code the agent wrote, each run as a whole inside
+[bubblewrap](https://github.com/containers/bubblewrap): they can write only in
+the run's own directory, which also holds their `/tmp` (`tmp/`) and a Go build
+cache (filled with what the starting repository needs before the clock starts,
+and removed after the check), and they cannot see or
+stop other programs. They can still read your files, use the network, and
+reach a program through it or through a socket outside `/run` and `/tmp`. The
+runner refuses to start where bubblewrap cannot make a sandbox;
+`-no-sandbox` runs without one, and then an agent can change or delete any file
+you can. A run is `pass` or `fail` by
 the check, or `error` when the setup failed or the agent's model call did (the
 check is not run then). A run longer than `-timeout` is stopped, recorded with
 stop `timeout`, and still checked; without `-timeout` the limit is the task's
