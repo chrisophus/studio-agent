@@ -31,6 +31,10 @@ import (
 // SocketEnv names the variable that tells a helper where the socket is.
 const SocketEnv = "STUDIO_AGENT_SOCKET"
 
+// CallEnv numbers a command the agent waits for, among its session's. A helper
+// sends it along, so the agent knows which command a sub-agent is at work in.
+const CallEnv = "STUDIO_AGENT_CALL"
+
 // UnavailableEnv, when set in a command's environment, says why the session
 // could not serve helper commands; the helpers then answer with that.
 const UnavailableEnv = "STUDIO_AGENT_NO_HELPERS"
@@ -73,10 +77,13 @@ type HelperRequest struct {
 	Watch    string `json:"watch,omitempty"`
 	ID       int    `json:"id,omitempty"`
 	TimeoutS int    `json:"timeout_s,omitempty"`
-	// To and NoWait are `send`'s (Kind "send", Text the message): the session
-	// it goes to, and whether the command returns once the message is delivered.
-	To     string `json:"to,omitempty"`
-	NoWait bool   `json:"nowait,omitempty"`
+	// To is the session `send` (Kind "send", Text the message) goes to.
+	To string `json:"to,omitempty"`
+	// NoWait makes `send` return once the message is delivered, and `sub` once
+	// the sub-agent's job has started.
+	NoWait bool `json:"nowait,omitempty"`
+	// Call is the CallEnv of the command that asks; CallHelper sets it.
+	Call string `json:"call,omitempty"`
 }
 
 // HelperResult is what the helper prints and whether it failed.
@@ -97,7 +104,11 @@ func RunHelper(ctx context.Context, cfg *config.Config, dir string, req HelperRe
 	case "search":
 		res, err = helperSearch(ctx, cfg, dir, req)
 	case "sub":
-		res, err = helperSub(ctx, cfg, dir, req, nil)
+		if req.NoWait {
+			err = errors.New("sub -nowait belongs to a session: run this from a command the agent started, or leave out -nowait")
+		} else {
+			res, err = helperSub(ctx, cfg, dir, req, nil)
+		}
 	case "decide":
 		res, err = helperDecide(ctx, cfg, dir, req)
 	case "mcp_list", "mcp_call", "job_start", "job_list", "job_stop", "job_wait":
@@ -384,6 +395,7 @@ func CallHelper(ctx context.Context, socket string, req HelperRequest) (HelperRe
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	req.Call = os.Getenv(CallEnv)
 	b, _ := json.Marshal(req)
 	if _, err := conn.Write(append(b, '\n')); err != nil {
 		return HelperResult{}, fmt.Errorf("sending to the agent: %w", err)
@@ -560,7 +572,10 @@ func (s *Session) answerHelper(ctx context.Context, conn net.Conn) {
 		} else if req.Kind == "about" {
 			res = HelperResult{Stdout: s.about()}
 		} else {
-			if req.Kind == "sub" {
+			if req.Kind == "sub" && req.NoWait {
+				res = s.startSubJob(req)
+			} else if req.Kind == "sub" {
+				s.noteSub(call, req.Call)
 				res = s.runSub(ctx, req)
 			} else {
 				res = RunHelper(ctx, s.cfg, s.Dir, req)
@@ -576,6 +591,48 @@ func (s *Session) runSub(ctx context.Context, req HelperRequest) HelperResult {
 		res.Error = err.Error()
 	}
 	return res
+}
+
+// startSubJob answers `sub -nowait`: a background job that runs the same
+// command without the flag, so that `job wait`, `job stop` and the notice of its
+// exit work on it as on any job. What would refuse the sub-agent is checked
+// first, so the caller is told now and not by a job that fails.
+func (s *Session) startSubJob(req HelperRequest) HelperResult {
+	fail := func(err error) HelperResult { return HelperResult{Error: err.Error()} }
+	tier, why := strings.TrimSpace(req.Tier), strings.TrimSpace(req.Why)
+	if tier == "" {
+		tier = config.Medium
+	}
+	if err := CheckSubTier(tier, why); err != nil {
+		return fail(err)
+	}
+	if tier != config.Auto {
+		if _, err := s.cfg.Client(tier); err != nil {
+			return fail(err)
+		}
+	}
+	dir := req.Cwd
+	if dir == "" {
+		dir = s.Meta.Cwd
+	}
+	dir, err := checkSubCwd(s.Dir, dir)
+	if err != nil {
+		return fail(err)
+	}
+	args := []string{"studio-agent", "sub", "-tier", tier}
+	if exe, err := executable(); err == nil {
+		args[0] = filepath.Base(exe)
+	}
+	if why != "" {
+		args = append(args, "-why", why)
+	}
+	// The command that asked has passed the confirm gate with this task in it,
+	// so the job is not put to it again.
+	j, err := s.launchJob(&job{name: "sub", command: ShellJoin(append(args, "--", req.Text)), sub: true}, dir)
+	if err != nil {
+		return fail(err)
+	}
+	return HelperResult{Stdout: fmt.Sprintf("%s started: a sub-agent is at work on the task. You are told when it ends, with its reply, in a [harness] note after your command results or when `studio-agent job wait %d` returns. Carry on with work that does not need it. %s\n", j.label(), j.id, s.jobLife(j.id))}
 }
 
 // ensureHelpers starts the socket server if it is not running. A failure
@@ -611,6 +668,29 @@ func (s *Session) closeHelpers() {
 type helperCall struct {
 	hungUp chan struct{} // closed when the caller hangs up
 	done   chan struct{} // closed when the answer is over and logged
+	// sub is the CallEnv of the foreground command a `sub` request came from
+	// (guarded by helpersMu); "" for any other request.
+	sub string
+}
+
+// noteSub records that c is a sub-agent at work in the foreground command call.
+func (s *Session) noteSub(c *helperCall, call string) {
+	s.helpersMu.Lock()
+	defer s.helpersMu.Unlock()
+	c.sub = call
+}
+
+// subWorking says whether a sub-agent is at work in the foreground command
+// numbered call.
+func (s *Session) subWorking(call string) bool {
+	s.helpersMu.Lock()
+	defer s.helpersMu.Unlock()
+	for c := range s.helperCalls {
+		if c.sub == call {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Session) trackHelper() *helperCall {

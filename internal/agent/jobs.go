@@ -62,6 +62,9 @@ const (
 	jobEvidence = 4000
 	// jobTail is how much of a job's latest output a notice shows.
 	jobTail = 800
+	// subTail is that for a sub-agent's job, whose output is the reply the
+	// model is waiting for.
+	subTail = 8000
 	// maxJobs is how many jobs may run at once.
 	maxJobs = 8
 )
@@ -71,6 +74,10 @@ type job struct {
 	name    string
 	command string
 	watch   string
+	// sub: a sub-agent is at work in it. Its output is the sub-agent's reply,
+	// which the notice of its exit gives the model, so the decision model does
+	// not read it: a reply that reports a failure is not one.
+	sub     bool
 	log     string
 	cmd     *exec.Cmd
 	started time.Time
@@ -90,7 +97,7 @@ type job struct {
 
 	mu      sync.Mutex
 	pending []byte // output not yet judged
-	tail    []byte // the latest output, up to jobTail*4 bytes
+	tail    []byte // the latest output, up to 4 times tailMax
 	flagged map[string]bool
 	exit    int
 	ended   time.Time
@@ -131,7 +138,7 @@ type jobSet struct {
 func (j *job) Write(p []byte) (int, error) {
 	j.mu.Lock()
 	j.pending = appendCapped(j.pending, p, jobEvidence*4)
-	j.tail = appendCapped(j.tail, p, jobTail*4)
+	j.tail = appendCapped(j.tail, p, j.tailMax()*4)
 	j.mu.Unlock()
 	select {
 	case j.kick <- struct{}{}:
@@ -175,13 +182,21 @@ func (j *job) label() string {
 	return fmt.Sprintf("job %d", j.id)
 }
 
-// lastLines is the end of the job's output, at most jobTail bytes, from a
+// tailMax is how much of the job's latest output a notice shows.
+func (j *job) tailMax() int {
+	if j.sub {
+		return subTail
+	}
+	return jobTail
+}
+
+// lastLines is the end of the job's output, at most tailMax bytes, from a
 // line start where there is one.
 func (j *job) lastLines() string {
 	j.mu.Lock()
 	t := string(j.tail)
 	j.mu.Unlock()
-	return lastLinesOf(t)
+	return lastLinesOf(t, j.tailMax())
 }
 
 // failureLine picks out lines a person would point at in a failure. It only
@@ -206,14 +221,14 @@ func telling(out string) string {
 		}
 	}
 	if len(pick) == 0 {
-		return lastLinesOf(out)
+		return lastLinesOf(out, jobTail)
 	}
-	return lastLinesOf(strings.Join(pick, "\n"))
+	return lastLinesOf(strings.Join(pick, "\n"), jobTail)
 }
 
-func lastLinesOf(t string) string {
-	if len(t) > jobTail {
-		t = t[len(t)-jobTail:]
+func lastLinesOf(t string, max int) string {
+	if len(t) > max {
+		t = t[len(t)-max:]
 		if i := strings.IndexByte(t, '\n'); i >= 0 && i < len(t)-1 {
 			t = t[i+1:]
 		}
@@ -314,7 +329,19 @@ func (s *Session) jobNote() string {
 
 // startJob starts command in a box of its own (with --sandbox) in dir.
 func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
-	if strings.TrimSpace(command) == "" {
+	return s.launchJob(&job{name: name, command: command, watch: strings.TrimSpace(watch)}, dir)
+}
+
+// begin fills in what every job starts with.
+func (j *job) begin(id int, log string) {
+	j.id, j.log, j.started = id, log, time.Now()
+	j.done, j.drained, j.watched = make(chan struct{}), make(chan struct{}), make(chan struct{})
+	j.kick, j.flagged = make(chan struct{}, 1), map[string]bool{}
+}
+
+// launchJob starts j, whose name, command, watch and sub are set.
+func (s *Session) launchJob(j *job, dir string) (*job, error) {
+	if strings.TrimSpace(j.command) == "" {
 		return nil, errors.New("no command to run")
 	}
 	if dir == "" {
@@ -349,11 +376,10 @@ func (s *Session) startJob(name, command, watch, dir string) (*job, error) {
 		release()
 		return nil, err
 	}
-	j := &job{id: id, name: name, command: command, watch: strings.TrimSpace(watch), log: logPath,
-		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), watched: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+	j.begin(id, logPath)
 	bx := s.jobBox()
 	argv := append(bx.prefix(), "bash")
-	argv = append(argv, bashArgs(command, agentDir())...)
+	argv = append(argv, bashArgs(j.command, agentDir())...)
 	// Not the prompt's context: the job outlives the command that started it.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
@@ -436,9 +462,10 @@ func (s *Session) reapJob(j *job, wait func() error) {
 }
 
 // adoptJob turns a command that runs in the foreground (and is writing to
-// logPath) into a job, when the user moves it to the background. waitc
+// logPath) into a job: when the user moves it to the background, or when it
+// reached its timeout of timedOutS seconds with a sub-agent at work in it. waitc
 // delivers the result of cmd.Wait.
-func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath string, log *os.File) (int, error) {
+func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath string, log *os.File, timedOutS int) (string, error) {
 	js := s.jobSet()
 	js.mu.Lock()
 	running := js.starting
@@ -449,20 +476,36 @@ func (s *Session) adoptJob(cmd *exec.Cmd, waitc <-chan error, command, logPath s
 	}
 	if running >= maxJobs {
 		js.mu.Unlock()
-		return 0, fmt.Errorf("%d jobs are running already", running)
+		return "", fmt.Errorf("%d jobs are running already", running)
 	}
 	js.next++
 	id := js.next
-	j := &job{id: id, command: command, log: logPath, cmd: cmd,
-		started: time.Now(), done: make(chan struct{}), drained: make(chan struct{}), watched: make(chan struct{}), kick: make(chan struct{}, 1), flagged: map[string]bool{}}
+	j := &job{command: command, cmd: cmd, sub: timedOutS > 0}
+	j.begin(id, logPath)
 	js.jobs = append(js.jobs, j)
 	js.mu.Unlock()
 	exited := make(chan struct{})
 	go tailInto(j, log, exited)
-	s.mcpEvent("job", map[string]any{"id": id, "started": true, "backgrounded": true})
+	started := map[string]any{"id": id, "started": true, "backgrounded": true}
+	if timedOutS > 0 {
+		started["timed_out"] = true
+	}
+	s.mcpEvent("job", started)
 	go s.reapJob(j, func() error { err := <-waitc; close(exited); return err })
 	go s.watchJob(j, jobQuiet, jobMaxWait, jobMinGap)
-	return id, nil
+	if timedOutS > 0 {
+		return fmt.Sprintf("[timed out after %ds with a sub-agent still at work, so the command was not killed but moved to the background as job %d; its output so far is above. You are told when it ends, with the sub-agent's reply, in a [harness] note after your command results or when `studio-agent job wait %d` returns. Carry on with work that does not need it. %s]", timedOutS, id, id, s.jobLife(id)), nil
+	}
+	return fmt.Sprintf("[moved to the background as job %d by the user, so the turn can go on: it keeps running, and its output so far is above. You are told when it exits, even if your turn has ended by then. Carry on with work that does not need its result, or end your turn; do not `studio-agent job wait %d` on it unless nothing else can go on. `studio-agent job stop %d` stops it.]", id, id, id), nil
+}
+
+// jobLife says how long job id lasts, which depends on the driver.
+func (s *Session) jobLife(id int) string {
+	end := "this agent process ends, which under some drivers (`studio-agent run`, Sandbox Studio) is the end of your turn"
+	if s.EndsWithTurn {
+		end = "your turn ends, which ends this agent process"
+	}
+	return fmt.Sprintf("It runs until it exits, `studio-agent job stop %d`, or %s: `job wait` for any result you need before you finish.", id, end)
 }
 
 // tailInto feeds what a command writes to f, the log it made and still has open,
@@ -531,7 +574,7 @@ func (w *teeWriter) Write(p []byte) (int, error) {
 // watchJob judges a job's output as it comes, until the job ends.
 func (s *Session) watchJob(j *job, quiet, maxWait, minGap time.Duration) {
 	defer close(j.watched)
-	if s.cfg.Decision == nil {
+	if s.cfg.Decision == nil || j.sub {
 		return
 	}
 	var first, last time.Time
@@ -567,7 +610,7 @@ func (s *Session) watchJob(j *job, quiet, maxWait, minGap time.Duration) {
 
 // judgeJob puts the job's unjudged output to the decision model.
 func (s *Session) judgeJob(j *job) {
-	if s.cfg.Decision == nil {
+	if s.cfg.Decision == nil || j.sub {
 		return
 	}
 	j.mu.Lock()
@@ -805,11 +848,7 @@ func (s *Session) runJob(ctx context.Context, req HelperRequest) HelperResult {
 		} else {
 			b.WriteString("No decision model is configured, so you are told only when it exits; read its log for the rest.\n")
 		}
-		if s.EndsWithTurn {
-			b.WriteString("It runs until it exits, `studio-agent job stop " + fmt.Sprint(j.id) + "`, or your turn ends, which ends this agent process: `job wait` for any result you need before you finish.\n")
-		} else {
-			b.WriteString("It runs until it exits, `studio-agent job stop " + fmt.Sprint(j.id) + "`, or this agent process ends, which under some drivers (`studio-agent run`, Sandbox Studio) is the end of your turn: `job wait` for any result you need before you finish.\n")
-		}
+		b.WriteString(s.jobLife(j.id) + "\n")
 		return HelperResult{Stdout: b.String()}
 	case "job_list":
 		js := s.jobSet()
@@ -1011,4 +1050,23 @@ func (s *Session) StopJobByUser(id int) error {
 	js.mu.Unlock()
 	s.mcpEvent("job", map[string]any{"id": j.id, "notice": "stopped by the user"})
 	return nil
+}
+
+// ShellJoin is the shell command that runs args[0] with the other args, each
+// quoted so that it reaches the program whole.
+func ShellJoin(args []string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = shellQuote(a)
+	}
+	return strings.Join(q, " ")
+}
+
+func shellQuote(a string) string {
+	if a != "" && strings.IndexFunc(a, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:,+@%", r))
+	}) < 0 {
+		return a
+	}
+	return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 }

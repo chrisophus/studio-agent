@@ -50,7 +50,9 @@ see "Models".
   directory. Once the login profile has run, the directory of the agent's own
   binary is put first on `PATH` again, so `studio-agent` and the tools beside
   it win over any copies the profile puts in front. The timeout defaults to
-  120 seconds and the model may set it up to 24 hours. A timeout or a stop kills the command and everything it started.
+  120 seconds and the model may set it up to 24 hours. A timeout or a stop kills the command and everything it started, except that a
+  timeout moves a command with a sub-agent at work in it to the background (see
+  "Background jobs").
   The calls of one model reply run at the same time, at most 8 at once
   (`max_parallel` in the config; `1` runs them one after another), and their
   results go back in the order of the calls.
@@ -680,6 +682,9 @@ and sub-agents started outside a session are unchanged.
 - **Steered.** `session/prompt` with `_meta.steer` on a running sub-agent steers
   it, as for a main session. `session/cancel` on its id stops it; the command
   that started it fails with "the sub-agent did not finish".
+- **In the background.** With `sub -nowait`, or once its command has reached its
+  timeout, a sub-agent works in a background job (see "Background jobs"), and
+  the parent hears its reply as the job's news.
 - **Continued.** `session/prompt` without steer on a sub-agent that has ended
   starts a new turn in it, streamed to the driver. The parent is not told and
   does not get the reply; the turn's cost is charged to the parent's ledger as
@@ -1111,7 +1116,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `mcp_signin` | an HTTP MCP server needs sign-in and the person was sent its address | `server` (never the address or a token) |
 | `browser` | the session's browser was started, before a command that runs a browser tool (`auto`) or by `studio-agent browser` | `started` (false when it already ran), `auto`, `previous_exit` (how the browser it replaces ended, such as `signal: killed`, when one died) and `error` when it did not start |
-| `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job with ctrl+b) |
+| `job` | a background job started (`started`, `watch`, `decision`), had news (`notice`: what the decision model saw, or its exit), or could not be judged (`watch_error`) | `id`, and the fields named (`backgrounded` when a running command was moved to a job, with ctrl+b or, with `timed_out`, at its timeout because a sub-agent was at work in it) |
 | `mcp` | each `studio-agent mcp call` | `server`, `tool`, `seconds`, `output_bytes` (what was printed), and `error` (a tool's error, or why the call could not be made) |
 
 Writing an event never fails a prompt: on a write error the agent says so once
@@ -1359,7 +1364,20 @@ once per job (which jobs, and that they may end now) and may wait for it, stop
 it, or say in its reply that it runs. Later turns that end with the same job
 running add no note and no extra model call; a job started later gets its own.
 
-The model does not read that output as it comes; the decision model does.
+A sub-agent can be a job too. `studio-agent sub -nowait "<task>"` starts one
+(named `sub`) and returns at once, so the main agent can go on, or end its turn
+and be free for the person. Without `-nowait` the command waits for the
+sub-agent, and when it reaches its timeout with the sub-agent still at work it
+becomes a job instead of being killed, as with `ctrl+b`: a kill would cancel the
+sub-agent and lose its work. The model gets the output so far and the job's id.
+Only a command whose `sub` is still waiting for its answer is kept; the agent
+tells by a number it gives each command (`STUDIO_AGENT_CALL`), which the helper
+sends along. With all eight job slots taken, the command is killed after all and
+the model is told why. The notice of the job's exit shows up to 8,000 bytes of
+its output (800 for other jobs), since that is the sub-agent's reply, and the
+decision model does not read it. `job stop` cancels the sub-agent.
+
+The model does not read a job's output as it comes; the decision model does.
 Each new stretch of output (once it has been quiet for 2 seconds, or 5
 seconds into a steady stream, at most every 3 seconds, and whatever is left
 when the job exits) is put to it with

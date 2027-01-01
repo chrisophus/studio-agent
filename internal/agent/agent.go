@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -308,7 +309,9 @@ type Session struct {
 	jobs     *jobSet
 	// fg is the commands running in the foreground, which ctrl-b can move to jobs.
 	fgMu sync.Mutex
-	fg   map[*fgCmd]struct{}
+	// fgSeq numbers the foreground commands (see CallEnv).
+	fgSeq atomic.Int64
+	fg    map[*fgCmd]struct{}
 	// warned is set from the call that crossed the context warning level until
 	// the context drops below it again; warning is the sentence the next
 	// status line carries.
@@ -1184,7 +1187,7 @@ func agentDir() string {
 // without any model key, with this binary first on PATH and the session's
 // directory and helper socket named.
 func (s *Session) env() []string {
-	keys := map[string]bool{SocketEnv: true, SessionEnv: true, PreviousEnv: true, UnavailableEnv: true}
+	keys := map[string]bool{SocketEnv: true, CallEnv: true, SessionEnv: true, PreviousEnv: true, UnavailableEnv: true}
 	// The session's own browser, not one the agent's environment names.
 	for _, kv := range browserEnv("") {
 		name, _, _ := strings.Cut(kv, "=")
@@ -1291,8 +1294,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 						progress = func(out string) { ev.ToolOutput(call.ID, out) }
 					}
 					log := filepath.Join(s.Dir, "out", fmt.Sprintf("%04d-%d.log", s.Meta.Turn, i))
-					fg := newFgCmd()
-					s.addFg(fg)
+					fg, env := s.foreground(env)
 					// Planned now, not once for the reply: an earlier call may
 					// have changed what the box's paths lead to.
 					out, exit, runs[i] = runBash(ctx, call.Command, s.Meta.Cwd, first, s.sandboxBox(), s.timeout(call), env, log, progress, fg, s.adoptJob)
@@ -1359,6 +1361,19 @@ func unionTime(began, ended []time.Time) time.Duration {
 		}
 	}
 	return total
+}
+
+// foreground registers a command about to run in the foreground, so that the
+// user can move it to the background, and returns its environment: env and
+// CallEnv, by which its helper requests are known. At its timeout it becomes a
+// job if a sub-agent is at work in it, since a kill would cancel the sub-agent.
+// The caller ends it with delFg.
+func (s *Session) foreground(env []string) (*fgCmd, []string) {
+	id := strconv.FormatInt(s.fgSeq.Add(1), 10)
+	fg := newFgCmd()
+	fg.keep = func() bool { return s.subWorking(id) }
+	s.addFg(fg)
+	return fg, append(slices.Clip(env), CallEnv+"="+id)
 }
 
 func (s *Session) addFg(f *fgCmd) {

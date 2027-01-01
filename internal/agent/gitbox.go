@@ -54,7 +54,7 @@ func (s *Session) boxCommand(ctx context.Context, argv []string) (*exec.Cmd, err
 // gitEnv is the environment of the agent's own git: the agent's, without the
 // model keys and the helper variables Session.env() also keeps from commands.
 func (s *Session) gitEnv() []string {
-	drop := map[string]bool{SocketEnv: true, SessionEnv: true, PreviousEnv: true, UnavailableEnv: true}
+	drop := map[string]bool{SocketEnv: true, CallEnv: true, SessionEnv: true, PreviousEnv: true, UnavailableEnv: true}
 	if s != nil && s.cfg != nil {
 		for _, k := range s.cfg.KeyEnvs() {
 			drop[k] = true

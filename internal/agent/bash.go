@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -22,7 +21,13 @@ const MaxTimeoutS = 86_400
 
 // bashRun is what the event log records about a command beyond its exit code.
 // fgCmd is a foreground command that can be moved to the background.
-type fgCmd struct{ detach chan struct{} }
+type fgCmd struct {
+	detach chan struct{}
+	// keep, when set, is asked as the command reaches its timeout: true moves
+	// it to the background, where a kill would throw away what it is waiting
+	// for (see Session.foreground).
+	keep func() bool
+}
 
 func newFgCmd() *fgCmd { return &fgCmd{detach: make(chan struct{}, 1)} }
 
@@ -34,11 +39,12 @@ func (f *fgCmd) background() {
 	}
 }
 
-// adoptFunc turns a running command into a job, returning its id. An error
-// (no free job slot) leaves the command a foreground one. On success the job
-// owns log, the file the command writes to, and closes it when it has read it
-// to the end.
-type adoptFunc func(cmd *exec.Cmd, waitc <-chan error, command, logPath string, log *os.File) (int, error)
+// adoptFunc turns a running command into a job, returning what the model is
+// told of it. timedOutS is the timeout the command reached, or 0 when the user
+// moved it. An error (no free job slot) leaves the command a foreground one. On
+// success the job owns log, the file the command writes to, and closes it when
+// it has read it to the end.
+type adoptFunc func(cmd *exec.Cmd, waitc <-chan error, command, logPath string, log *os.File, timedOutS int) (string, error)
 
 type bashRun struct {
 	// OutputBytes is the size of the whole output; Cut says the model read
@@ -46,7 +52,8 @@ type bashRun struct {
 	OutputBytes int64
 	Cut         bool
 	TimedOut    bool
-	// Backgrounded says the user moved the command to a job (ctrl-b): it runs on.
+	// Backgrounded says the command was moved to a job and runs on: by the user
+	// (ctrl-b), or at its timeout with a sub-agent at work in it.
 	Backgrounded bool
 	Cancelled    bool
 }
@@ -99,8 +106,8 @@ func runBash(ctx context.Context, command, cwd, first string, b *box, timeoutS i
 	defer cancel()
 	argv := append(b.prefix(), "bash")
 	argv = append(argv, bashArgs(command, first)...)
-	// Not CommandContext: its cancel would also end a command the user moves
-	// to the background. The watcher below does the killing, unless that happened.
+	// Not CommandContext: its cancel would also end a command that is moved to
+	// the background. The loop below does the killing, unless that happened.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = env
@@ -111,69 +118,60 @@ func runBash(ctx context.Context, command, cwd, first string, b *box, timeoutS i
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	b.attach(cmd)
 	stopProgress := watchOutput(log, logPath, progress)
-	var runErr error
+	var runErr, notMoved error
 	if runErr = cmd.Start(); runErr == nil {
 		waitc := make(chan error, 1)
 		go func() { waitc <- cmd.Wait() }()
-		var gm sync.Mutex
-		detached := false
-		fin := make(chan struct{})
-		go func() {
-			select {
-			case <-runCtx.Done():
-				gm.Lock()
-				if !detached {
-					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				}
-				gm.Unlock()
-			case <-fin:
+		toJob := func(timedOutS int) (string, error) {
+			// Read the output so far before the job gets the handle:
+			// it closes the file once the command exits.
+			out, size, rerr := readCapped(log)
+			note, err := adopt(cmd, waitc, command, logPath, log, timedOutS)
+			if err != nil {
+				return "", err
 			}
-		}()
+			handedOver = true
+			stopProgress()
+			run.Backgrounded = true
+			run.OutputBytes = size
+			if rerr != nil {
+				out = readFailed(rerr)
+			}
+			out, run.Cut = capOutput(out, size, logPath)
+			if out != "" && out[len(out)-1] != '\n' {
+				out += "\n"
+			}
+			return out + note, nil
+		}
 		var detachC <-chan struct{}
 		if fg != nil && adopt != nil {
 			detachC = fg.detach
 		}
+		stopC := runCtx.Done()
 		for waiting := true; waiting; {
 			select {
 			case runErr = <-waitc:
 				waiting = false
 			case <-detachC:
-				gm.Lock()
-				id, err := 0, error(nil)
-				// Read the output so far before the job gets the handle:
-				// it closes the file once the command exits.
-				var (
-					out  string
-					size int64
-					rerr error
-				)
-				if runCtx.Err() == nil {
-					out, size, rerr = readCapped(log)
-					id, err = adopt(cmd, waitc, command, logPath, log)
+				if runCtx.Err() != nil {
+					continue // stopC decides
 				}
-				if runCtx.Err() != nil || err != nil {
-					// Being killed anyway, or no job slot: keep waiting.
-					gm.Unlock()
-					continue
+				if out, err := toJob(0); err == nil {
+					return out, 0, run
 				}
-				detached = true
-				handedOver = true
-				gm.Unlock()
-				close(fin)
-				stopProgress()
-				run.Backgrounded = true
-				run.OutputBytes = size
-				if rerr != nil {
-					out = readFailed(rerr)
+				// No job slot: keep waiting.
+			case <-stopC:
+				stopC = nil
+				if ctx.Err() == nil && detachC != nil && fg.keep != nil && fg.keep() {
+					out, err := toJob(timeoutS)
+					if err == nil {
+						return out, 0, run
+					}
+					notMoved = err
 				}
-				out, run.Cut = capOutput(out, size, logPath)
-				if out != "" && out[len(out)-1] != '\n' {
-					out += "\n"
-				}
-				return out + fmt.Sprintf("[moved to the background as job %d by the user, so the turn can go on: it keeps running, and its output so far is above. You are told when it exits, even if your turn has ended by then. Carry on with work that does not need its result, or end your turn; do not `studio-agent job wait %d` on it unless nothing else can go on. `studio-agent job stop %d` stops it.]", id, id, id), 0, run
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			}
 		}
-		close(fin)
 	}
 	stopProgress()
 
@@ -183,7 +181,11 @@ func runBash(ctx context.Context, command, cwd, first string, b *box, timeoutS i
 		status, exit = "[stopped: the turn was cancelled; the command was killed]", -1
 		run.Cancelled = true
 	case runCtx.Err() == context.DeadlineExceeded:
-		status, exit = fmt.Sprintf("[timed out after %ds; the command was killed. Set timeout_s for longer work.]", timeoutS), -1
+		killed := "the command was killed"
+		if notMoved != nil {
+			killed += " with the sub-agent at work in it, which could not go on in the background: " + notMoved.Error()
+		}
+		status, exit = fmt.Sprintf("[timed out after %ds; %s. Set timeout_s for longer work.]", timeoutS, killed), -1
 		run.TimedOut = true
 	case runErr != nil:
 		var ee *exec.ExitError
