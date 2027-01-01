@@ -1601,26 +1601,32 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	s.ensureHelpers()
 	defer func() { s.noHelpers = "" }()
 	defer s.settleHelpers()
-	// What background jobs said while the agent was idle comes with the prompt.
+	// What happened while the agent was idle comes with the prompt, in messages
+	// of its own before it: the harness's words in one block with the person's
+	// can make the model doubt who wrote the request.
 	request := text
 	s.noteAsk(text, ev.Person)
+	var notes []string
 	if note := s.jobNote(); note != "" {
-		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 		if strings.HasPrefix(request, "[harness]") {
-			// The harness line says nothing: the summary keeps what the news needs.
+			// The harness started this turn for the news. Its line says
+			// nothing: the summary keeps what the news needs.
+			text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
 			request = note
+		} else {
+			notes = append(notes, note)
 		}
 	}
-	if note := s.undoneNote(); note != "" {
-		text = strings.TrimRight(text, "\n") + "\n\n" + note
-	}
-	if note := s.typedNote(); note != "" {
-		text = strings.TrimRight(text, "\n") + "\n\n" + strings.TrimRight(note, "\n")
-	}
+	notes = append(notes, s.undoneNote(), s.typedNote())
 	s.compactIdle(ctx, request, ev)
 	s.checkTrim(ctx)
 	s.autoSubPending = ""
 	s.autoSubOffered.Store(false)
+	for _, note := range notes {
+		if note = strings.TrimRight(note, "\n"); note != "" {
+			s.messages = append(s.messages, s.client.UserMessage(note, nil))
+		}
+	}
 	s.messages = append(s.messages, s.client.UserMessage(text, images))
 	promptFirst := s.messages[len(s.messages)-1]
 	if err := s.save(); err != nil {

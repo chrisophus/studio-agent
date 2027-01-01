@@ -42,10 +42,14 @@ func TestRunTypedNoModelCallAndModelSeesItNextTurn(t *testing.T) {
 	if _, err := s.Prompt(context.Background(), "what did that print?", nil, Events{}); err != nil {
 		t.Fatal(err)
 	}
-	last := f.Messages(0)
-	got := last[len(last)-1]
-	if !strings.Contains(got, "what did that print?") || !strings.Contains(got, "$ echo hi") || !strings.Contains(got, `\nhi`) {
-		t.Errorf("the model's first request lacks the command and its output: %s", got)
+	// The harness's account of the command is a message of its own, before the
+	// person's words.
+	msgs := f.Messages(0)
+	if len(msgs) != 2 || !strings.Contains(msgs[0], "$ echo hi") || !strings.Contains(msgs[0], `\nhi`) {
+		t.Fatalf("the model's first request lacks the command and its output: %v", msgs)
+	}
+	if !strings.Contains(msgs[1], "what did that print?") || strings.Contains(msgs[1], "[harness]") {
+		t.Errorf("the person's message: %s", msgs[1])
 	}
 }
 
