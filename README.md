@@ -261,7 +261,8 @@ starts its thinking over after each command.
   have no marks). Requests that reuse a warm prompt cache (suggestions, automatic
   recaps, warm compaction and `/join` summaries) run once the last call reports
   cached tokens (`cache_read > 0`). The transcript of a session cannot move
-  between this format and another one.
+  between this format and another one; `/model` moves such a session as a
+  handoff note (see "Driving it").
 - The price table knows only `gpt-6-luna`; give any other model a `price`, or
   its calls count as $0.
 
@@ -493,7 +494,26 @@ compact event has `"reason": "model_change"`, is charged as a driver's, and a
 moves without trimming. The response's `_meta.trim` is `{"before", "after",
 "by", "costUSD"}`, `{"skipped": "<why>"}` or `{"error": "<why>"}` (with `costUSD` when the attempt cost something); a failed trim
 (both models failed to write the note) leaves the conversation as it was and the
-move still happens. An `effort` change never trims. The choice sticks: an `auto` session the driver has
+move still happens.
+
+A move to a tier on another API (say `gpt` to `opus`, in either direction)
+cannot carry the transcript, whose items are in the API that wrote them, and is
+made as a handoff in place, whatever the context size: the session keeps its
+id and working directory; the outgoing model writes a provider-neutral note
+(goal, decisions, files, verified results, next steps; the cheap tier is the
+fallback); the conversation before it is copied to
+`edits/<turn>-handoff<n>.json` and the note names it; and the new tier's
+conversation starts from one message holding the note, under the system
+prompt built again for that tier. No reasoning, tool call or result is sent
+to it. The reply's `_meta.trim` has `handoff`, a sentence saying what was carried
+over (`run -resume -tier` prints it). The session reopens on the new tier
+(`handoffs` in `meta.json` counts them). Nothing changes when the note cannot be
+written, the request is cancelled, the new tier cannot be set up or the copy
+cannot be saved: the session stays on its tier with its conversation, and the
+request is refused with the reason. `_meta.trim: false` (`keep`) is refused
+across APIs, before any model is asked, since the conversation cannot be kept
+as it is. The move is never automatic: `auto` escalation stays within one API.
+An `effort` change never trims. The choice sticks: an `auto` session the driver has
 moved no longer escalates to the strong tier by itself (`tier_pinned` in
 `meta.json`). Setting `effort` overrides the tier's for the
 session, on every tier it later moves to, until set back to `default` (the

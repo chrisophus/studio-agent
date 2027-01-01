@@ -130,6 +130,9 @@ type CompactResult struct {
 	Cost    float64
 	Skipped string
 	Err     error
+	// Handoff says what a move to a tier on another API carried over; empty
+	// for any other compaction.
+	Handoff string
 }
 
 // Compact compacts the conversation now, whatever the context level, as

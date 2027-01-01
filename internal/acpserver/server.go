@@ -941,6 +941,9 @@ func (s *server) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 			t = map[string]any{"skipped": trimmed.Skipped}
 		case trimmed.By != "":
 			t = map[string]any{"before": trimmed.Before, "after": trimmed.After, "by": trimmed.By, "costUSD": trimmed.Cost}
+			if trimmed.Handoff != "" {
+				t["handoff"] = trimmed.Handoff
+			}
 		}
 		if t != nil {
 			resp.Meta = meta(map[string]any{"trim": t})
