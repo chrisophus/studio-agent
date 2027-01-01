@@ -610,7 +610,7 @@ export class Client extends Read {
       case 'recap': this.recap(); break;
       case 'background': this.background(); break;
       case 'jobs':
-        if (rest && rest !== 'all') main.note('usage: /jobs [all]');
+        if (rest && rest !== 'all') (v || main).note('usage: /jobs [all]');
         else this.hooks.jobs?.(rest === 'all');
         break;
       case 'clear':

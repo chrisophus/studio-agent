@@ -420,3 +420,13 @@ test('/jobs and /jobs all open local web views rather than sending prompts', () 
   assert.deepEqual(did.filter(([name]) => name === 'jobs'), [['jobs', false], ['jobs', true]]);
   assert.deepEqual(sent, []);
 });
+
+test('invalid /jobs arguments show usage in the current web view', () => {
+  const { c, sent, did } = rig();
+  c.state({ subs: [{ sessionId: 'a', number: 1, state: 'running', task: 'A' }], jobs: [] });
+  c.show('a');
+  c.submit('/jobs al');
+  assert.equal(c.view('a').entries.at(-1)?.text, 'usage: /jobs [all]');
+  assert.ok(!did.some(([name]) => name === 'jobs'));
+  assert.deepEqual(sent, []);
+});
