@@ -129,7 +129,7 @@ func TestSessionModeRecorded(t *testing.T) {
 func TestPromptSaysHowToApproachWork(t *testing.T) {
 	for _, mode := range []string{ModeTask, ModeInteractive} {
 		p := systemPrompt(mode, "t.json", "img", "studio-agent", nil, false, false, nil)
-		for _, want := range []string{"show it failing", "check that it is right before building it", "look them up",
+		for _, want := range []string{"show it failing", "write a test for each rule it states", "check that it is right before building it", "look them up",
 			"$STUDIO_AGENT_SESSION/plan.md", "run `studio-agent about`", "studio-agent job start"} {
 			if !strings.Contains(p, want) {
 				t.Errorf("%s prompt lacks %q", mode, want)
