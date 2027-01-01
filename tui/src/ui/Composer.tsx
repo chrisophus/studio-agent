@@ -232,7 +232,8 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
   return (
     <box style={{ flexDirection: "column", flexShrink: 0 }} visible={focused}>
       <Menu items={shown.items} pick={pick} mark={shown.mark} width={Math.max(dims.width - 2, 20)} />
-      <box style={{ border: ["top", "bottom"], borderColor: color.rule, flexShrink: 0 }}>
+      <box style={{ flexDirection: "row", border: ["top", "bottom"], borderColor: color.rule, flexShrink: 0 }}>
+        <text fg={color.accent} style={{ width: 2, height: 1, flexShrink: 0 }}>{">"}</text>
         <textarea
           ref={input}
           focused={focused}
@@ -252,7 +253,7 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
           focusedTextColor={color.text}
           cursorColor={color.cursor}
           placeholderColor={color.dim}
-          style={{ height: Math.min(state.rows, maxRows) }}
+          style={{ height: Math.min(state.rows, maxRows), flexGrow: 1, minWidth: 0 }}
         />
       </box>
     </box>

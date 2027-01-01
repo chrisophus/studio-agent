@@ -13,12 +13,12 @@ const { rankFiles, completeFile, fileTyped } = await import("../src/files.ts")
 
 type Rig = Awaited<ReturnType<typeof rig>>
 
-/** The lines of the input: those between the last two rules. */
+/** The input text between the last two rules, without the two-column prompt gutter. */
 function inputLines(frame: string): string[] {
   const lines = frame.split("\n")
   const rules = lines.map((l, i) => (/^─{10,}/.test(l.trim()) ? i : -1)).filter((i) => i >= 0)
   const [a, b] = rules.slice(-2)
-  return lines.slice(a! + 1, b).map((l) => l.trimEnd())
+  return lines.slice(a! + 1, b).map((l) => l.slice(2).trimEnd())
 }
 const inputIs = (r: Rig, want: string) => r.frame((f) => inputLines(f).join("\n").trim() === want)
 
@@ -166,9 +166,9 @@ test("up takes back every queued steer, oldest on top", async () => {
   await r.type("go")
   await r.frame((f) => f.includes("Working…"))
   await r.type("one")
-  await r.frame((f) => f.includes("> one"))
+  await r.frame((f) => f.includes("> one") && !inputLines(f).includes("one"))
   await r.type("two")
-  await r.frame((f) => f.includes("> two"))
+  await r.frame((f) => f.includes("> two") && !inputLines(f).includes("two"))
   r.t.mockInput.pressArrow("up")
   await r.frame(() => r.agent.got.filter((o) => o.send?.method === "_studio-agent/unsteer").length === 2)
   const asks = r.agent.got.filter((o) => o.send?.method === "_studio-agent/unsteer").map((o) => o.send)
@@ -196,7 +196,8 @@ test("a suggestion after the reply: tab takes it, and it comes back when the inp
   r.t.mockInput.pressTab()
   await inputIs(r, "run the tests")
   r.t.mockInput.pressEnter()
-  await r.frame((f) => f.includes("> run the tests"))
+  await r.frame(() => r.agent.got.some((o) => o.send?.method === "session/prompt" && o.send.params.prompt[0]?.text === "run the tests"))
+  await r.frame((f) => f.includes("> run the tests") && !inputLines(f).includes("run the tests"))
   await r.close()
 })
 

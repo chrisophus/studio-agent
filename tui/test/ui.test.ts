@@ -37,6 +37,24 @@ test("a session the hub opened: a prompt, a question, and the answer", async () 
   await r.close()
 })
 
+test("the composer has a prompt marker that is not sent with the message", async () => {
+  const r = await rig()
+  try {
+    r.agent.open()
+    await r.frame((f) => f.includes("ready"))
+    const idle = await r.frame((f) => f.includes("Message the agent"))
+    assert.match(idle, /^> Message the agent/m)
+    await r.t.mockInput.typeText("hello")
+    await r.frame((f) => /^> hello *$/m.test(f))
+    r.t.mockInput.pressEnter()
+    await r.frame(() => r.agent.got.some((o) => o.send?.method === "session/prompt"))
+    const prompt = r.agent.got.find((o) => o.send?.method === "session/prompt").send.params.prompt
+    assert.deepEqual(prompt, [{ type: "text", text: "hello" }])
+  } finally {
+    await r.close()
+  }
+})
+
 test("long permission details can be expanded and scrolled without answering", async () => {
   const r = await rig({ resume: "s1", height: 24 })
   try {
@@ -110,7 +128,7 @@ test("running commands put their status and keyboard hints together above the in
     r.say({ sessionUpdate: "usage_update", used: 5000, size: 300000, cost: { amount: 0.12 } })
     r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", status: "in_progress", rawInput: { command: "ls" } })
     const f = await r.frame((f) => f.includes("$ ls") && f.includes("$0.12"))
-    assert.match(f, /Running command · \d+s · Esc stop · Ctrl\+B background[^\n]*\n[^\n]*\nSteer the agent *\n/)
+    assert.match(f, /Running command · \d+s · Esc stop · Ctrl\+B background[^\n]*\n[^\n]*\n> Steer the agent *\n/)
     assert.match(f, /^ opus-5-5 high · \/work\/toy · context 5k\/300k · \$0\.12 *$/m)
     assert.doesNotMatch(f, /working…|no output yet|ctrl\+b backgrounds it/i)
     r.say({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" })
@@ -118,6 +136,30 @@ test("running commands put their status and keyboard hints together above the in
     assert.ok(!after.includes("Ctrl+B background"), after)
   } finally {
     await r.close()
+  }
+})
+
+test("narrow terminals keep stop, background, and details shortcuts visible", async () => {
+  for (const width of [42, 24, 14]) {
+    const r = await rig({ resume: "s1", width })
+    try {
+      r.agent.open()
+      await r.frame((f) => f.includes("ready"))
+      await r.type("go")
+      await r.frame((f) => f.includes("Esc"))
+      r.say({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking ".repeat(60) } })
+      r.say({ sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", status: "in_progress", rawInput: { command: "ls" } })
+      const frame = await r.frame((f) => f.includes("$ ls"))
+      const activity = frame.slice(frame.indexOf("$ ls"), frame.indexOf("──"))
+      assert.match(activity, /\bEsc\b/, frame)
+      assert.match(activity, /Ctrl\+B/, frame)
+      assert.match(activity, /Ctrl\+O/, frame)
+      assert.doesNotMatch(activity, /tokens/, frame)
+      r.say({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" })
+      await r.frame((f) => f.includes("Ctrl+O") && !f.includes("Ctrl+B"))
+    } finally {
+      await r.close()
+    }
   }
 })
 
