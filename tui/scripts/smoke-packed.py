@@ -67,17 +67,20 @@ def smoke(binary, tmp):
         tm("-f", "/dev/null", "new-session", "-d", "-x", "100", "-y", "28", "-s", "tui",
            "-c", str(project), "env PS1='smoke> ' sh -i")
         enter(shlex.join(cmd))
-        wait("new session", lambda s: "ready ·" in s)
+        def ready(screen):
+            return re.search(r"^ *ready(?: · Ctrl\+O (?:show|hide) details)? *$", screen, re.MULTILINE)
+
+        wait("new session", ready)
         prompt = "hello from the packaged terminal"
         enter(prompt)
-        wait("scripted reply", lambda s: "Done. That is the whole project" in s and "ready ·" in s)
+        wait("scripted reply", lambda s: "Done. That is the whole project" in s and "Worked for" in s)
         tm("send-keys", "-t", panel, "C-q")
         match = wait("detach", lambda s: re.search(r"session: (\d{8}-\d{6}-[0-9a-f]+), still running", s))
         sid = match[1]
         holder = tmp / "home" / "sessions" / sid / "agent.json"
         original = json.loads(holder.read_text())["pid"]
         enter(shlex.join([*cmd, "-resume", sid]))
-        wait("resumed transcript", lambda s: prompt in s and "Done. That is the whole project" in s and "ready ·" in s)
+        wait("resumed transcript", lambda s: prompt in s and "Done. That is the whole project" in s and ready(s))
         assert json.loads(holder.read_text())["pid"] == original, "resume did not join the same agent"
         tm("send-keys", "-t", panel, "C-d")
         wait("stop", lambda s: f"session: {sid} (continue with -resume {sid})" in s)
