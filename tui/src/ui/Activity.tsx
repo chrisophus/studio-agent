@@ -16,7 +16,7 @@ export function tokens(chars: number): string {
 }
 
 /** One line on what goes on now: the turn under way and how long it has run, or how long the last one took. */
-export function Activity({ working, waits, label, name, chars = 0 }: { working: boolean; waits: boolean; label: string; name: string; chars?: number }) {
+export function Activity({ working, waits, label, name, canStop, canBackground, detailsHint, chars = 0 }: { working: boolean; waits: boolean; label: string; name: string; canStop: boolean; canBackground: boolean; detailsHint: string; chars?: number }) {
   const [now, setNow] = useState(Date.now())
   const since = useRef(0)
   const last = useRef("")
@@ -35,7 +35,7 @@ export function Activity({ working, waits, label, name, chars = 0 }: { working: 
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [working])
-  let text = last.current
+  let text = label === "ready" && last.current ? last.current : [name, label].filter(Boolean).join(" · ")
   let fg = color.dim
   if (waits) {
     text = "? Waiting for your answer"
@@ -43,8 +43,10 @@ export function Activity({ working, waits, label, name, chars = 0 }: { working: 
   } else if (working) {
     const ran = Math.max(now - since.current, 0)
     const verb = label && label !== "working…" ? label[0]!.toUpperCase() + label.slice(1) : "Working…"
-    text = `${frames[Math.floor(ran / 1000) % frames.length]} ${name ? name + " " : ""}${verb} (${took(ran)}${tokens(chars - from.current)} · esc stops)`
+    const actions = [canStop ? "Esc stop" : "", canBackground ? "Ctrl+B background" : ""].filter(Boolean)
+    text = [`${frames[Math.floor(ran / 1000) % frames.length]} ${name ? name + " · " : ""}${verb}`, took(ran), ...actions].join(" · ") + tokens(chars - from.current)
     fg = color.work
   }
-  return <text fg={fg} style={{ paddingLeft: 1, height: 1, flexShrink: 0 }}>{text}</text>
+  if (detailsHint) text = [text, detailsHint].filter(Boolean).join(" · ")
+  return <text fg={fg} wrapMode="none" truncate style={{ paddingLeft: 1, height: 1, flexShrink: 0 }}>{text}</text>
 }

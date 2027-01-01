@@ -72,7 +72,7 @@ test("/agents lists the sub-agents and jobs; enter shows one, /main goes back", 
   await r.frame((f) => f.includes("› main") && f.includes("agent 1 · working · $0.01 · look around") && f.includes("job 3 · running · 12s · make test") && f.includes("1 finished job (/jobs all)"))
   r.t.mockInput.pressArrow("down")
   r.t.mockInput.pressEnter()
-  await r.frame((f) => f.includes("agent 1 · working") && !f.includes("› main"))
+  await r.frame((f) => f.includes("agent 1 · Working…") && !f.includes("› main"))
   assert.equal(r.link.client.shown, "a1")
   // The session's commands are main's.
   await r.type("/compact")
@@ -162,7 +162,7 @@ test("a ! line runs a command; while the session works it stays in the input", a
   await r.frame((f) => f.includes("the session is working; run the command when it is done") && f.includes("!pwd"))
   assert.equal(r.agent.got.filter((o) => o.send?.method === "_studio-agent/run").length, 1)
   r.agent.answer("_studio-agent/run", { output: "x", exit: 0 })
-  await r.frame((f) => f.includes("ready"))
+  await r.frame((f) => f.includes("Worked for") && !f.includes("Esc stop"))
   await r.close()
 })
 

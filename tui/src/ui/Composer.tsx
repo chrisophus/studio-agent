@@ -237,7 +237,7 @@ export function Composer({ ctx, focused, handle, sent, scroll }: { ctx: Ctx; foc
           ref={input}
           focused={focused}
           initialValue={link.draft}
-          placeholder={sug ? sug + "   (tab to use)" : client.placeholder + (client.takes ? " (enter sends, shift+enter or alt+enter adds a line)" : "")}
+          placeholder={sug ? sug + "   (tab to use)" : client.placeholder + (client.takes && !client.cur?.busy ? " (enter sends, shift+enter or alt+enter adds a line)" : "")}
           keyBindings={inputKeys}
           onSubmit={submit}
           onKeyDown={onKey}

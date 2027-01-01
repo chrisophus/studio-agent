@@ -101,21 +101,24 @@ export function App({ link, quit }: AppProps) {
 
   const chips = client.chips
   const last = entries[entries.length - 1]
+  const label = status.now.at(-1) ?? ""
+  const detailsHint = !boxed && rows.some((r) => r.fold || r.entry?.kind === "call") ? `Ctrl+O ${expanded ? "hide" : "show"} details` : ""
+  const runningCommand = !!v?.busy && entries.some((e) => e.kind === "call" && !!e.command && e.status === "running")
   return (
     <box style={{ flexDirection: "column", height: "100%" }}>
       <scrollbox ref={scroll} stickyScroll stickyStart="bottom" style={{ flexGrow: 1, flexShrink: 1, contentOptions: { paddingLeft: 1, paddingRight: 1 } }}>
         {rows.map((r) =>
           r.entry ? (
-            <EntryView key={r.entry.id} entry={r.entry} open={expanded} style={style} cwd={client.cwd} live={r.entry === last && !!v?.busy} where={dirs.get(r.entry.id)} main={!v || v.sid === client.sid} />
+            <EntryView key={r.entry.id} entry={r.entry} open={expanded} style={style} cwd={client.cwd} live={r.entry === last && !!v?.busy} where={dirs.get(r.entry.id)} />
           ) : expanded ? (
-            r.fold.map((e) => <EntryView key={e.id} entry={e} open style={style} cwd={client.cwd} where={dirs.get(e.id)} main={!v || v.sid === client.sid} />)
+            r.fold.map((e) => <EntryView key={e.id} entry={e} open style={style} cwd={client.cwd} where={dirs.get(e.id)} />)
           ) : (
             <FoldLine key={"f" + r.fold[0]!.id} line={r.line} />
           ),
         )}
         {over !== "" && <text fg={color.bad} style={{ marginTop: 1 }}>{"error: " + over + (link.stderr() ? "\n" + link.stderr().split("\n").slice(-8).join("\n") : "")}</text>}
       </scrollbox>
-      <Activity key={client.sid} working={status.working} waits={!!question} label={status.now[status.now.length - 1] ?? ""} chars={streamed(v)} name={v && v.sid !== client.sid ? v.name : ""} />
+      <Activity key={client.sid} working={status.working} waits={!!question} label={label === "working…" && runningCommand ? "running command" : label} canStop={!boxed && !!v?.busy} canBackground={!boxed && runningCommand && v?.sid === client.sid} detailsHint={detailsHint} chars={streamed(v)} name={v && v.sid !== client.sid ? v.name : ""} />
       {flash !== "" && <text fg={color.warn} style={{ paddingLeft: 1, flexShrink: 0 }}>{flash}</text>}
       {quitting ? (
         <QuitBox client={client} quit={quit} close={() => setQuitting(false)} />
@@ -125,8 +128,8 @@ export function App({ link, quit }: AppProps) {
         <Overlay ctx={ctx} state={overlay} close={() => setOverlay({ kind: "none" })} />
       ) : null}
       <Composer ctx={ctx} focused={!boxed} handle={input} sent={toEnd} scroll={(n) => scroll.current?.scrollBy(n)} />
-      <text fg={color.dim} style={{ paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
-        {[...status.now, status.model, shortDir(client.cwd), status.numbers.length ? "context " + status.numbers.join(" · ") : ""].filter(Boolean).join(" · ")}
+      <text fg={color.dim} wrapMode="none" truncate style={{ paddingLeft: 1, paddingRight: 1, flexShrink: 0 }}>
+        {[status.model, shortDir(client.cwd), status.numbers.length ? "context " + status.numbers.join(" · ") : ""].filter(Boolean).join(" · ")}
       </text>
       {chips.length > 0 && (
         <text fg={color.dim} style={{ paddingLeft: 1, flexShrink: 0 }}>
