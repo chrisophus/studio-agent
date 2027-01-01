@@ -12,14 +12,19 @@ import (
 
 // What compactIdle does, in tokens of context and in time.
 const (
+	// compactDefault is the context at which Anthropic's own compaction starts
+	// when it is given no trigger. The four levels below were 20k, 30k, 60k and
+	// 100k. None has a measurement on the current models, so they start from
+	// the API's value, which is not measured here yet either.
+	compactDefault = 150_000
 	// idleMin: below this nothing is worth a summary call.
-	idleMin = 20_000
+	idleMin = compactDefault
 	// idleWarmMin: a warm cache is only given up for a topic change above this.
-	idleWarmMin = 30_000
+	idleWarmMin = compactDefault
 	// idleRelatedMin: a cold cache and a related request compact above this.
-	idleRelatedMin = 60_000
+	idleRelatedMin = compactDefault
 	// idleFailOpen: when the decision model fails, a cold cache above this compacts.
-	idleFailOpen = 100_000
+	idleFailOpen = compactDefault
 	// idleUnrelated: the request continues the work when p is at least this.
 	idleUnrelated = 0.3
 	// idleMargin: the cache counts as cold this long before its TTL ends,

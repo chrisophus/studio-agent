@@ -1061,11 +1061,11 @@ Two questions go to the decision model in one call: is the request a
 continuation of the recent messages, and does it ask for any work at all
 (event `idle_compact` with `p_related` and `p_task`)? A request about
 something else (below 0.3) that asks for work (0.5 or more) compacts keeping
-the last 2 turns, at 20k tokens or more
-(cache cold) or 30k or more (cache warm). A request that asks for nothing, a
+the last 2 turns, at 150k tokens or more, the level at which the API's own
+compaction starts by default. A request that asks for nothing, a
 greeting or a test message, counts as related, so it does not throw away the
-work before it. A related request after a cold cache compacts, keeping 6 turns, at 60k or more. When the decision model
-fails, a cold cache compacts at 100k or more. The new request is given to the
+work before it. A related request after a cold cache compacts, keeping 6 turns, at the same level. When the decision model
+fails, a cold cache at that level still compacts. The new request is given to the
 summary as what to keep, the compact event has `reason` `topic` or `idle`,
 and the conversation is saved first like any compaction. Set
 `"no_idle_compact": true` to turn it off.
