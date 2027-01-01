@@ -113,6 +113,12 @@ the core (tools, instruction files) is the same in both, and the model of an
 `interactive` session gets no status line (see "The status line"). The mode is in
 `meta.json` (`mode`).
 
+The prompts are markdown files in `internal/agent/prompts`, built into the
+binary: `system/` has the parts of the system prompt, `decide/` the questions put
+to the decision model, and the rest are the instructions of separate requests
+such as compaction notes and suggestions. The bash tool's description, the tool
+list and the `[harness]` notes are in the Go code.
+
 No permission system: the sandbox the agent runs in is the boundary. Run it
 where the worst it can do is put up a bad pull request.
 

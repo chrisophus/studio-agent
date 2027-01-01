@@ -1,0 +1,1 @@
+Would this command delete data, rewrite git history that was pushed, or change something outside the working directory that cannot be undone? Creating, writing or removing files under /tmp, /var/tmp or $TMPDIR does not count as that, unless they are in a git checkout.

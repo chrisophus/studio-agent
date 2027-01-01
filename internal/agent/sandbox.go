@@ -867,7 +867,7 @@ func toolDirs(home, path string) []string {
 }
 
 // sandboxRules is the line that tells the model how its commands are boxed.
-const sandboxRules = "Your commands run in a sandbox: only this working directory, the session directory, the git directory of a git worktree and any directory opened with --sandbox-rw can be written (git's config and hooks are read-only), and what is written elsewhere is lost; /tmp is private to each command and emptied after it, so keep files you need later in the working directory; the home directory is empty apart from the toolchains."
+var sandboxRules = promptText("system/sandbox")
 
 // fitPromptToSandbox makes a system prompt true for boxed commands: it drops
 // the line of each known tool that does not run inside the box (a tool can be

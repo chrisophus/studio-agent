@@ -4,8 +4,8 @@
 # -race on every pull request and catches the rest; this hook does not try to. A push that changes
 # no Go code takes a second. One that does runs gofmt, go vet, go build, scripts/dupl.sh and (when it is installed)
 # golangci-lint over the module, and
-# plain `go test` of the packages with a changed file (a file under a package's testdata counts for
-# it; a file under bench/ for every bench package). Packages that only depend on a changed one are
+# plain `go test` of the packages with a changed file (a file under a package's testdata or prompts
+# counts for it; a file under bench/ for every bench package). Packages that only depend on a changed one are
 # left to CI. PRE_PUSH_FULL=1 runs `go test -race ./...` instead, as CI does.
 #
 # Sandbox Studio runs this hook as a check (.sandbox/sandbox.yaml, checks: hooks).
@@ -70,7 +70,7 @@ go=0 scripts=() full=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case "$f" in
-    *.go | go.mod | go.sum | */testdata/* | bench/*) go=1 ;;
+    *.go | go.mod | go.sum | */testdata/* | */prompts/* | bench/*) go=1 ;;
   esac
   case "$f" in
     *.sh | .githooks/*) [ -f "$f" ] && scripts+=("$f") ;;
@@ -118,6 +118,7 @@ changed_packages() {
   while IFS= read -r f; do
     case "$f" in
       */testdata/*) d="${f%%/testdata/*}" ;;
+      */prompts/*) d="${f%%/prompts/*}" ;;
       bench/*) go list ./bench/...; continue ;;
       *.go) d="$(dirname "$f")" ;;
       *) continue ;;

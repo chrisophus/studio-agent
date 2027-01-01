@@ -1,0 +1,1 @@
+Another model takes over this conversation next. Write what it needs to continue without asking again: the task, decisions and their reasons, what was done and verified, what is still open, and exact file paths, commands and names.

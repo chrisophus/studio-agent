@@ -54,7 +54,7 @@ func (c TierChoice) String() string {
 	return fmt.Sprintf("[tier] %s (large, open-ended or high-risk task: p=%.2f, threshold %.2f)", c.Tier, c.P, c.Threshold)
 }
 
-const largeTaskQuestion = "This is a task given to a coding agent. Is the task large, open-ended or high risk: a change that spans many files or places, has open design choices, is hard to undo, or needs deep investigation?"
+var largeTaskQuestion = promptText("decide/large-task")
 
 // failuresToEscalate is how many times one command may fail in a prompt before
 // an auto session moves to the strong tier.

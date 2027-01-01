@@ -12,19 +12,11 @@ import (
 
 // suggestAsk is the instruction of a suggestion, after Claude Code's prompt
 // suggestions: the model guesses the user's next message, not its own advice.
-const suggestAsk = `[harness] SUGGESTION MODE. Do not run any command and do not continue the work. Guess what the user will most likely type next to you, the agent, in this session.
-
-Predict what THEY would type, not what you think they should do. The test: would they think "I was just about to type that"?
-
-Good guesses follow from the conversation: after code was written, "run the tests"; after a fix, "try it out"; after you offered options, the option they would pick; after you asked to go on, "yes" or "go ahead"; after work is done and checked, "commit this" or "push it". After an error or a misunderstanding, say nothing: let them assess.
-
-Never suggest praise or thanks, a question to them, something only you would say ("Let me…", "I'll…", "Here's…"), or a new idea they did not ask for. If the next step is not obvious, or could be unsafe, say nothing.
-
-Format: 2 to 12 words, in the user's own style and language. Reply with ONLY the suggestion, no quotes or explanation, or with nothing at all.`
+var suggestAsk = promptText("suggest")
 
 // recapAsk is the instruction of a recap, after Claude Code's session recap:
 // what the person sees when they come back to the session.
-const recapAsk = `[harness] RECAP MODE. Do not run any command and do not continue the work. The user stepped away and is coming back. Recap in under 40 words, 1-2 plain sentences, no markdown. Lead with the overall goal and current task, then the one next action. Skip root-cause narrative, fix internals, secondary to-dos, and tangents.`
+var recapAsk = promptText("recap")
 
 // suggestMaxTokens caps a suggestion's or a recap's output, thinking included.
 const suggestMaxTokens = 2048

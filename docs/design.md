@@ -545,7 +545,7 @@ compares the gate with what a real bash does to an existing file.
 ## Review rule: a check's Ask text
 
 A pull request that edits the `Ask` text of a check in `DefaultChecks`
-(internal/agent/checks.go) must list in its description the claim kinds the
+(the `internal/agent/prompts/decide/check-*.md` files) must list in its description the claim kinds the
 question covers (for `tests_unverified`: tests, build, vet, lint, CI) and name
 the bench cases in `bench/checks/cases` that flag and that do not flag each
 kind. A case says which kinds it is for in its optional `claims` list (flagged:

@@ -11,22 +11,18 @@ import (
 // Harnesses" (arXiv 2612.02442, Appendix B): say what the loop does and
 // decide nothing else. What follows it are facts about this environment, and
 // one paragraph on approach (approachPrompt).
-const taskPrompt = `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Near the context limit or between prompts, it may replace older turns with a summary. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible.`
+var taskPrompt = promptText("system/task")
 
-const interactivePrompt = `You are an agent working with a person, who can see your work and interrupt it. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Near the context limit or between prompts, it may replace older turns with a summary. How you approach the request and how you use your context are yours to manage. Ask when the request is ambiguous or before something hard to undo; otherwise carry on.`
+var interactivePrompt = promptText("system/interactive")
 
-const contextPrompt = `
-
-Tool: bash; calls made in one reply run at the same time.
-
-Your editable context is stored in %[1]s. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as %[2]s to %[1]s; you will see it on the next turn.
-
-`
+var contextPrompt = promptText("system/context")
 
 // The two modes differ in what the framework adds after a command round (see
 // modelFooter).
-const taskLine = `After each turn the framework appends one line with the turn number, tokens and cost so far, and elapsed time, and the time and the money left when the driver has set a limit for the turn. `
-const interactiveLine = `Text that starts with [harness] is the framework's, not the person's. It is added when there is something to tell you, such as news of a background job, or the context, the time or the money nearing its limit. `
+var (
+	taskLine        = promptText("system/task-line")
+	interactiveLine = promptText("system/interactive-line")
+)
 
 // approachPrompt says how to approach five kinds of work. Kept sessions
 // showed the agent opening every task the same way: it never showed a bug
@@ -39,9 +35,7 @@ const interactiveLine = `Text that starts with [harness] is the framework's, not
 // it Sonnet 5.5 wrote tests of its own in 4 of 18 runs and passed 13; all 5
 // failures accepted a value the spec rejects by name. With it, given as the
 // config's instructions, it wrote tests in all 18 and passed all 18.
-const approachPrompt = `
-
-How to approach the work: for a reported bug, first show it failing (a test or a command), then show the same check passing after the fix. When you implement a spec, write a test for each rule it states, and run them before you finish. For a proposed fix or design, check that it is right before building it, and say so if it is not. When the work depends on facts outside the repository (APIs, versions, current practice), look them up and say where. For work over many steps or files, keep a plan in $%[1]s/plan.md and update it as you go: it outlasts context trims and restarts. For questions about yourself or this environment, run ` + "`%[2]s about`" + `.`
+var approachPrompt = promptText("system/approach")
 
 // previousPrompt is said to a session that continues an earlier one
 // (Options.Previous). A driver starts a fresh session for a later round of the
@@ -49,11 +43,11 @@ How to approach the work: for a reported bug, first show it failing (a test or a
 // again; the earlier one stays on disk to be read from, not carried. It names
 // the directory through PreviousEnv, as transcriptRef does, so the prompt is
 // the same for every such session.
-const previousPrompt = `This session continues an earlier one, which is not in your context. Its directory is $%[1]s: transcript.json is that conversation, out/ holds each command's full output and edits/ the conversation before each of its transcript edits. The request and notes you are given say where the work stands; when you need something they leave out, read just that from the earlier session (grep, or jq on the transcript), not the whole transcript.`
+var previousPrompt = promptText("system/previous")
 
-const taskEnd = `When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`
+var taskEnd = promptText("system/task-end")
 
-const interactiveEnd = `A reply without a tool call hands the turn back to the person; it does not end anything, so say what you did and what you need from them.`
+var interactiveEnd = promptText("system/interactive-end")
 
 // Prompt modes. A driver picks one for a session; ModeTask is the default.
 const (
@@ -110,9 +104,9 @@ func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, 
 		head, line, end = interactivePrompt, interactiveLine, interactiveEnd
 	}
 	b.WriteString(head)
+	b.WriteString("\n\n")
 	fmt.Fprintf(&b, contextPrompt, transcriptPath, imagePart)
-	b.WriteString(line)
-	b.WriteString(end)
+	b.WriteString("\n\n" + line + " " + end)
 
 	b.WriteString("\n\nAlso on PATH in this environment:\n")
 	path := commandPath()
@@ -137,7 +131,7 @@ func systemPrompt(mode, transcriptPath, imagePart, self string, tiers []string, 
 	if len(mcp) > 0 {
 		fmt.Fprintf(&b, "- %[1]s mcp list [server] / mcp call <server> <tool> '<json>': tools of MCP servers (%[2]s); list shows each tool's input schema.\n", self, strings.Join(mcp, ", "))
 	}
-	b.WriteString("What these calls cost is included in the line the framework appends.")
+	b.WriteString("What these calls cost is included in the line the framework appends.\n\n")
 	fmt.Fprintf(&b, approachPrompt, SessionEnv, self)
 
 	for _, e := range extra {
