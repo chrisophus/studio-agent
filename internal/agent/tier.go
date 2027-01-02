@@ -34,8 +34,8 @@ type TierChoice struct {
 	From string `json:"from,omitempty"`
 	// Reason is "start", or "escalate: ..." for a move.
 	Reason string `json:"reason,omitempty"`
-	// P is the decision model's probability that the task is large,
-	// open-ended or high risk.
+	// P is the decision model's probability that a mistake in the task is
+	// both likely and costly.
 	P         float64 `json:"p"`
 	Threshold float64 `json:"threshold"`
 	// Error is set when the decision model failed and the session started on
@@ -51,7 +51,7 @@ func (c TierChoice) String() string {
 	case c.Error != "":
 		return fmt.Sprintf("[tier] %s (the decision model failed: %s)", c.Tier, c.Error)
 	}
-	return fmt.Sprintf("[tier] %s (large, open-ended or high-risk task: p=%.2f, threshold %.2f)", c.Tier, c.P, c.Threshold)
+	return fmt.Sprintf("[tier] %s (mistake likely and costly: p=%.2f, threshold %.2f)", c.Tier, c.P, c.Threshold)
 }
 
 var largeTaskQuestion = promptText("decide/large-task")

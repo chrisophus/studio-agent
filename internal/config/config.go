@@ -49,9 +49,9 @@ type Decision struct {
 	// is destructive before the client is asked (see Config.Confirm). Zero
 	// means 0.7.
 	ConfirmThreshold float64 `json:"confirm_threshold,omitempty"`
-	// AutoStrongThreshold is how sure the decision model must be that a task
-	// is large, open-ended or high-risk before a session started with tier
-	// "auto" starts on the strong tier. Zero means 0.7.
+	// AutoStrongThreshold is how sure the decision model must be that a
+	// mistake in the task is both likely and costly before a session started
+	// with tier "auto" starts on the strong tier. Zero means 0.7.
 	AutoStrongThreshold float64 `json:"auto_strong_threshold,omitempty"`
 	// AutoEscalateTurns is how many model turns one prompt of an "auto"
 	// session may take on the medium tier before it moves to strong. Zero
