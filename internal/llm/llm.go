@@ -671,10 +671,14 @@ func noKeyError(m Model, e *APIError) *APIError {
 
 // InvalidHistoryHint follows the API's refusal of the conversation's tool-call
 // pairing: no retry or repair made it valid, so the conversation needs a
-// different start.
+// different start. It names only slash commands that the terminal app and the
+// web page both have and that help here: /compact summarizes the older turns
+// (so it helps when the broken pair is not in the last few it keeps) and
+// /clear starts a new session. /undo puts back files, not the conversation,
+// and a fork copies the whole conversation, so neither is named.
 const InvalidHistoryHint = "The conversation's tool calls and results no longer match, and the harness could not repair it. " +
-	"Compact the session (_studio-agent/compact) if the broken pair is before the last turns it keeps, " +
-	"or start a new session (session/new) and paste in what it needs; a fork (session/fork) from before the edit keeps the earlier turns."
+	"Type /compact to summarize the older turns (this helps when the broken part is not in the last few turns, which it keeps), " +
+	"or /clear to start a new session in this directory and paste in what it needs."
 
 func (e *APIError) Error() string {
 	if e.NoKey != "" {

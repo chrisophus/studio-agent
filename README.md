@@ -589,9 +589,11 @@ whose call is missing becomes a user note that keeps its text, and a call
 without a result gets one saying none was recorded. These are added only
 between stored entries, before the next entry that is not a tool result, never
 inside one reply, so the newest prompt stays last. Nothing is dropped. When the
-API still refuses the pairing, the error adds how to go on: compact the session
-(`_studio-agent/compact`), start a new one (`session/new`), or fork from before
-the edit (`session/fork`).
+API still refuses the pairing, the error adds how to go on, in commands a person
+can type in the terminal app and the web page: `/compact` (it summarizes the
+older turns, so it helps when the broken part is not in the last few it keeps)
+or `/clear` (a new session). `/undo` puts back files, not the conversation, and
+a fork copies the whole broken conversation, so the hint names neither.
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the

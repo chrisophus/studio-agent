@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -614,5 +616,48 @@ func TestPairingRefusalNamesRecovery(t *testing.T) {
 	other := NewAPIError(400, `{"error":{"message":"bad"}}`, "")
 	if strings.Contains(other.Error(), InvalidHistoryHint) {
 		t.Errorf("hint on an unrelated 400: %s", other)
+	}
+}
+
+// The hint is for a person: it names no protocol call, and every slash
+// command in it is one the terminal app and the web page both have.
+func TestInvalidHistoryHintIsForAPerson(t *testing.T) {
+	for _, call := range []string{"_studio-agent/", "session/", "_meta"} {
+		if strings.Contains(InvalidHistoryHint, call) {
+			t.Errorf("the hint names a protocol call (%s): %s", call, InvalidHistoryHint)
+		}
+	}
+	tui, err := os.ReadFile("../../tui/src/commands.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := regexp.MustCompile(`const order = \[([^\]]*)\]`).FindSubmatch(tui)
+	if order == nil {
+		t.Fatal("no command list in tui/src/commands.ts")
+	}
+	inTUI := map[string]bool{}
+	for _, m := range regexp.MustCompile(`"([a-z]+)"`).FindAllSubmatch(order[1], -1) {
+		inTUI[string(m[1])] = true
+	}
+	web, err := os.ReadFile("../../cmd/studio-agent-web/web/core/client.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := regexp.MustCompile(`(?s)export const commands = \[(.*?)\n\];`).FindSubmatch(web)
+	if list == nil {
+		t.Fatal("no command list in the web client")
+	}
+	inWeb := map[string]bool{}
+	for _, m := range regexp.MustCompile(`name: '([a-z]+)'`).FindAllSubmatch(list[1], -1) {
+		inWeb[string(m[1])] = true
+	}
+	cmds := regexp.MustCompile(`(?:^|\s)/([a-z]+)`).FindAllStringSubmatch(InvalidHistoryHint, -1)
+	if len(cmds) == 0 {
+		t.Fatal("the hint names no command")
+	}
+	for _, m := range cmds {
+		if !inTUI[m[1]] || !inWeb[m[1]] {
+			t.Errorf("/%s is not a command of both clients (terminal %v, web %v)", m[1], inTUI[m[1]], inWeb[m[1]])
+		}
 	}
 }
