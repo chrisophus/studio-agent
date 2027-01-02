@@ -502,7 +502,10 @@ made as a handoff in place, whatever the context size: the session keeps its
 id and working directory; the outgoing model writes a provider-neutral note
 (goal, decisions, files, verified results, next steps; the cheap tier is the
 fallback); the conversation before it is copied to
-`edits/<turn>-handoff<n>.json` and the note names it; and the new tier's
+`edits/<turn>-handoff<n>.json` and the note names it (each snapshot in `edits`
+has a `.api` file naming the wire format it is in, so copy mode reads it
+right after a switch; one without it is read in the format of the tier the
+session was on when it left it); and the new tier's
 conversation starts from one message holding the note, under the system
 prompt built again for that tier. No reasoning, tool call or result is sent
 to it. The reply's `_meta.trim` has `handoff`, a sentence saying what was carried

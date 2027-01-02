@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -246,4 +247,95 @@ func TestHandoffWithNothingToCarry(t *testing.T) {
 		t.Fatalf("tier %s, %+v, %v", s.Tier(), res, err)
 	}
 	promptText1(t, s, "go")
+}
+
+// compactSnapshot saves the conversation as a compaction does, in the
+// format of the tier the session is on.
+func compactSnapshot(t *testing.T, s *Session) {
+	t.Helper()
+	if s.saveConversation(s.messages, fmt.Sprintf("-compact%d", s.Meta.Compactions+1)) == "" {
+		t.Fatal("could not save the snapshot")
+	}
+}
+
+// archiveHasCommand fails unless some archived snapshot holds the command as a
+// command block with its output folded into it.
+func archiveHasCommand(t *testing.T, s *Session, command string, snapshots int) {
+	t.Helper()
+	archive, err := s.CopyArchive()
+	if err != nil || len(archive) != snapshots {
+		t.Fatalf("archive: %d snapshots (want %d), %v", len(archive), snapshots, err)
+	}
+	for _, blocks := range archive {
+		for _, b := range blocks {
+			if b.Kind == "call" && b.Command == "$ "+command && b.Fold == "output" && strings.Contains(b.Text, "\n"+strings.TrimPrefix(command, "echo ")+"\n") {
+				return
+			}
+		}
+	}
+	t.Errorf("no %q command with its output in %+v", command, archive)
+}
+
+// The copy archive reads each snapshot in the format of the tier that wrote
+// it: a compaction's, and the handoff's, on either side of a switch and after
+// switching back and reopening.
+func TestCopyArchiveAcrossHandoffs(t *testing.T) {
+	ctx := context.Background()
+	t.Run("gpt first", func(t *testing.T) {
+		gpt := &responsesFake{commands: []string{"echo PRESWITCH"}, reply: "NOTE"}
+		opus := fakellm.New(t, fakellm.Step{Commands: []string{"echo ONOPUS"}}, fakellm.Step{Text: "ok"}, fakellm.Step{Text: "NOTE"}, fakellm.Step{Text: "NOTE"})
+		s := crossSession(t, "gpt", gpt, opus)
+		promptText1(t, s, "work")
+		compactSnapshot(t, s)
+		archiveHasCommand(t, s, "echo PRESWITCH", 1)
+		if _, err := s.SetTier(ctx, "opus", true); err != nil {
+			t.Fatal(err)
+		}
+		archiveHasCommand(t, s, "echo PRESWITCH", 2)
+		promptText1(t, s, "more")
+		if _, err := s.SetTier(ctx, "gpt", true); err != nil {
+			t.Fatal(err)
+		}
+		archiveHasCommand(t, s, "echo PRESWITCH", 3)
+		archiveHasCommand(t, s, "echo ONOPUS", 3)
+		dir := s.Dir
+		s.Close()
+		again, err := LoadForWrite(s.cfg, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer again.Close()
+		archiveHasCommand(t, again, "echo PRESWITCH", 3)
+		archiveHasCommand(t, again, "echo ONOPUS", 3)
+	})
+	t.Run("opus first", func(t *testing.T) {
+		gpt := &responsesFake{reply: "NOTE"}
+		opus := fakellm.New(t, fakellm.Step{Commands: []string{"echo PRESWITCH"}}, fakellm.Step{Text: "ok"}, fakellm.Step{Text: "NOTE"}, fakellm.Step{Text: "NOTE"})
+		s := crossSession(t, "opus", gpt, opus)
+		promptText1(t, s, "work")
+		compactSnapshot(t, s)
+		if _, err := s.SetTier(ctx, "gpt", true); err != nil {
+			t.Fatal(err)
+		}
+		archiveHasCommand(t, s, "echo PRESWITCH", 2)
+	})
+	t.Run("snapshots from before the marks", func(t *testing.T) {
+		gpt := &responsesFake{commands: []string{"echo PRESWITCH"}, reply: "NOTE"}
+		opus := fakellm.New(t, fakellm.Step{Text: "ok"})
+		s := crossSession(t, "gpt", gpt, opus)
+		promptText1(t, s, "work")
+		compactSnapshot(t, s)
+		marks, _ := filepath.Glob(filepath.Join(s.Dir, "edits", "*.api"))
+		if len(marks) != 1 {
+			t.Fatalf("marks: %v", marks)
+		}
+		if err := os.Remove(marks[0]); err != nil {
+			t.Fatal(err)
+		}
+		archiveHasCommand(t, s, "echo PRESWITCH", 1)
+		if _, err := s.SetTier(ctx, "opus", true); err != nil {
+			t.Fatal(err)
+		}
+		archiveHasCommand(t, s, "echo PRESWITCH", 2)
+	})
 }

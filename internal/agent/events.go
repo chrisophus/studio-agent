@@ -387,9 +387,25 @@ func (s *Session) saveBeforeEdit(messages []json.RawMessage) string {
 
 // saveConversation writes messages to edits/<turn><suffix>.json.
 func (s *Session) saveConversation(messages []json.RawMessage, suffix string) string {
+	return s.saveConversationAs(messages, suffix, s.wireNow())
+}
+
+// wireNow is the wire format of the session's current tier.
+func (s *Session) wireNow() string {
+	return wireFormat(s.cfg.Tiers[s.Meta.Tier].API)
+}
+
+// saveConversationAs is saveConversation for messages in the wire format api.
+// The format goes in edits/<name>.api beside the snapshot: a later tier on
+// another API cannot tell it from the messages alone (see CopyArchive).
+func (s *Session) saveConversationAs(messages []json.RawMessage, suffix, api string) string {
 	rel := filepath.Join("edits", fmt.Sprintf("%04d%s.json", s.Meta.Turn, suffix))
 	b, err := json.Marshal(messages)
 	if err != nil {
+		return ""
+	}
+	if err := writeFileIn(s.Dir, rel+apiSuffix, []byte(api)); err != nil {
+		s.event("write_error", map[string]any{"file": rel + apiSuffix, "error": err.Error()})
 		return ""
 	}
 	if err := writeFileIn(s.Dir, rel, b); err != nil {

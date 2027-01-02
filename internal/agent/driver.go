@@ -182,6 +182,11 @@ func (s *Session) handoffTier(ctx context.Context, tier string, trim bool, res *
 	if _, err := s.newClient(tier); err != nil {
 		return err
 	}
+	if carry {
+		// Snapshots from before this tier was left carry no format mark;
+		// they are in the format of the tier that is being left.
+		s.markSnapshots(s.wireNow())
+	}
 	var note, by, fromModel string
 	var cost float64
 	if carry {
@@ -222,7 +227,7 @@ func (s *Session) handoffTier(ctx context.Context, tier string, trim bool, res *
 	ev := map[string]any{"tier": tier, "from": from, "reason": ReasonDriver}
 	if carry {
 		s.Meta.Handoffs++
-		saved := s.saveConversation(before.messages, fmt.Sprintf("-handoff%d", s.Meta.Handoffs))
+		saved := s.saveConversationAs(before.messages, fmt.Sprintf("-handoff%d", s.Meta.Handoffs), wireFormat(s.cfg.Tiers[from].API))
 		if saved == "" {
 			undo()
 			return fmt.Errorf("the conversation could not be copied to the session's edits folder, so the session stays on the %s tier with it", from)

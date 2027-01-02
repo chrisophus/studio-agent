@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,7 +25,35 @@ type CopyBlock struct {
 	Command string `json:"command,omitempty"`
 }
 
-var snapshotName = regexp.MustCompile(`^(\d{4,})(?:-compact(\d+))?\.json$`)
+var snapshotName = regexp.MustCompile(`^(\d{4,})(?:-(compact|handoff)(\d+))?\.json$`)
+
+// apiSuffix names the file beside a snapshot that holds the wire format its
+// messages are in. A snapshot without one is in the format of the tier the
+// session has, or had when it left its last tier: see markSnapshots.
+const apiSuffix = ".api"
+
+// markSnapshots gives every snapshot in edits that has no format mark the
+// format api.
+func (s *Session) markSnapshots(api string) {
+	root, err := openDir(s.Dir, "edits")
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	files, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return
+	}
+	have := map[string]bool{}
+	for _, f := range files {
+		have[f.Name()] = true
+	}
+	for _, f := range files {
+		if snapshotName.MatchString(f.Name()) && !have[f.Name()+apiSuffix] {
+			_ = writeFileIn(s.Dir, filepath.Join("edits", f.Name()+apiSuffix), []byte(api))
+		}
+	}
+}
 
 // CopyArchive reads the saved versions from before context compactions and
 // transcript edits, oldest first. It reads no live model state, so copy
@@ -44,16 +74,17 @@ func (s *Session) CopyArchive() ([][]CopyBlock, error) {
 	}
 	type snapshot struct {
 		name          string
-		turn, compact int
+		turn, ordinal int
+		kind          string
 	}
 	var snapshots []snapshot
 	for _, f := range files {
 		m := snapshotName.FindStringSubmatch(f.Name())
 		if m != nil {
 			turn, turnErr := strconv.Atoi(m[1])
-			compact, compactErr := strconv.Atoi(m[2])
-			if turnErr == nil && (m[2] == "" || compactErr == nil) {
-				snapshots = append(snapshots, snapshot{f.Name(), turn, compact})
+			ordinal, ordinalErr := strconv.Atoi(m[3])
+			if turnErr == nil && (m[3] == "" || ordinalErr == nil) {
+				snapshots = append(snapshots, snapshot{f.Name(), turn, ordinal, m[2]})
 			}
 		}
 	}
@@ -66,12 +97,18 @@ func (s *Session) CopyArchive() ([][]CopyBlock, error) {
 		}
 		// The ordinal gives the order of compactions within a turn. A
 		// transcript edit and compaction in that turn can overlap either way.
-		return cmp.Compare(a.compact, b.compact)
+		// A handoff ends the turn's snapshots: the conversation it saves
+		// includes everything a compaction of that turn left.
+		if (a.kind == "handoff") != (b.kind == "handoff") {
+			return cmp.Compare(btoi(a.kind == "handoff"), btoi(b.kind == "handoff"))
+		}
+		return cmp.Compare(a.ordinal, b.ordinal)
 	})
-	client, err := s.cfg.Client(s.Tier())
+	current, err := s.cfg.Client(s.Tier())
 	if err != nil {
 		return nil, err
 	}
+	clients := map[string]llm.Client{s.wireNow(): current}
 	var archive [][]CopyBlock
 	var unreadable error
 	for _, snap := range snapshots {
@@ -88,9 +125,39 @@ func (s *Session) CopyArchive() ([][]CopyBlock, error) {
 			unreadable = fmt.Errorf("could not read all archived history: %w", err)
 			continue
 		}
+		client := current
+		if b, err := readIn(root, snap.name+apiSuffix); err == nil {
+			api := strings.TrimSpace(string(b))
+			if clients[api] == nil {
+				c, err := llm.New(llm.Model{API: api})
+				if err != nil {
+					unreadable = fmt.Errorf("could not read all archived history: %w", err)
+					continue
+				}
+				clients[api] = c
+			}
+			client = clients[api]
+		}
 		archive = append(archive, copyBlocks(client.History(messages)))
 	}
 	return archive, unreadable
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// readIn reads the regular file name in root.
+func readIn(root *os.Root, name string) ([]byte, error) {
+	f, err := openRegular(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 func copyBlocks(parts []llm.Part) []CopyBlock {
