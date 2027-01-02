@@ -317,11 +317,46 @@ func TestSyntaxErrorsStopAfterOneCorrection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Stop != StopSyntax || !strings.Contains(res.Text, "not valid shell syntax") || !strings.Contains(res.Text, "Neither command was run") {
-		t.Errorf("result = %+v", res)
+	// The parse error of the second command, once, in the text and the detail.
+	const perr = "1:11: reached EOF without closing quote `'`"
+	want := "Stopped: two shell commands in a row were not valid shell syntax (" + perr + "). " +
+		"Neither command was run, and the person was not asked about them. Send a corrected command to go on."
+	if res.Stop != StopSyntax || res.Text != want || res.Detail != perr {
+		t.Errorf("result = %+v\nwant text %q, detail %q", res, want, perr)
 	}
 	if asked != 0 || f.Requests() != 2 {
 		t.Errorf("asked %d times, model called %d times", asked, f.Requests())
+	}
+}
+
+// A command that runs and prints the refusal text is not a malformed command:
+// the loop goes by the gate's flag, not by the output.
+func TestCommandPrintingTheRefusalIsNotMalformed(t *testing.T) {
+	say := "echo '" + syntaxRefusal + "'"
+	f := fakellm.New(t,
+		fakellm.Step{Commands: []string{say}},
+		fakellm.Step{Commands: []string{say}},
+		fakellm.Step{Text: "Done."})
+	s := syntaxSession(t, f)
+	res, err := s.Prompt(context.Background(), "go", nil, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stop == StopSyntax || res.Text != "Done." || f.Requests() != 3 {
+		t.Errorf("result = %+v; model called %d times", res, f.Requests())
+	}
+}
+
+// A job start is refused as malformed without the turn's two-strikes warning.
+func TestJobStartSyntaxRefusalHasNoTurnLimit(t *testing.T) {
+	s := syntaxSession(t, fakellm.New(t))
+	out, note := s.gateAs(context.Background(), llm.ToolCall{ID: "j", Command: `sleep 1 "x`}, Events{}, true, s.Meta.Cwd)
+	if !strings.HasPrefix(out, syntaxRefusal) || note != "" || strings.Contains(out, "ends this turn") || strings.Contains(out, "in a row") {
+		t.Errorf("job start gate = %q, %q", out, note)
+	}
+	turn, _, syn := s.gateTurn(context.Background(), llm.ToolCall{ID: "t", Command: `sleep 1 "x`}, Events{Confirm: func(context.Context, ConfirmRequest) ConfirmAnswer { return ConfirmReject }})
+	if syn == "" || !strings.Contains(turn, "ends this turn") {
+		t.Errorf("turn gate = %q, syntax %q", turn, syn)
 	}
 }
 

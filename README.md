@@ -781,7 +781,9 @@ With the gate on, each command is checked before it runs:
    as an argument, here-document or pipe), `kubectl delete` and
    `terraform destroy`. The command is parsed as shell (`mvdan.cc/sh`) and
    every call in it is checked, including backticks, `$(...)`, subshells and
-   loop bodies; a command that does not parse is flagged. It looks inside
+   loop bodies. A command that both the parser and `bash -n` reject is
+   refused without asking (see `syntax_error` below); one that only the parser
+   rejects is flagged. It looks inside
    `sudo`, `env`, `time`, `timeout`, `nice`, `ionice`, `setsid`, `watch`,
    `stdbuf`, `bash -c`, `eval`, `xargs` and `find -exec|-delete`. The list is
    short and reads the command's words, so it is a net with holes (a script
@@ -1121,6 +1123,7 @@ per event. Every line has `time` (UTC) and `type`:
 | `compact` | the context reached `compact_at` of the limit and the framework shortened the conversation | `context_before`, `limit`, `messages_before`, `messages_after`, `context_after` (an estimate: the context before, scaled by how many bytes of the conversation are left), `messages_removed` (those the summary replaced), `summary_bytes`, `summary_by` (`main` or `cheap`), `cost` (of the note calls); with `fallback` set (no note was used) `bytes_saved` from the cut results, and `error` when the note calls failed |
 | `trim_check` | the decision model was asked whether the transcript is worth trimming | `p`, `threshold`, `context` (tokens), `old_result_tokens` (an estimate of the tokens in tool results older than the last 4 turns), `windows`, `window_p`, `windows_skipped`, `input_bytes`, `input_tokens`, `flagged` (a note was sent), `error`/`errors` (when a question failed; `p` is the highest answer that came) |
 | `checks` | the decision model answered the finish checks | `answers`: `name`, `p`, `threshold`, `flagged` each |
+| `syntax_error` | the confirm gate refused a command that both the parser and `bash -n` reject: it is not run, nobody is asked, and its result says so (a denial never does). A second such round in a row ends the prompt with stop `syntax_error` (the text names the parse error; nothing ran). Both the check and the limit apply only while the confirm gate is on | `command` (its first 200 bytes), `error` (the parse error) |
 | `confirm` | the confirmation gate is on at session start (`mode`, `decision_model`); a command was flagged and put to the client (also when the decision model could not judge it) | for a flagged command: `command` (its first 200 bytes), `flagged`, `by` (`list`, `model`, or `model_error` when the decision model failed twice), `reason`, `answer` (`allow_once`, `allow_session`, `reject`, `not_asked`, or `unattended`; `asked` with `asked_p` in sessions from before the second stage), `waited_seconds` (when the client was asked: from the question shown to the answer or cancel; not part of the command's `seconds`), for `model` the first stage's `p` and `threshold`, and, when the second stage ran, `ask_p`, `ask_threshold` and `facts` (also when the person was asked, so their answer can be compared with them), and for `model_error` `error`. A command the decision model scored below the limit also leaves one, with `flagged: false`, `by: "model"`, `p` and `threshold` and no `reason` or `answer` (every scored command, not only those near the limit: it is one short line) |
 | `mcp_start` | a session's MCP servers are started, at its first prompt | `server`, `seconds`, and `error` when it did not start |
 | `mcp_signin` | an HTTP MCP server needs sign-in and the person was sent its address | `server` (never the address or a token) |

@@ -212,12 +212,36 @@ func (s *Session) settleMakes(made, moved []string, exit int) {
 // person should be asked about (stage 2, see shouldAsk); note, when not "",
 // says a flagged command runs without asking, to show with its output.
 func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) (refused, note string) {
-	return s.gateAs(ctx, call, ev, s.refuseUnasked, s.Meta.Cwd)
+	refused, note, _ = s.gateTurn(ctx, call, ev)
+	return refused, note
+}
+
+// gateTurn is gate for a command of the turn loop. syntax is the bare parse
+// error when refused is a syntax refusal and "" for every other result, so the
+// loop never has to read the result text.
+func (s *Session) gateTurn(ctx context.Context, call llm.ToolCall, ev Events) (refused, note, syntax string) {
+	if refused, syntax = s.syntaxGate(ctx, call, ev, s.refuseUnasked, true); refused != "" {
+		return refused, "", syntax
+	}
+	refused, note = s.gateRest(ctx, call, ev, s.refuseUnasked, s.Meta.Cwd)
+	return refused, note, ""
 }
 
 // gateAs is gate with refuseUnasked given: when true, a flagged command with
 // no Confirm to ask counts as declined. cwd is where the command will run.
 func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool, cwd string) (refused, note string) {
+	if refused, _ = s.syntaxGate(ctx, call, ev, refuseUnasked, false); refused != "" {
+		return refused, ""
+	}
+	return s.gateRest(ctx, call, ev, refuseUnasked, cwd)
+}
+
+// syntaxGate refuses a command that is not valid shell, when the gate is on
+// for it. The person is not asked, and the result says it is a syntax error so
+// it is never read as a denial. syntax is the bare parse error. inTurn is true
+// for a command of the turn loop, which ends the turn on a second malformed
+// command in a row; a job start has no such limit and is not told of one.
+func (s *Session) syntaxGate(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked, inTurn bool) (refused, syntax string) {
 	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
 		return "", ""
 	}
@@ -227,14 +251,32 @@ func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refu
 	if remembered {
 		return "", ""
 	}
-	if msg := syntaxError(ctx, call.Command); msg != "" {
-		// Not a destructive-command question: the person is not asked, and the
-		// result says it is a syntax error so it is never read as a denial.
-		s.confirmMu.Lock()
-		s.event("syntax_error", map[string]any{"command": clip(call.Command), "error": msg})
-		s.confirmMu.Unlock()
-		return syntaxRefusal + " (" + msg + "). Nothing was run. " +
-			"Fix the command's syntax (often an unmatched quote) and send one corrected command; a second malformed command in a row ends this turn.", ""
+	msg := syntaxError(ctx, call.Command)
+	if msg == "" {
+		return "", ""
+	}
+	s.confirmMu.Lock()
+	s.event("syntax_error", map[string]any{"command": clip(call.Command), "error": msg})
+	s.confirmMu.Unlock()
+	out := syntaxRefusal + " (" + msg + "). Nothing was run. Fix the command's syntax (often an unmatched quote) and send one corrected command"
+	if inTurn {
+		out += "; a second malformed command in a row ends this turn."
+	} else {
+		out += "."
+	}
+	return out, msg
+}
+
+// gateRest is gate after the syntax check.
+func (s *Session) gateRest(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool, cwd string) (refused, note string) {
+	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
+		return "", ""
+	}
+	s.confirmMu.Lock()
+	remembered := s.allowed[call.Command]
+	s.confirmMu.Unlock()
+	if remembered {
+		return "", ""
 	}
 	reason, p := s.flagBuiltin(call.Command, cwd), 0.0
 	by := "list"
