@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -420,5 +421,198 @@ func TestResponsesSearch(t *testing.T) {
 		if reply.Usage != (Usage{In: 60, Out: 20, CacheRead: 40}) {
 			t.Errorf("stream %q: usage = %+v", stream, reply.Usage)
 		}
+	}
+}
+
+const missingCall = "No tool call found for function call output with call_id call_abc."
+
+// The API's refusal of the conversation's tool pairing is the same on every
+// try: it is sent once, whether it arrives as a stream error, a failed
+// response or a 5xx body, and the caller sees a 400.
+func TestResponsesMissingCallIsNotRetried(t *testing.T) {
+	Retries, RetryBase = 6, time.Millisecond
+	for name, reply := range map[string]func(w http.ResponseWriter){
+		"stream error": func(w http.ResponseWriter) {
+			sse(w, `{"type":"error","code":"invalid_request_error","message":"`+missingCall+`"}`)
+		},
+		"failed response": func(w http.ResponseWriter) {
+			sse(w, `{"type":"response.failed","response":{"status":"failed","error":{"code":"invalid_request_error","message":"`+missingCall+`"}}}`)
+		},
+		"5xx body": func(w http.ResponseWriter) {
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"error":{"message":"`+missingCall+`"}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n++; reply(w) }))
+			defer srv.Close()
+			t.Setenv("K", "secret")
+			c, _ := New(Model{API: "responses", BaseURL: srv.URL, KeyEnv: "K", Model: "m"})
+			_, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != 400 || !strings.Contains(apiErr.Body, "No tool call found") {
+				t.Fatalf("err = %v", err)
+			}
+			if n != 1 {
+				t.Errorf("sent %d times, want 1", n)
+			}
+		})
+	}
+}
+
+// Calls and results are paired on the wire after an edit broke them, and
+// nothing is dropped.
+func TestResponsesInputPairsCalls(t *testing.T) {
+	msgs := []json.RawMessage{
+		json.RawMessage(`{"role":"user","content":"hi"}`),
+		json.RawMessage(`{"role":"tool","tool_call_id":"gone","content":"kept text"}`),
+		json.RawMessage(`{"role":"assistant","output":[{"type":"function_call","call_id":"a","name":"bash","arguments":"{}"},{"type":"function_call","call_id":"b","name":"bash","arguments":"{}"}]}`),
+		json.RawMessage(`{"role":"tool","tool_call_id":"a","content":"ok"}`),
+	}
+	in := responsesInput(msgs)
+	var s []string
+	for _, it := range in {
+		s = append(s, string(it))
+	}
+	all := strings.Join(s, "\n")
+	for _, want := range []string{`"call_id":"a","output":"ok"`, `"call_id":"b","output":"(no result was recorded`, "kept text", "not in the conversation"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("input lacks %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, `"call_id":"gone"`) {
+		t.Errorf("orphan output sent as is:\n%s", all)
+	}
+	// A whole history is left as it was.
+	ok := []json.RawMessage{msgs[0], msgs[2], msgs[3], json.RawMessage(`{"role":"tool","tool_call_id":"b","content":"x"}`)}
+	if got := responsesInput(ok); len(got) != 5 {
+		t.Errorf("len = %d", len(got))
+	}
+}
+
+// A placeholder for an unanswered call sits right after its call, so the
+// user's newest prompt stays the last item.
+func TestPairCallsPlaceholderFollowsCall(t *testing.T) {
+	in := responsesInput([]json.RawMessage{
+		json.RawMessage(`{"role":"user","content":"hi"}`),
+		json.RawMessage(`{"role":"assistant","output":[{"type":"function_call","call_id":"a","name":"bash","arguments":"{}"}]}`),
+		json.RawMessage(`{"role":"user","content":"continue"}`),
+	})
+	if len(in) != 4 {
+		t.Fatalf("got %d items: %s", len(in), in)
+	}
+	if !strings.Contains(string(in[2]), `"call_id":"a"`) || !strings.Contains(string(in[2]), "function_call_output") {
+		t.Errorf("item 2 = %s, want the placeholder", in[2])
+	}
+	if !strings.Contains(string(in[3]), "continue") {
+		t.Errorf("last item = %s, want the user prompt", in[3])
+	}
+}
+
+func inputKinds(in []json.RawMessage) string {
+	var k []string
+	for _, it := range in {
+		var p struct {
+			Type   string `json:"type"`
+			Role   string `json:"role"`
+			CallID string `json:"call_id"`
+		}
+		_ = json.Unmarshal(it, &p)
+		name := p.Type
+		if name == "" {
+			name = p.Role
+		}
+		if p.CallID != "" {
+			name += ":" + p.CallID
+		}
+		k = append(k, name)
+	}
+	return strings.Join(k, " ")
+}
+
+// One reply can hold a call followed by a message or more calls around a
+// reasoning item; its results come in the next entries, so nothing is added
+// inside the reply, and an unanswered call is answered before the next prompt.
+func TestPairCallsKeepsRepliesWhole(t *testing.T) {
+	call := func(id string) string {
+		return `{"type":"function_call","call_id":"` + id + `","name":"bash","arguments":"{}"}`
+	}
+	shapes := map[string]string{
+		"call, message":         `[` + call("a") + `,{"type":"message","role":"assistant","content":[]}]`,
+		"call, reasoning, call": `[` + call("a") + `,{"type":"reasoning","id":"r","summary":[]},` + call("b") + `]`,
+	}
+	wantIDs := map[string][]string{"call, message": {"a"}, "call, reasoning, call": {"a", "b"}}
+	for name, reply := range shapes {
+		ids := wantIDs[name]
+		t.Run(name+"/answered", func(t *testing.T) {
+			msgs := []json.RawMessage{json.RawMessage(`{"role":"user","content":"go"}`), json.RawMessage(`{"role":"assistant","output":` + reply + `}`)}
+			for _, id := range ids {
+				msgs = append(msgs, json.RawMessage(`{"role":"tool","tool_call_id":"`+id+`","content":"ok"}`))
+			}
+			msgs = append(msgs, json.RawMessage(`{"role":"user","content":"next"}`))
+			got := inputKinds(responsesInput(msgs))
+			if strings.Contains(got, "no result") || strings.Contains(got, "harness") {
+				t.Errorf("repair of a valid history: %s", got)
+			}
+			want := "user function_call:a"
+			switch name {
+			case "call, message":
+				want += " message"
+			default:
+				want += " function_call:b" // the reasoning item is not sent
+			}
+			for _, id := range ids {
+				want += " function_call_output:" + id
+			}
+			if got != want+" user" {
+				t.Errorf("got  %s\nwant %s user", got, want)
+			}
+		})
+		t.Run(name+"/unanswered", func(t *testing.T) {
+			msgs := []json.RawMessage{json.RawMessage(`{"role":"user","content":"go"}`), json.RawMessage(`{"role":"assistant","output":` + reply + `}`), json.RawMessage(`{"role":"user","content":"next"}`)}
+			in := responsesInput(msgs)
+			var placeholders int
+			for _, it := range in {
+				if strings.Contains(string(it), "no result was recorded") {
+					placeholders++
+				}
+			}
+			if placeholders != len(ids) {
+				t.Errorf("%d placeholders, want %d: %s", placeholders, len(ids), inputKinds(in))
+			}
+			if last := string(in[len(in)-1]); !strings.Contains(last, `"next"`) {
+				t.Errorf("last item = %s", last)
+			}
+			if strings.Contains(inputKinds(in), "harness") {
+				t.Errorf("note without an orphan: %s", inputKinds(in))
+			}
+		})
+	}
+}
+
+func TestInvalidHistoryIgnoresBackticks(t *testing.T) {
+	for _, msg := range []string{
+		"`tool_use` ids were found without `tool_result` blocks immediately after",
+		"No tool call found for function call output with call_id x",
+	} {
+		if !invalidHistory(msg) {
+			t.Errorf("not matched: %q", msg)
+		}
+	}
+	if invalidHistory("server overloaded") {
+		t.Error("matched an unrelated message")
+	}
+}
+
+// The refusal's text tells the person what to do next.
+func TestPairingRefusalNamesRecovery(t *testing.T) {
+	e := NewAPIError(400, `{"error":{"message":"No tool call found for function call output with call_id x"}}`, "")
+	if !strings.Contains(e.Error(), InvalidHistoryHint) {
+		t.Errorf("error = %s", e)
+	}
+	other := NewAPIError(400, `{"error":{"message":"bad"}}`, "")
+	if strings.Contains(other.Error(), InvalidHistoryHint) {
+		t.Errorf("hint on an unrelated 400: %s", other)
 	}
 }

@@ -399,7 +399,7 @@ func readOpenAIStream(body io.Reader, ev Events) (*chatReply, error) {
 				return out, fmt.Errorf("a chunk of the model's reply was not JSON: %w: %.500s", jerr, data)
 			}
 			if chunk.Error != nil {
-				return out, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", chunk.Error.Message)}
+				return out, failedReply(fmt.Errorf("the model's reply stopped with an error: %s", chunk.Error.Message), chunk.Error.Message)
 			}
 			if chunk.Usage != nil {
 				out.Usage = *chunk.Usage

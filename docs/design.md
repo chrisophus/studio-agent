@@ -597,7 +597,12 @@ billing limit, OpenAI's `insufficient_quota`), `rate_limit` (any other 429),
 non-2xx answer. An in-flight budget answer is not retried (the turn stops, the
 transcript is saved, nothing is replayed) and its `Error()` is a sentence with
 the retry hint and without the raw body. `post` never retries a usage limit, whatever its
-status; the others are retried as before. A usage limit's `Error()` opens with
+status; the others are retried as before, except a refusal of tool-call
+pairing (`invalidHistory`), which is a 400 the loop handles like any refused
+conversation. `responsesInput` runs `pairCalls` so an edited history keeps
+every call and result paired without dropping text, adding placeholders only
+at the boundary between stored entries (never inside one reply). `invalidHistory`
+ignores backticks, and the 400's `Error()` adds `InvalidHistoryHint`. A usage limit's `Error()` opens with
 a sentence naming the tier, the model and the date access returns, then the
 raw answer. A usage limit is a 400 too, so the loop's handling of a refused
 conversation (undoing an edit, stripping reasoning) skips it. The class goes

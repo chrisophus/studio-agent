@@ -132,7 +132,7 @@ func (c *responsesClient) StripThinking(messages []json.RawMessage, from int) []
 
 // responsesInput is the conversation as the API's input items.
 func responsesInput(messages []json.RawMessage) []json.RawMessage {
-	in := make([]json.RawMessage, 0, len(messages))
+	entries := make([][]json.RawMessage, 0, len(messages))
 	for _, raw := range messages {
 		var m struct {
 			Role       string            `json:"role"`
@@ -142,17 +142,81 @@ func responsesInput(messages []json.RawMessage) []json.RawMessage {
 		}
 		switch err := json.Unmarshal(raw, &m); {
 		case err != nil:
-			in = append(in, raw)
+			entries = append(entries, []json.RawMessage{raw})
 		case m.Role == "assistant" && m.Output != nil:
 			items, _ := withoutReasoning(m.Output, true)
-			in = append(in, items...)
+			entries = append(entries, items)
 		case m.Role == "tool":
-			in = append(in, mustJSON(map[string]any{"type": "function_call_output", "call_id": m.ToolCallID, "output": textOf(m.Content)}))
+			entries = append(entries, []json.RawMessage{mustJSON(map[string]any{"type": "function_call_output", "call_id": m.ToolCallID, "output": textOf(m.Content)})})
 		default:
-			in = append(in, raw)
+			entries = append(entries, []json.RawMessage{raw})
 		}
 	}
-	return in
+	return pairCalls(entries)
+}
+
+// pairCalls flattens the transcript entries into input items and makes every
+// function_call_output belong to an earlier function_call with its call_id,
+// and every function_call have an output, as the API requires. A history edit
+// (or a transcript another program wrote) can break that. Nothing is dropped:
+// an output whose call is missing becomes a user message that says so and keeps
+// its text, and a call with no output gets one that says none was recorded.
+// Both are added only at the boundary between entries, before the first entry
+// that is not a tool result (or at the end), never inside one reply, whose
+// calls are answered by the entries that follow it. So the newest user prompt
+// stays last.
+func pairCalls(entries [][]json.RawMessage) []json.RawMessage {
+	type probe struct {
+		Type   string `json:"type"`
+		CallID string `json:"call_id"`
+		Output string `json:"output"`
+	}
+	open := map[string]bool{} // calls seen whose output has not come
+	var order []string
+	var notes []json.RawMessage
+	var out []json.RawMessage
+	flush := func() {
+		for _, id := range order {
+			if open[id] {
+				out = append(out, mustJSON(map[string]any{"type": "function_call_output", "call_id": id, "output": "(no result was recorded for this call)"}))
+				delete(open, id)
+			}
+		}
+		order = nil
+		out = append(out, notes...)
+		notes = nil
+	}
+	for _, items := range entries {
+		probes := make([]probe, len(items))
+		onlyResults := true
+		for i, raw := range items {
+			_ = json.Unmarshal(raw, &probes[i])
+			if probes[i].Type != "function_call_output" {
+				onlyResults = false
+			}
+		}
+		if !onlyResults {
+			flush()
+		}
+		for i, raw := range items {
+			p := probes[i]
+			switch {
+			case p.Type == "function_call":
+				open[p.CallID] = true
+				order = append(order, p.CallID)
+				out = append(out, raw)
+			case p.Type == "function_call_output" && open[p.CallID]:
+				delete(open, p.CallID)
+				out = append(out, raw)
+			case p.Type == "function_call_output":
+				notes = append(notes, mustJSON(map[string]any{"role": "user", "content": "[harness] A tool result whose call is not in the conversation (call " + p.CallID + "):\n" + p.Output}))
+			default:
+				out = append(out, raw)
+			}
+		}
+	}
+	flush()
+	return out
 }
 
 // responsesEndpoint is the address requests are posted to: OpenAI's own when
@@ -292,7 +356,7 @@ func (r *responsesBody) failure() error {
 	if r.Error != nil {
 		msg = strings.TrimSpace(r.Error.Code + " " + r.Error.Message)
 	}
-	return &retryError{err: fmt.Errorf("the model's reply failed: %s", msg)}
+	return failedReply(fmt.Errorf("the model's reply failed: %s", msg), msg)
 }
 
 // responsesItem is the part of an output item the loop and History read.
@@ -471,11 +535,11 @@ func readResponsesStream(body io.Reader, ev Events) (*responsesBody, error) {
 				if e.Error != nil && e.Error.Message != "" {
 					msg = e.Error.Message
 				}
-				return nil, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", msg)}
+				return nil, failedReply(fmt.Errorf("the model's reply stopped with an error: %s", msg), msg)
 			default:
 				// A relay may send an error with no type.
 				if e.Type == "" && e.Error != nil {
-					return nil, &retryError{err: fmt.Errorf("the model's reply stopped with an error: %s", e.Error.Message)}
+					return nil, failedReply(fmt.Errorf("the model's reply stopped with an error: %s", e.Error.Message), e.Error.Message)
 				}
 			}
 		}
