@@ -703,3 +703,55 @@ func coldSummaries(t *testing.T) {
 	warmSummary = false
 	t.Cleanup(func() { warmSummary = true })
 }
+
+// brokenSession has ten turns behind it, and the result of the first call is
+// gone, so the API (the fake one) refuses every request that carries it.
+func brokenSession(t *testing.T, after ...fakellm.Step) (*Session, *fakellm.Model) {
+	t.Helper()
+	coldSummaries(t)
+	script := append(driverScript(10), fakellm.Step{Text: "done", Usage: ctxUsage(1100)})
+	f := fakellm.New(t, append(script, after...)...).RefuseBrokenHistory()
+	s := limitSession(t, f, fakellm.New(t))
+	s.cfg.ContextLimit = 100000
+	if err := prompt(s); err != nil {
+		t.Fatal(err)
+	}
+	s.messages[2] = json.RawMessage(`{"role":"user","content":"an edit replaced the results"}`)
+	return s, f
+}
+
+// Each way of going on that the hint names leads to a prompt the API accepts.
+func TestInvalidHistoryHintWaysOnWork(t *testing.T) {
+	refused := func(t *testing.T, s *Session) {
+		t.Helper()
+		_, err := s.Prompt(context.Background(), "again", nil, Events{})
+		if err == nil || !strings.Contains(err.Error(), llm.InvalidHistoryHint) {
+			t.Fatalf("the broken conversation was not refused with the hint: %v", err)
+		}
+	}
+	t.Run("compact", func(t *testing.T) {
+		s, _ := brokenSession(t,
+			fakellm.Step{Text: "NOTES"},
+			fakellm.Step{Text: "accepted"})
+		refused(t, s)
+		if r := s.Compact(context.Background(), ""); r.Err != nil || r.Skipped != "" {
+			t.Fatalf("compact: %+v", r)
+		}
+		res, err := s.Prompt(context.Background(), "again", nil, Events{})
+		if err != nil || res.Text != "accepted" {
+			t.Fatalf("after /compact: %q, %v", res.Text, err)
+		}
+	})
+	t.Run("clear", func(t *testing.T) {
+		s, _ := brokenSession(t, fakellm.Step{Text: "accepted"})
+		refused(t, s)
+		fresh, err := New(s.cfg, Options{Cwd: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := fresh.Prompt(context.Background(), "again", nil, Events{})
+		if err != nil || res.Text != "accepted" {
+			t.Fatalf("after /clear: %q, %v", res.Text, err)
+		}
+	})
+}

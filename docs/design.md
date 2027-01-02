@@ -602,7 +602,9 @@ pairing (`invalidHistory`), which is a 400 the loop handles like any refused
 conversation. `responsesInput` runs `pairCalls` so an edited history keeps
 every call and result paired without dropping text, adding placeholders only
 at the boundary between stored entries (never inside one reply). `invalidHistory`
-ignores backticks, and the 400's `Error()` adds `InvalidHistoryHint`. A usage limit's `Error()` opens with
+ignores backticks, and the 400's `Error()` adds `InvalidHistoryHint`, which names only `/compact` and
+`/clear` (no protocol call; a test checks both clients have each command, and
+`fakellm`'s `RefuseBrokenHistory` checks that each leads to an accepted prompt). A usage limit's `Error()` opens with
 a sentence naming the tier, the model and the date access returns, then the
 raw answer. A usage limit is a 400 too, so the loop's handling of a refused
 conversation (undoing an edit, stripping reasoning) skips it. The class goes

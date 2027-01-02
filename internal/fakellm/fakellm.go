@@ -52,7 +52,10 @@ type Model struct {
 	route func(Request) Step
 	// then answers every request once the script has run out; nil means
 	// an error.
-	then     *Step
+	then *Step
+	// strict makes the model refuse a conversation whose tool calls and
+	// results do not match, as the API does.
+	strict   bool
 	requests []map[string]json.RawMessage
 	srv      *httptest.Server
 }
@@ -120,6 +123,63 @@ func (f *Model) Route(fn func(Request) Step) *Model {
 	return f
 }
 
+// RefuseBrokenHistory makes the model answer a request with a 400, as the API
+// does, when a tool call has no result right after it or a result has no call
+// before it. The refused request takes no step of the script.
+func (f *Model) RefuseBrokenHistory() *Model {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.strict = true
+	return f
+}
+
+// pairsMatch says whether every tool_use of the messages is answered by a
+// tool_result in the next message, and every tool_result answers a tool_use
+// of the message before it.
+func pairsMatch(raw json.RawMessage) bool {
+	var msgs []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &msgs) != nil {
+		return true
+	}
+	ids := func(content json.RawMessage, typ, field string) map[string]bool {
+		var blocks []map[string]any
+		out := map[string]bool{}
+		if json.Unmarshal(content, &blocks) != nil {
+			return out
+		}
+		for _, b := range blocks {
+			if b["type"] == typ {
+				id, _ := b[field].(string)
+				out[id] = true
+			}
+		}
+		return out
+	}
+	var calls map[string]bool
+	for _, m := range msgs {
+		var results map[string]bool
+		if m.Role == "user" {
+			results = ids(m.Content, "tool_result", "tool_use_id")
+		}
+		if len(results) != len(calls) {
+			return false
+		}
+		for id := range results {
+			if !calls[id] {
+				return false
+			}
+		}
+		calls = nil
+		if m.Role == "assistant" {
+			calls = ids(m.Content, "tool_use", "id")
+		}
+	}
+	return len(calls) == 0
+}
+
 // Close stops the fake model.
 func (f *Model) Close() { f.srv.Close() }
 
@@ -130,6 +190,12 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	n := len(f.requests)
+	if f.strict && !pairsMatch(req["messages"]) {
+		f.mu.Unlock()
+		w.WriteHeader(400)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"messages.2: `+"`tool_use`"+` ids were found without `+"`tool_result`"+` blocks immediately after"}}`)
+		return
+	}
 	var st Step
 	switch {
 	case len(f.script) > 0:
