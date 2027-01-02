@@ -195,3 +195,66 @@ EOF`
 		})
 	}
 }
+
+// dropFirstResult removes the tool result of the first call from the
+// conversation, as an edit of transcript.json can.
+func dropFirstResult(t *testing.T, s *Session) {
+	t.Helper()
+	msgs := s.Messages()
+	if len(msgs) < 3 || !strings.Contains(string(msgs[2]), `"role":"tool"`) {
+		t.Fatalf("entry 2 is not a tool result: %s", msgs)
+	}
+	s.messages = append(append([]json.RawMessage(nil), msgs[:2]...), msgs[3:]...)
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkRepaired checks request n: the call the edit left unanswered has its
+// placeholder right after the reply that made it, nothing of the history is
+// dropped and the newest prompt is last.
+func checkRepaired(t *testing.T, f *responsesFake, n int) {
+	t.Helper()
+	if got := f.kinds(n); got != "user reasoning function_call function_call_output message user" {
+		t.Fatalf("request %d: %s", n, got)
+	}
+	in := f.inputs[n]
+	if out, _ := in[3]["output"].(string); in[3]["call_id"] != "c0" || !strings.Contains(out, "no result was recorded") {
+		t.Errorf("placeholder = %v", in[3])
+	}
+	if in[5]["content"] != "carry on" {
+		t.Errorf("last item = %v", in[5])
+	}
+}
+
+// An edit that deletes a tool result: the next request still pairs the call.
+func TestResponsesPairsAfterDeletedResult(t *testing.T) {
+	f := &responsesFake{commands: []string{"echo one"}}
+	s := responsesSession(t, f)
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	dropFirstResult(t, s)
+	if _, err := s.Prompt(context.Background(), "carry on", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	checkRepaired(t, f, 2)
+}
+
+// The same after the session is saved and resumed.
+func TestResponsesPairsAfterDeletedResultAndResume(t *testing.T) {
+	f := &responsesFake{commands: []string{"echo one"}}
+	s := responsesSession(t, f)
+	if _, err := s.Prompt(context.Background(), "go", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	dropFirstResult(t, s)
+	again, err := Load(s.cfg, s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.Prompt(context.Background(), "carry on", nil, Events{}); err != nil {
+		t.Fatal(err)
+	}
+	checkRepaired(t, f, 2)
+}

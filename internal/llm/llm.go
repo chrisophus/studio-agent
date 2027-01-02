@@ -622,6 +622,13 @@ func noKeyError(m Model, e *APIError) *APIError {
 		m.Tier, m.Model, e.Status, where, msg)}
 }
 
+// InvalidHistoryHint follows the API's refusal of the conversation's tool-call
+// pairing: no retry or repair made it valid, so the conversation needs a
+// different start.
+const InvalidHistoryHint = "The conversation's tool calls and results no longer match, and the harness could not repair it. " +
+	"Compact the session (_studio-agent/compact) if the broken pair is before the last turns it keeps, " +
+	"or start a new session (session/new) and paste in what it needs; a fork (session/fork) from before the edit keeps the earlier turns."
+
 func (e *APIError) Error() string {
 	if e.NoKey != "" {
 		return e.NoKey
@@ -633,6 +640,9 @@ func (e *APIError) Error() string {
 	raw := fmt.Sprintf("model API returned %d: %s", e.Status, b)
 	if e.Class() == ClassUsageLimit {
 		return e.usageLimitSentence() + "\n" + raw
+	}
+	if e.Status == 400 && invalidHistory(e.Body) {
+		return raw + "\n" + InvalidHistoryHint
 	}
 	return raw
 }

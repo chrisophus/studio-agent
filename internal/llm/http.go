@@ -172,7 +172,7 @@ func failedReply(err error, msg string) error {
 // invalidHistory says whether an error message is the API refusing the
 // conversation's tool-call pairing, which no retry can change.
 func invalidHistory(msg string) bool {
-	m := strings.ToLower(msg)
+	m := strings.ToLower(strings.ReplaceAll(msg, "`", ""))
 	return strings.Contains(m, "no tool call found") ||
 		strings.Contains(m, "no tool output found") ||
 		strings.Contains(m, "tool_use ids were found without tool_result") ||

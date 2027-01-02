@@ -509,3 +509,110 @@ func TestPairCallsPlaceholderFollowsCall(t *testing.T) {
 		t.Errorf("last item = %s, want the user prompt", in[3])
 	}
 }
+
+func inputKinds(in []json.RawMessage) string {
+	var k []string
+	for _, it := range in {
+		var p struct {
+			Type   string `json:"type"`
+			Role   string `json:"role"`
+			CallID string `json:"call_id"`
+		}
+		_ = json.Unmarshal(it, &p)
+		name := p.Type
+		if name == "" {
+			name = p.Role
+		}
+		if p.CallID != "" {
+			name += ":" + p.CallID
+		}
+		k = append(k, name)
+	}
+	return strings.Join(k, " ")
+}
+
+// One reply can hold a call followed by a message or more calls around a
+// reasoning item; its results come in the next entries, so nothing is added
+// inside the reply, and an unanswered call is answered before the next prompt.
+func TestPairCallsKeepsRepliesWhole(t *testing.T) {
+	call := func(id string) string {
+		return `{"type":"function_call","call_id":"` + id + `","name":"bash","arguments":"{}"}`
+	}
+	shapes := map[string]string{
+		"call, message":         `[` + call("a") + `,{"type":"message","role":"assistant","content":[]}]`,
+		"call, reasoning, call": `[` + call("a") + `,{"type":"reasoning","id":"r","summary":[]},` + call("b") + `]`,
+	}
+	wantIDs := map[string][]string{"call, message": {"a"}, "call, reasoning, call": {"a", "b"}}
+	for name, reply := range shapes {
+		ids := wantIDs[name]
+		t.Run(name+"/answered", func(t *testing.T) {
+			msgs := []json.RawMessage{json.RawMessage(`{"role":"user","content":"go"}`), json.RawMessage(`{"role":"assistant","output":` + reply + `}`)}
+			for _, id := range ids {
+				msgs = append(msgs, json.RawMessage(`{"role":"tool","tool_call_id":"`+id+`","content":"ok"}`))
+			}
+			msgs = append(msgs, json.RawMessage(`{"role":"user","content":"next"}`))
+			got := inputKinds(responsesInput(msgs))
+			if strings.Contains(got, "no result") || strings.Contains(got, "harness") {
+				t.Errorf("repair of a valid history: %s", got)
+			}
+			want := "user function_call:a"
+			switch name {
+			case "call, message":
+				want += " message"
+			default:
+				want += " function_call:b" // the reasoning item is not sent
+			}
+			for _, id := range ids {
+				want += " function_call_output:" + id
+			}
+			if got != want+" user" {
+				t.Errorf("got  %s\nwant %s user", got, want)
+			}
+		})
+		t.Run(name+"/unanswered", func(t *testing.T) {
+			msgs := []json.RawMessage{json.RawMessage(`{"role":"user","content":"go"}`), json.RawMessage(`{"role":"assistant","output":` + reply + `}`), json.RawMessage(`{"role":"user","content":"next"}`)}
+			in := responsesInput(msgs)
+			var placeholders int
+			for _, it := range in {
+				if strings.Contains(string(it), "no result was recorded") {
+					placeholders++
+				}
+			}
+			if placeholders != len(ids) {
+				t.Errorf("%d placeholders, want %d: %s", placeholders, len(ids), inputKinds(in))
+			}
+			if last := string(in[len(in)-1]); !strings.Contains(last, `"next"`) {
+				t.Errorf("last item = %s", last)
+			}
+			if strings.Contains(inputKinds(in), "harness") {
+				t.Errorf("note without an orphan: %s", inputKinds(in))
+			}
+		})
+	}
+}
+
+func TestInvalidHistoryIgnoresBackticks(t *testing.T) {
+	for _, msg := range []string{
+		"`tool_use` ids were found without `tool_result` blocks immediately after",
+		"No tool call found for function call output with call_id x",
+	} {
+		if !invalidHistory(msg) {
+			t.Errorf("not matched: %q", msg)
+		}
+	}
+	if invalidHistory("server overloaded") {
+		t.Error("matched an unrelated message")
+	}
+}
+
+// The refusal's text tells the person what to do next.
+func TestPairingRefusalNamesRecovery(t *testing.T) {
+	e := NewAPIError(400, `{"error":{"message":"No tool call found for function call output with call_id x"}}`, "")
+	if !strings.Contains(e.Error(), InvalidHistoryHint) {
+		t.Errorf("error = %s", e)
+	}
+	other := NewAPIError(400, `{"error":{"message":"bad"}}`, "")
+	if strings.Contains(other.Error(), InvalidHistoryHint) {
+		t.Errorf("hint on an unrelated 400: %s", other)
+	}
+}

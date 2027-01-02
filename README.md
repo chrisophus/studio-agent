@@ -558,7 +558,12 @@ retried, however it arrives (a 5xx body, a stream error, a failed response):
 the same request is refused the same way. It surfaces as a 400, so an edit is
 undone. On the Responses wire every request is also paired first: a result
 whose call is missing becomes a user note that keeps its text, and a call
-without a result gets one saying none was recorded. Nothing is dropped.
+without a result gets one saying none was recorded. These are added only
+between stored entries, before the next entry that is not a tool result, never
+inside one reply, so the newest prompt stays last. Nothing is dropped. When the
+API still refuses the pairing, the error adds how to go on: compact the session
+(`_studio-agent/compact`), start a new one (`session/new`), or fork from before
+the edit (`session/fork`).
 `session/load` first replays the stored conversation as `session/update`
 notifications, as the protocol asks: user message chunks (with images), agent
 message chunks, thought chunks for reasoning that has text and for the
