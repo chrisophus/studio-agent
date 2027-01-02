@@ -104,11 +104,13 @@ func (s *Session) CopyArchive() ([][]CopyBlock, error) {
 		}
 		return cmp.Compare(a.ordinal, b.ordinal)
 	})
-	current, err := s.cfg.Client(s.Tier())
+	// One read of the tier, under its lock, for both client and key.
+	tier := s.Tier()
+	current, err := s.cfg.Client(tier)
 	if err != nil {
 		return nil, err
 	}
-	clients := map[string]llm.Client{s.wireNow(): current}
+	clients := map[string]llm.Client{wireFormat(s.cfg.Tiers[tier].API): current}
 	var archive [][]CopyBlock
 	var unreadable error
 	for _, snap := range snapshots {
