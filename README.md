@@ -413,7 +413,9 @@ with results cut to 300 bytes), the newest 24k tokens' worth.
 **Tier choice.** A session started with tier `auto` (`run -tier auto`, or
 `session/new` with `_meta.tier` `"auto"`) starts on the medium tier and moves
 to the strong one on evidence. When its first prompt arrives, the decision
-model is asked whether the task is large, open-ended or high-risk; at or above
+model is asked whether a mistake in the task is both likely and costly, because
+the change is large, has open design choices, or guards a security boundary,
+permissions, credentials or saved work; at or above
 `decision.auto_strong_threshold` (default 0.7) the session starts on strong.
 If the decision model fails, it starts on medium. Without a decision model,
 `auto` is the main tier (the strong tier when the main tier is itself `auto`)

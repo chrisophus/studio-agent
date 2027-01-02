@@ -1,1 +1,1 @@
-This is a task given to a coding agent. Is the task large, open-ended or high risk: a change that spans many files or places, has open design choices, is hard to undo, or needs deep investigation?
+This is a task given to a coding agent. Is this a task where a mistake is both likely and costly, because the change is large, has open design choices, or guards a security boundary, permissions, credentials or saved work?
