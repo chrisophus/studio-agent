@@ -335,6 +335,46 @@ func TestUsageLimitIsNamedInTheError(t *testing.T) {
 	}
 }
 
+// OpenRouter's in-flight budget 402 is a class of its own: not retried, named
+// plainly with the retry hint and without the raw metadata, and the session
+// takes another prompt afterwards.
+func TestInFlightBudgetIsNamedInTheError(t *testing.T) {
+	retries, base := llm.Retries, llm.RetryBase
+	t.Cleanup(func() { llm.Retries, llm.RetryBase = retries, base })
+	llm.Retries, llm.RetryBase = 3, time.Millisecond
+	f := fakellm.New(t,
+		fakellm.Step{Status: 402, Header: map[string]string{"Retry-After": "120"},
+			Body: `{"error":{"code":402,"message":"budget","metadata":{"reason":"in_flight_budget_exhausted","raw":"SECRET-DETAIL"}}}`},
+		fakellm.Step{Text: "back"},
+	)
+	conn, _ := connect(t, f)
+	ctx := context.Background()
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+	var re *acp.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("err = %v", err)
+	}
+	var data struct {
+		Class string `json:"errorClass"`
+	}
+	if err := json.Unmarshal(re.Data, &data); err != nil || data.Class != "in_flight_budget" {
+		t.Errorf("data = %s", re.Data)
+	}
+	if !strings.Contains(re.Message, "retry in 120 seconds") || strings.Contains(re.Message, "SECRET-DETAIL") || strings.Contains(re.Message, "model API returned") {
+		t.Errorf("message = %q", re.Message)
+	}
+	if f.Requests() != 1 {
+		t.Errorf("%d requests, want 1 (no automatic replay)", f.Requests())
+	}
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: sess.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("again")}}); err != nil {
+		t.Errorf("the session did not resume: %v", err)
+	}
+}
+
 // costUSD is the session's total and promptCostUSD the prompt's own, with
 // what helpers spent during it.
 func TestPromptCost(t *testing.T) {

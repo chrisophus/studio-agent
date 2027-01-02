@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,6 +71,49 @@ func TestProviderAnswersAreClassified(t *testing.T) {
 				}
 				if !strings.Contains(err.Error(), "model API returned") {
 					t.Errorf("the raw answer is gone: %q", err)
+				}
+			})
+		}
+	}
+}
+
+// OpenRouter's 402 for a spent in-flight budget is told apart from a 402 for
+// depleted credits, is not retried, and keeps the Retry-After hint.
+func TestInFlightBudgetIsNotDepletedCredits(t *testing.T) {
+	Retries, RetryBase = 2, time.Millisecond
+	const inFlight = `{"error":{"code":402,"message":"Provider returned error","metadata":{"reason":"in_flight_budget_exhausted","raw":"RAW-PROVIDER-TEXT"}}}`
+	const depleted = `{"error":{"code":402,"message":"Insufficient credits. Add more using https://openrouter.ai/settings/credits"}}`
+	for _, api := range []string{"anthropic", "openai"} {
+		for _, tc := range []struct {
+			name, body string
+			class      Class
+		}{{"in flight", inFlight, ClassInFlightBudget}, {"depleted", depleted, ClassUsageLimit}} {
+			t.Run(api+" "+tc.name, func(t *testing.T) {
+				var n atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					n.Add(1)
+					w.Header().Set("Retry-After", "120")
+					w.WriteHeader(402)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+				c, _ := New(Model{API: api, BaseURL: srv.URL, Model: "m-1", Tier: "strong"})
+				_, err := c.Send(context.Background(), "", []json.RawMessage{c.UserMessage("hi", nil)}, false, Events{})
+				if ClassOf(err) != tc.class || n.Load() != 1 {
+					t.Fatalf("class = %q, tries = %d, err = %v", ClassOf(err), n.Load(), err)
+				}
+				var e *APIError
+				if !errors.As(err, &e) || e.RetryAfter != 120 {
+					t.Errorf("retry hint lost: %+v", e)
+				}
+				msg := err.Error()
+				if tc.class == ClassInFlightBudget {
+					if !strings.HasPrefix(msg, "The strong tier (m-1) refused the request") || !strings.Contains(msg, "retry in 120 seconds") ||
+						strings.Contains(msg, "RAW-PROVIDER-TEXT") || strings.Contains(msg, "model API returned") || !strings.Contains(msg, "not an empty account balance") {
+						t.Errorf("message = %q", msg)
+					}
+				} else if !strings.Contains(msg, "usage limit") || strings.Contains(msg, "in flight") {
+					t.Errorf("message = %q", msg)
 				}
 			})
 		}

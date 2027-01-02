@@ -23,6 +23,8 @@ type Step struct {
 	// Status, when set, is returned instead of a reply.
 	Status int
 	Body   string
+	// Header is set on the answer when Status is.
+	Header map[string]string
 	// Usage, when set, is the token counts the reply reports instead of
 	// the fixed defaults (10 uncached, 100 read, 5 written, 20 out).
 	Usage *Usage
@@ -151,6 +153,9 @@ func (f *Model) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if st.Status != 0 {
+		for k, v := range st.Header {
+			w.Header().Set(k, v)
+		}
 		w.WriteHeader(st.Status)
 		_, _ = io.WriteString(w, st.Body)
 		return
