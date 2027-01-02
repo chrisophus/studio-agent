@@ -98,12 +98,15 @@ func post(ctx context.Context, m Model, url string, body any, ev Events, read fu
 			if resp.StatusCode < 200 || resp.StatusCode > 299 {
 				b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 				apiErr := NewAPIError(resp.StatusCode, string(b), m.who())
+				after, _ := strconv.Atoi(strings.TrimSpace(resp.Header.Get("retry-after")))
+				if after > 0 {
+					apiErr.RetryAfter = after
+				}
 				if invalidHistory(apiErr.Body) {
 					// The loop only treats a 400 as the API refusing the conversation.
 					apiErr.Status = 400
 				}
 				if retryable(resp.StatusCode) && apiErr.Class() != ClassUsageLimit && !invalidHistory(apiErr.Body) {
-					after, _ := strconv.Atoi(resp.Header.Get("retry-after"))
 					return &retryError{err: apiErr, after: time.Duration(after) * time.Second}
 				}
 				if key == "" && !m.hasAuthHeader() && (apiErr.Status == 401 || apiErr.Status == 403) {

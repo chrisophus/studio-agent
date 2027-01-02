@@ -551,7 +551,12 @@ error's data has `errorClass` (next to the spend). `ask`, `search`, `sub` and
 the decision model report the same sentence to their caller. A *rate limit*
 (any other 429) is retried up to 6 times, waiting at least `retry-after`; an
 *overloaded* provider (529, 503) and other 5xx, 408 and 409 are retried the same
-way. The classes are `usage_limit`, `rate_limit` and `overloaded`.
+way. OpenRouter's 402 with `metadata.reason` `in_flight_budget_exhausted` is
+the `in_flight_budget` class: temporary capacity, not a spent balance (any other
+402 is a `usage_limit`). It is not retried or replayed; the error is a plain
+sentence with the provider's `Retry-After` in seconds and no raw metadata, and
+the session stays resumable. The classes are `usage_limit`, `in_flight_budget`,
+`rate_limit` and `overloaded`.
 A refusal of the conversation's tool-call pairing ("No tool call found for
 function call output…", a `tool_use` without its `tool_result`) is never
 retried, however it arrives (a 5xx body, a stream error, a failed response):

@@ -591,7 +591,12 @@ retry; the agent forwards it as `Events.Discard`, `run -json` prints it as a
 formats, from its status and the message, type and code of its body:
 `usage_limit` (Anthropic's 400 "usage limits", a 429 naming the quota or
 billing limit, OpenAI's `insufficient_quota`), `rate_limit` (any other 429),
-`overloaded` (529, 503). `post` never retries a usage limit, whatever its
+`overloaded` (529, 503), and `in_flight_budget` (OpenRouter's 402 with
+`metadata.reason` `in_flight_budget_exhausted`; any other 402 is
+`usage_limit`). `post` copies `Retry-After` into `APIError.RetryAfter` for every
+non-2xx answer. An in-flight budget answer is not retried (the turn stops, the
+transcript is saved, nothing is replayed) and its `Error()` is a sentence with
+the retry hint and without the raw body. `post` never retries a usage limit, whatever its
 status; the others are retried as before, except a refusal of tool-call
 pairing (`invalidHistory`), which is a 400 the loop handles like any refused
 conversation. `responsesInput` runs `pairCalls` so an edited history keeps

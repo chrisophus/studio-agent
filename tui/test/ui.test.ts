@@ -297,3 +297,27 @@ test("leaving to stop it all cancels the turns that run, waits for them, then sa
   assert.deepEqual(await left, { pid: 4242, stopped: true, viewers: 0 })
   await r.close()
 })
+
+test("a fenced command in a reply uses the terminal's text colour, in every mode", async () => {
+  const r = await rig()
+  try {
+    r.agent.open()
+    await r.frame((f) => f.includes("ready"))
+    r.say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Prose before\n\n```sh\nstudio-agent-tui -tier opus\n```\n\nProse after" } })
+    await r.frame((f) => f.includes("Prose after") && f.includes("-tier opus"))
+    const spans = () => r.t.captureSpans().lines.flatMap((row) => row.spans)
+    const fg = (text: string) => {
+      const found = spans().find((s) => s.text.includes(text))
+      assert.ok(found, `no span contains ${JSON.stringify(text)}`)
+      return found.fg
+    }
+    for (const mode of ["light", "dark"] as const) {
+      r.t.renderer.emit("theme_mode", mode)
+      await r.t.flush()
+      const prose = fg("Prose before")
+      assert.equal(fg("-tier opus").equals(prose), true, `${mode}: command colour ${fg("-tier opus")} differs from prose ${prose}`)
+    }
+  } finally {
+    await r.close()
+  }
+})
