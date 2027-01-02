@@ -296,6 +296,9 @@ func cmdRun(ctx context.Context, args []string) error {
 		if moved.Err != nil {
 			fmt.Fprintln(os.Stderr, "studio-agent: the conversation was not shortened for the new tier:", moved.Err)
 		}
+		if moved.Handoff != "" {
+			fmt.Fprintln(os.Stderr, "studio-agent:", moved.Handoff)
+		}
 	}
 	s.EndsWithTurn = true // run ends with its one task, and its jobs with it
 	fmt.Fprintln(os.Stderr, "session:", s.Dir)

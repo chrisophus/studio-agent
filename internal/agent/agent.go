@@ -126,6 +126,9 @@ type Meta struct {
 	Context int64 `json:"context"`
 	// Compactions is how many times the conversation has been compacted.
 	Compactions int `json:"compactions,omitempty"`
+	// Handoffs is how many times the conversation moved to a tier that speaks
+	// another API, as a handoff note (see handoffTier).
+	Handoffs int `json:"handoffs,omitempty"`
 	// LastCallAt is when the last model call ended: the prompt cache lives
 	// from then (see compactIdle).
 	LastCallAt time.Time `json:"last_call_at,omitempty"`

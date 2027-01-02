@@ -21,7 +21,11 @@ import (
 type responsesFake struct {
 	mu       sync.Mutex
 	commands []string
-	inputs   [][]map[string]any
+	// reply is the text that ends the script; "Done." when empty.
+	reply string
+	// fail makes every request an error.
+	fail   bool
+	inputs [][]map[string]any
 }
 
 func (f *responsesFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -32,11 +36,21 @@ func (f *responsesFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Input []map[string]any `json:"input"`
 	}
 	_ = json.Unmarshal(raw, &body)
+	if f.fail {
+		http.Error(w, `{"error":{"message":"down"}}`, http.StatusBadRequest)
+		return
+	}
 	n := len(f.inputs)
 	f.inputs = append(f.inputs, body.Input)
 	w.Header().Set("Content-Type", "application/json")
 	if n >= len(f.commands) {
-		_, _ = io.WriteString(w, `{"status":"completed","output":[{"type":"message","id":"msg_end","role":"assistant","content":[{"type":"output_text","text":"Done."}]}],"usage":{"input_tokens":10,"output_tokens":2}}`)
+		text := f.reply
+		if text == "" {
+			text = "Done."
+		}
+		out, _ := json.Marshal([]any{map[string]any{"type": "message", "id": "msg_end", "role": "assistant",
+			"content": []any{map[string]any{"type": "output_text", "text": text}}}})
+		_, _ = fmt.Fprintf(w, `{"status":"completed","output":%s,"usage":{"input_tokens":10,"output_tokens":2}}`, out)
 		return
 	}
 	args, _ := json.Marshal(map[string]any{"command": f.commands[n]})

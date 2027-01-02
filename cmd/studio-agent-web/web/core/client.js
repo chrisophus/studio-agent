@@ -865,6 +865,7 @@ function settingText(p, from, options, trim) {
   else if (trim && trim.error) text += ' · trim failed: ' + trim.error;
   else if (trim && trim.skipped) text += ' · context kept';
   else if (trim && trim.before) text += ' · context ' + kTokens(trim.before) + ' → ' + kTokens(trim.after) + ' · ' + money(trim.costUSD || 0);
+  if (trim && trim.handoff) text += ' · ' + trim.handoff;
   return text;
 }
 

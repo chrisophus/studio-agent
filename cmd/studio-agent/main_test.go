@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -376,5 +378,44 @@ func TestRunResumeRefusesAHeldSession(t *testing.T) {
 	}
 	if f.Requests() != 2 {
 		t.Errorf("the model was called %d times", f.Requests())
+	}
+}
+
+// run -resume -tier moves a session to a tier on another API by handing the
+// conversation over, and the session keeps its directory.
+func TestRunResumeTierAcrossAPIs(t *testing.T) {
+	gpt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"Done."}]}],"usage":{"input_tokens":10,"output_tokens":2}}`))
+	}))
+	t.Cleanup(gpt.Close)
+	opus := fakellm.New(t, fakellm.Step{Text: "on opus"})
+	t.Setenv("STUDIO_AGENT_HOME", t.TempDir())
+	t.Setenv("TEST_KEY", "k")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"main": "gpt", "tiers": {"gpt": {"api": "responses", "base_url": "` + gpt.URL + `", "key_env": "TEST_KEY", "model": "gpt-6-luna", "stream": "off"},
+		"opus": {"api": "anthropic", "base_url": "` + opus.URL() + `", "key_env": "TEST_KEY", "model": "claude-opus-5-5"}}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUDIO_AGENT_CONFIG", cfgPath)
+	run := func(args ...string) error {
+		var err error
+		captureStdout(t, func() { err = cmdRun(context.Background(), args) })
+		return err
+	}
+	if err := run("-C", t.TempDir(), "-quiet", "go"); err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := filepath.Glob(filepath.Join(agent.Home(), "sessions", "*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("sessions: %v, %v", dirs, err)
+	}
+	if err := run("-resume", dirs[0], "-tier", "opus", "-quiet", "go on"); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := agent.Peek(dirs[0])
+	if err != nil || sum.Meta.Tier != "opus" || sum.Meta.Handoffs != 1 {
+		t.Errorf("tier %q, handoffs %d, %v", sum.Meta.Tier, sum.Meta.Handoffs, err)
 	}
 }
