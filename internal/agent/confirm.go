@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -211,12 +212,63 @@ func (s *Session) settleMakes(made, moved []string, exit int) {
 // person should be asked about (stage 2, see shouldAsk); note, when not "",
 // says a flagged command runs without asking, to show with its output.
 func (s *Session) gate(ctx context.Context, call llm.ToolCall, ev Events) (refused, note string) {
-	return s.gateAs(ctx, call, ev, s.refuseUnasked, s.Meta.Cwd)
+	refused, note, _ = s.gateTurn(ctx, call, ev)
+	return refused, note
+}
+
+// gateTurn is gate for a command of the turn loop. syntax is the bare parse
+// error when refused is a syntax refusal and "" for every other result, so the
+// loop never has to read the result text.
+func (s *Session) gateTurn(ctx context.Context, call llm.ToolCall, ev Events) (refused, note, syntax string) {
+	if refused, syntax = s.syntaxGate(ctx, call, ev, s.refuseUnasked, true); refused != "" {
+		return refused, "", syntax
+	}
+	refused, note = s.gateRest(ctx, call, ev, s.refuseUnasked, s.Meta.Cwd)
+	return refused, note, ""
 }
 
 // gateAs is gate with refuseUnasked given: when true, a flagged command with
 // no Confirm to ask counts as declined. cwd is where the command will run.
 func (s *Session) gateAs(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool, cwd string) (refused, note string) {
+	if refused, _ = s.syntaxGate(ctx, call, ev, refuseUnasked, false); refused != "" {
+		return refused, ""
+	}
+	return s.gateRest(ctx, call, ev, refuseUnasked, cwd)
+}
+
+// syntaxGate refuses a command that is not valid shell, when the gate is on
+// for it. The person is not asked, and the result says it is a syntax error so
+// it is never read as a denial. syntax is the bare parse error. inTurn is true
+// for a command of the turn loop, which ends the turn on a second malformed
+// command in a row; a job start has no such limit and is not told of one.
+func (s *Session) syntaxGate(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked, inTurn bool) (refused, syntax string) {
+	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
+		return "", ""
+	}
+	s.confirmMu.Lock()
+	remembered := s.allowed[call.Command]
+	s.confirmMu.Unlock()
+	if remembered {
+		return "", ""
+	}
+	msg := syntaxError(ctx, call.Command)
+	if msg == "" {
+		return "", ""
+	}
+	s.confirmMu.Lock()
+	s.event("syntax_error", map[string]any{"command": clip(call.Command), "error": msg})
+	s.confirmMu.Unlock()
+	out := syntaxRefusal + " (" + msg + "). Nothing was run. Fix the command's syntax (often an unmatched quote) and send one corrected command"
+	if inTurn {
+		out += "; a second malformed command in a row ends this turn."
+	} else {
+		out += "."
+	}
+	return out, msg
+}
+
+// gateRest is gate after the syntax check.
+func (s *Session) gateRest(ctx context.Context, call llm.ToolCall, ev Events, refuseUnasked bool, cwd string) (refused, note string) {
 	if !s.confirmOn() || (ev.Confirm == nil && !refuseUnasked) {
 		return "", ""
 	}
@@ -348,6 +400,32 @@ func (s *Session) confirmFields(f map[string]any, by, reason string, p float64, 
 	if len(st.facts) > 0 {
 		f["facts"] = st.facts
 	}
+}
+
+// syntaxRefusal starts gate's result for a command that is not valid shell. It
+// is what the turn loop looks for to bound retries; a denial never starts with it.
+const syntaxRefusal = "[harness] This command was not run: it is not valid shell syntax"
+
+// syntaxError is the parse error of a command that is not valid shell, or ""
+// when it parses. The parser here is not the shell that runs the command, so a
+// command it rejects counts as malformed only if bash -n rejects it too; when
+// bash accepts it, or cannot be asked, it is "" and flagBuiltin puts it to the
+// person as an unparsable command, as before.
+func syntaxError(ctx context.Context, command string) string {
+	_, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-n")
+	cmd.Stdin = strings.NewReader(command)
+	if _, ok := cmd.Output(); ok != nil {
+		if _, isExit := ok.(*exec.ExitError); isExit && ctx.Err() == nil {
+			return err.Error()
+		}
+	}
+	return ""
 }
 
 // cancelled is gate's refusal when the prompt ended while a command was

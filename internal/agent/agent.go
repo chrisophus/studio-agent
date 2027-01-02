@@ -1117,6 +1117,10 @@ const StopCostLimit = "cost_limit"
 // command.
 const StopEmpty = "empty_reply"
 
+// StopSyntax is the stop of a prompt that ended because the model sent two
+// commands in a row that are not valid shell. None of them ran.
+const StopSyntax = "syntax_error"
+
 // footerMark starts the footer.
 const footerMark = "[harness] turn "
 
@@ -1234,9 +1238,10 @@ const notRun = "[stopped: the turn was cancelled before this command ran]"
 // call, as it finishes. busy is the wall time during which at least one
 // command was running: parallel commands count once, and the time every call
 // waited at the confirm gate does not count.
-func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events) (outputs []string, exits []*int, busy time.Duration) {
+func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events) (outputs []string, exits []*int, busy time.Duration, syntax []string) {
 	outputs = make([]string, len(calls))
 	exits = make([]*int, len(calls))
+	syntax = make([]string, len(calls)) // parse error of a call the gate refused as malformed
 	limit := s.cfg.MaxParallel
 	if limit < 1 {
 		limit = config.DefaultMaxParallel
@@ -1282,7 +1287,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 				// the user was asked) never runs and has no exit code.
 				refused, note := "", ""
 				if ctx.Err() == nil {
-					refused, note = s.gate(ctx, call, ev)
+					refused, note, syntax[i] = s.gateTurn(ctx, call, ev)
 				}
 				if refused != "" && ctx.Err() == nil {
 					out = refused
@@ -1335,7 +1340,7 @@ func (s *Session) runCalls(ctx context.Context, calls []llm.ToolCall, ev Events)
 			s.commandEvent(call.Command, took[i], *exits[i], runs[i], "")
 		}
 	}
-	return outputs, exits, unionTime(began, ended)
+	return outputs, exits, unionTime(began, ended), syntax
 }
 
 // unionTime is the total time covered by the intervals [began[i], ended[i]];
@@ -1681,6 +1686,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 	strippedAll := false
 	// What an auto session moves to the strong tier on, counted per prompt.
 	failures := map[string]int{}
+	syntaxRounds := 0 // command rounds in a row that were only syntax errors
 	promptTurns := 0
 	for {
 		if added, ids, restored := s.drainSteers(promptTurns + 1); len(added) > 0 {
@@ -1892,7 +1898,7 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		// during which one of them ran, not the sum and not the wait at the
 		// confirm gate.
 		answering = false
-		outputs, exits, busy := s.runCalls(ctx, reply.Calls, ev)
+		outputs, exits, busy, syntaxErrs := s.runCalls(ctx, reply.Calls, ev)
 		commandTime += busy
 		s.noteRereads(reply.Calls, exits)
 		for i, call := range reply.Calls {
@@ -1960,6 +1966,34 @@ func (s *Session) Prompt(ctx context.Context, text string, images []llm.Image, e
 		}
 		if cancelled {
 			return Result{Stop: "cancelled"}, nil
+		}
+		// One correction after a malformed command, no more: a second round in
+		// a row whose only result is a syntax error ends the turn.
+		badSyntax, other := false, false
+		var badErr string
+		for i, call := range reply.Calls {
+			if syntaxErrs[i] != "" {
+				badSyntax = true
+				badErr = syntaxErrs[i]
+			} else if call.Bad == "" {
+				other = true
+			}
+		}
+		switch {
+		case badSyntax && !other:
+			syntaxRounds++
+		case other:
+			syntaxRounds = 0
+		}
+		if syntaxRounds >= 2 {
+			detail := badErr
+			msg := "Stopped: two shell commands in a row were not valid shell syntax (" + detail + "). " +
+				"Neither command was run, and the person was not asked about them. Send a corrected command to go on."
+			if ev.Text != nil {
+				ev.Text(msg)
+			}
+			s.closeSteering(false)
+			return Result{Text: msg, Stop: StopSyntax, Detail: detail}, nil
 		}
 	}
 }

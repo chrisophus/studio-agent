@@ -20,7 +20,7 @@ func replyIn(t *testing.T, s *Session, commands ...string) []string {
 	for i, c := range commands {
 		calls = append(calls, llm.ToolCall{ID: string(rune('a' + i)), Command: c})
 	}
-	out, _, _ := s.runCalls(context.Background(), calls, Events{})
+	out, _, _, _ := s.runCalls(context.Background(), calls, Events{})
 	return out
 }
 
